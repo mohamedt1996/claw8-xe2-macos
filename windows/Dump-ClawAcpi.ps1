@@ -98,7 +98,7 @@ $audioIds = @(Ids '^(HDAUDIO|INTELAUDIO|SWD|SDW)\\')
 $codecs = @($audioIds | ForEach-Object {
     if ($_ -match 'FUNC_01&VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})') { "$($Matches[1])$($Matches[2])" }
 } | Sort-Object -Unique)
-$soundwire = [bool]($audioIds | Where-Object { $_ -match 'SDW|SOUNDWIRE|SWD\\' })
+$soundwire = [bool]($audioIds | Where-Object { $_ -match 'SOUNDWIRE|^SDW\\' })   # SWD\ is Windows' software-device bus, not SoundWire
 $i2cHid = @($devs | Where-Object { $_.Class -eq 'HIDClass' -and $_.InstanceId -match '^ACPI\\' } |
     ForEach-Object { "{0}  {1}" -f $_.InstanceId, $_.FriendlyName } | Sort-Object -Unique)
 
