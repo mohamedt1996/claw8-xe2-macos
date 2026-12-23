@@ -1,0 +1,200 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# claw-wujie-gfx.sh: Arc 140V graphics for the Wujie-based Claw EFI (wujie-lnl), run in macOS on the MSI Claw 8 AI+.
+# Run from the claw-gfx folder on the USB stick (Make-ClawMacUSB.ps1 -Variant wujie puts it there).
+#
+#   sudo ./claw-wujie-gfx.sh status            what is installed, which EFI mode is set
+#   sudo ./claw-wujie-gfx.sh install           /Library: IntelXeFB, NMXAccel, NMXAGDC, the Metal/Vulkan user space;
+#                                              rebuilds the Auxiliary Kernel Collection; EFI -> "display"
+#   sudo ./claw-wujie-gfx.sh install --accel   the same, EFI -> "accel" straight away
+#   sudo ./claw-wujie-gfx.sh mode safe|display|accel
+#   sudo ./claw-wujie-gfx.sh uninstall         removes the /Library part, EFI -> "safe"
+#   --efi <diskXsY | /Volumes/...>             the EFI to edit (default: the one OpenCore booted from)
+#
+# Modes (EFI/OC/ClawModes.txt): safe = GOP display, IntelXe off (the installer's mode); display = IntelXe + IntelXeFB,
+# no Metal; accel = the Wujie 14 graphics boot-args (Metal 3). Black screen: boot Windows and run
+# Make-ClawMacUSB.bat -SetMode safe, or boot macOS in safe mode (-x skips /Library/Extensions).
+# Install steps follow H3C-MegaBook-Hackintosh scripts/arc130v/install_lnl_ui.sh.
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+APPLE=7C436110-AB2A-4BBB-A880-FE41995C9F82
+PB=/usr/libexec/PlistBuddy     # reads; writes go through plutil -replace (values with spaces)
+KEXTS="IntelXeFB.kext NMXAccel.kext NMXAGDC.kext"
+EFIARG=""; ACCEL=no
+CMD=${1:-status}; shift || true
+MODE=""
+if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
+while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;;
+	*) echo "unknown argument $1"; exit 2;; esac; done
+
+ok()   { printf '  ok    %s\n' "$*"; }
+warn() { printf '  warn  %s\n' "$*"; }
+bad()  { printf '  FAIL  %s\n' "$*"; }
+die()  { printf '  FAIL  %s\n' "$*"; exit 1; }
+
+[ "$(uname -s)" = Darwin ] || die "run this on macOS on the Claw"
+need_root() { [ "$(id -u)" = 0 ] || die "run with sudo"; }
+
+# ---- the partition OpenCore booted from (as tools/claw-intelxe.sh; the stick's FAT32 partition counts too)
+efi_dev() {
+	if [ -n "$EFIARG" ]; then
+		case $EFIARG in /Volumes/*) diskutil info "$EFIARG" 2>/dev/null | awk -F': *' '/Device Identifier/{print $2; exit}';;
+		*) echo "${EFIARG#/dev/}";; esac
+		return
+	fi
+	local bp uuid d
+	bp=$(nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:boot-path 2>/dev/null | cut -f2-)
+	uuid=$(printf '%s' "$bp" | sed -n 's/.*GPT,\([0-9A-Fa-f-]\{36\}\).*/\1/p' | tr a-f A-F)
+	[ -n "$uuid" ] || return 1
+	for d in $(diskutil list 2>/dev/null | awk '/(EFI|Microsoft Basic Data|DOS_FAT_32|Windows_FAT_32)/{print $NF}'); do
+		[ "$(diskutil info "$d" 2>/dev/null | awk -F': *' '/Disk \/ Partition UUID/{print toupper($2); exit}')" = "$uuid" ] && { echo "$d"; return; }
+	done
+	return 1
+}
+MNT=""; MOUNTED_HERE=no
+efi_mount() {
+	local d; d=$(efi_dev) || die "cannot tell which partition OpenCore booted from: pass --efi diskXsY (diskutil list)"
+	MNT=$(diskutil info "$d" 2>/dev/null | awk -F': *' '/Mount Point/{print $2; exit}')
+	if [ -z "$MNT" ]; then diskutil mount "$d" >/dev/null || die "diskutil mount $d failed"; MOUNTED_HERE=yes
+		MNT=$(diskutil info "$d" | awk -F': *' '/Mount Point/{print $2; exit}'); fi
+	[ -f "$MNT/EFI/OC/config.plist" ] || die "$d ($MNT) has no EFI/OC/config.plist"
+	[ -f "$MNT/EFI/OC/ClawModes.txt" ] || die "$MNT/EFI/OC/ClawModes.txt missing: not a wujie-lnl EFI"
+	ok "EFI $d at $MNT"
+}
+efi_unmount() { [ "$MOUNTED_HERE" = yes ] && diskutil unmount "$MNT" >/dev/null 2>&1; }
+CFG() { printf '%s' "$MNT/EFI/OC/config.plist"; }
+modes_get() { sed -n "s/^$1=//p" "$MNT/EFI/OC/ClawModes.txt" | tr -d '\r' | head -1; }
+find_idx() { # array key value -> index of the first dict in array whose key equals value
+	local i=0 v
+	while v=$($PB -c "Print :$1:$i:$2" "$(CFG)" 2>/dev/null); do
+		[ "$v" = "$3" ] && { echo $i; return 0; }
+		i=$((i + 1))
+	done
+	return 1
+}
+mode_of() {
+	local ba m; ba=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)" 2>/dev/null)
+	for m in safe display accel; do
+		[ "$ba" = "$(modes_get base) $(modes_get $m)" ] && { echo $m; return; }
+	done
+	echo "custom (boot-args edited by hand)"
+}
+set_mode() { # safe|display|accel
+	local m=$1 ba line k modes i on
+	case $m in safe|display|accel) ;; *) die "mode safe|display|accel";; esac
+	cp "$(CFG)" "$(CFG).bak-$(date +%Y%m%d-%H%M%S)" && ok "backup $(CFG).bak-*"
+	ba="$(modes_get base) $(modes_get "$m")"; ba=${ba% }
+	plutil -replace "NVRAM.Add.$APPLE.boot-args" -string "$ba" "$(CFG)" || die "could not set boot-args"
+	while IFS= read -r line; do
+		line=${line%$'\r'}; k=${line%%=*}; k=${k#kext.}; modes=${line#*=}
+		i=$(find_idx Kernel:Add BundlePath "$k") || die "no Kernel > Add entry for $k"
+		on=false; case ",$modes," in *",$m,"*) on=true;; esac
+		plutil -replace "Kernel.Add.$i.Enabled" -bool "$on" "$(CFG)" || die "could not set $k Enabled"
+		ok "$k Enabled=$on"
+	done < <(grep '^kext\.' "$MNT/EFI/OC/ClawModes.txt")
+	nvram boot-args="$ba" 2>/dev/null || true   # OpenCore writes the config's value again at the next boot
+	ok "EFI mode $m (boot-args: $ba)"
+}
+
+gpu_check() {
+	local pci; pci=$(ioreg -r -c IOPCIDevice -l 2>/dev/null || true)
+	if [[ "$pci" == *'"device-id" = <a0640000>'* ]]; then ok "Arc 140V (8086:64a0) on the PCI bus"
+	else bad "no Arc 140V (8086:64a0) found"; fi
+}
+csr_check() {
+	case "$(csrutil status 2>/dev/null)" in *enabled.*) warn "SIP is enabled: the EFI sets csr-active-config 0x803; reset NVRAM from the OpenCore picker";;
+		*) ok "SIP relaxed (csr-active-config from the EFI)";; esac
+}
+
+status() {
+	gpu_check; csr_check
+	local k; for k in $KEXTS; do
+		if [ -d "/Library/Extensions/$k" ]; then ok "/Library/Extensions/$k $(defaults read "/Library/Extensions/$k/Contents/Info" CFBundleVersion 2>/dev/null)"
+		else warn "/Library/Extensions/$k not installed"; fi
+	done
+	if [ -f /Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/air-runtime/libLLVM.dylib ]; then ok "Metal user space in /Library/GPUBundles"
+	else warn "no /Library/GPUBundles/NVMTLDriverLib.bundle"; fi
+	kextstat 2>/dev/null | grep -E "IntelXe|NMXA" | awk '{print "  loaded", $6, $7}'
+	sysctl debug.intelxe.state 2>/dev/null | sed 's/^/  /'
+	case "$(nvram boot-args 2>/dev/null)" in *-intelxe_allow_lnl*) ok "IntelXe allowed on Lunar Lake this boot";; *) warn "no -intelxe_allow_lnl this boot (safe mode)";; esac
+	efi_mount; echo "        EFI mode: $(mode_of)"; efi_unmount
+}
+
+aux_kc() {
+	local KC=/Library/KernelCollections/AuxiliaryKernelExtensions.kc LOG=/tmp/claw-auxkc.log
+	local KA=(--allow-missing-kdk); [ -f /System/Library/Kernels/kernel ] && KA+=(--kernel /System/Library/Kernels/kernel)
+	if kmutil create -n aux --volume-root / "${KA[@]}" -B /System/Library/KernelCollections/BootKernelExtensions.kc \
+		-S /System/Library/KernelCollections/SystemKernelExtensions.kc --repository /Library/Extensions -A "$KC.new" -z >"$LOG" 2>&1 \
+		&& [ -s "$KC.new" ]; then
+		mv -f "$KC.new" "$KC"; ok "rebuilt $KC"
+	else
+		rm -f "$KC.new"; cat "$LOG"; return 1
+	fi
+}
+
+install_lib() {
+	local L=$HERE/Library k
+	[ -d "$L/Extensions/IntelXeFB.kext" ] && [ -d "$L/GPUBundles/NVMTLDriverLib.bundle" ] || die "$L incomplete: run this from the stick's claw-gfx folder"
+	[ -f "$L/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/air-runtime/libLLVM.dylib" ] || die "libLLVM.dylib missing from the payload"
+	if [ -f "$HERE/SOURCES.txt" ]; then
+		(cd "$HERE" && grep -E '^[0-9a-f]{64}  ' SOURCES.txt | shasum -a 256 -c --quiet) || die "payload checksums (SOURCES.txt) do not match"
+		ok "payload checksums"
+	fi
+	echo "== /Library/Extensions"
+	for k in $KEXTS; do
+		rm -rf "/Library/Extensions/$k"
+		ditto "$L/Extensions/$k" "/Library/Extensions/$k"
+		xattr -cr "/Library/Extensions/$k" 2>/dev/null || true
+		chown -R root:wheel "/Library/Extensions/$k"; chmod -R go-w "/Library/Extensions/$k"
+		chmod 755 "/Library/Extensions/$k/Contents/MacOS/"*
+		/usr/bin/codesign -f -s - "/Library/Extensions/$k" >/dev/null 2>&1 || warn "codesign $k"
+		ok "/Library/Extensions/$k"
+	done
+	echo "== /Library/GPUBundles"
+	mkdir -p /Library/GPUBundles
+	rm -rf /Library/GPUBundles/NVMTLDriver.bundle /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/nvmtl
+	ditto "$L/GPUBundles/NVMTLDriverLib.bundle" /Library/GPUBundles/NVMTLDriverLib.bundle
+	ditto "$L/GPUBundles/nvmtl" /Library/GPUBundles/nvmtl
+	install -o root -g wheel -m 644 "$L/GPUBundles/nvmtl-allow.txt" /Library/GPUBundles/nvmtl-allow.txt
+	xattr -cr /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/nvmtl 2>/dev/null || true
+	chown -R root:wheel /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/nvmtl
+	chmod -R go-w /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/nvmtl
+	# FAT32 keeps no modes or signatures: executables back to 755, ad-hoc signed as install_lnl_ui.sh does
+	find /Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS /Library/GPUBundles/nvmtl -type f ! -name '*.json' \
+		-exec chmod 755 {} \; -exec /usr/bin/codesign -f -s - {} \; >/dev/null 2>&1
+	/usr/bin/codesign -f -s - /Library/GPUBundles/NVMTLDriverLib.bundle >/dev/null 2>&1 || warn "codesign NVMTLDriverLib.bundle"
+	ok "/Library/GPUBundles/NVMTLDriverLib.bundle + nvmtl"
+	echo "== Auxiliary Kernel Collection"
+	aux_kc || die "kmutil failed (log above, /tmp/claw-auxkc.log): the EFI was not changed"
+	kmutil load -p /Library/Extensions/NMXAccel.kext >/dev/null 2>&1 || true
+	kmutil load -p /Library/Extensions/NMXAGDC.kext >/dev/null 2>&1 || true
+}
+
+uninstall_lib() {
+	local k; for k in $KEXTS; do rm -rf "/Library/Extensions/$k"; done
+	rm -rf /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/NVMTLDriver.bundle /Library/GPUBundles/nvmtl /Library/GPUBundles/nvmtl-allow.txt
+	aux_kc || warn "kmutil failed (see /tmp/claw-auxkc.log)"
+	ok "removed the /Library graphics part"
+}
+
+case $CMD in
+status) status;;
+install)
+	need_root; gpu_check
+	install_lib
+	efi_mount; if [ $ACCEL = yes ]; then set_mode accel; else set_mode display; fi; efi_unmount
+	echo
+	echo "Next:"
+	echo "  1. System Settings > Privacy & Security: if blocked system software (NMXAccel/NMXAGDC) is listed, click Allow."
+	echo "  2. Reboot from the CLAWMAC stick."
+	if [ $ACCEL = yes ]; then echo "     Expect Metal 3: About This Mac > Graphics shows Intel Arc 140V."
+	else echo "     Display mode: IntelXeFB drives the panel, no Metal yet. If that works: sudo bash $0 mode accel"; fi
+	echo "  3. Black screen: boot Windows and run Make-ClawMacUSB.bat -SetMode safe."
+	;;
+mode)
+	need_root; efi_mount; set_mode "$MODE"; efi_unmount
+	if [ "$MODE" != safe ] && [ ! -d /Library/Extensions/IntelXeFB.kext ]; then warn "IntelXeFB.kext is not installed: run install first"; fi
+	;;
+uninstall) need_root; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
+*) sed -n '2,17p' "$0"; exit 2;;
+esac

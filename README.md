@@ -12,6 +12,14 @@ the kexts, the Metal plugin, the macOS package and an OpenCore EFI, and publishe
 `windows\Make-ClawMacUSB.bat` now makes the IntelXe USB by default (`-Variant clawxe2` for the old one;
 `-SetMode safe|accel` to switch the stick's EFI). Untested on hardware.
 
+## wujie-lnl: the Wujie 14 Lunar Lake EFI on the Claw
+
+[`wujie-lnl/`](wujie-lnl/README.md) adapts [Mechrevo-Wujie14-LunarLake-Hackintosh](https://github.com/EndStarry/Mechrevo-Wujie14-LunarLake-Hackintosh)
+(macOS Tahoe with Metal 3 on the same Arc 140V) to the Claw: the MADT and processor renames are rebuilt from the
+Claw's own ACPI tables, the laptop's EC/lid/backlight/USB-map/Wi-Fi parts are swapped out, and the EFI has three
+modes (`safe`, `display`, `accel`). On the Claw, in Windows: `windows\Make-ClawMacUSB.bat -Variant wujie`.
+Untested on hardware.
+
 ## What ClawXe2.kext does today (M1)
 - Matches `8086:6420 / 64A0 / 64B0` (Linux `INTEL_LNL_IDS`).
 - Maps BAR0, reads `GMD_ID` for graphics and media IP → expects **Xe2_LPG 20.04** / Xe2_LPM 20.00.

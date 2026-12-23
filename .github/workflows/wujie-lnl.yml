@@ -1,0 +1,52 @@
+name: wujie-lnl
+# The Wujie 14 based Claw EFI (wujie-lnl/): adapter self-test against the pinned Wujie checkout, ocvalidate, script
+# syntax. Publishes nothing: the EFI is built on the user's PC from the Claw's own ACPI tables.
+on:
+  push:
+    paths: ['wujie-lnl/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
+  pull_request:
+    paths: ['wujie-lnl/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq acpica-tools unzip
+      - name: Pinned sources
+        run: |
+          set -eu
+          eval "$(grep -E '^[A-Z0-9_]+=' wujie-lnl/UPSTREAM)"
+          git init -q dl/wujie
+          git -C dl/wujie fetch -q --depth 1 "$WUJIE_URL" "$WUJIE_COMMIT"
+          git -C dl/wujie checkout -q FETCH_HEAD
+          curl -fsSL -o dl/oc.zip "$OPENCORE_ZIP_URL"
+          echo "$OPENCORE_ZIP_SHA256  dl/oc.zip" | sha256sum -c
+          unzip -q dl/oc.zip -d dl/oc
+          chmod +x dl/oc/Utilities/ocvalidate/ocvalidate.linux
+          dl/oc/Utilities/ocvalidate/ocvalidate.linux dl/wujie/EFI/OC/config.plist | tail -1
+      - name: SSDT-USBX matches its source
+        run: |
+          set -eu
+          t=$(mktemp -d); cp wujie-lnl/acpi/SSDT-USBX.dsl "$t/"; (cd "$t" && iasl -ve SSDT-USBX.dsl >/dev/null)
+          cmp "$t/SSDT-USBX.aml" wujie-lnl/acpi/SSDT-USBX.aml
+      - name: Adapter self-test (synthetic Claw ACPI dump) + ocvalidate per mode
+        run: bash wujie-lnl/test/run.sh dl/wujie dl/oc/Utilities/ocvalidate/ocvalidate.linux
+      - name: Script syntax
+        shell: bash
+        run: |
+          set -eu
+          bash -n wujie-lnl/claw-wujie-gfx.sh
+          python3 -m py_compile wujie-lnl/adapt_wujie_efi.py wujie-lnl/claw_acpi.py
+          pwsh -NoProfile -Command '
+            $bad = 0
+            foreach ($f in "windows/Make-ClawMacUSB.ps1", "windows/Dump-ClawAcpi.ps1") {
+              $e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$e) | Out-Null
+              $e | ForEach-Object { Write-Host "$f : $_"; $bad++ }
+            }
+            exit $bad'

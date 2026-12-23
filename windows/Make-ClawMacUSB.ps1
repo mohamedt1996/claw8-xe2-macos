@@ -15,6 +15,11 @@
   installed, run claw-intelxe.sh install on the Claw (README.txt on the stick); it switches the EFI to "accel".
   If macOS then shows a black screen, run this script with -SetMode safe on Windows.
 
+  The wujie variant (-Variant wujie, wujie-lnl/README.md) adapts the Mechrevo Wujie 14 Lunar Lake EFI instead. Run it
+  on the Claw: it saves the Claw's ACPI tables (Dump-ClawAcpi.ps1), downloads the pinned Wujie 14 / H3C MegaBook
+  sources, OpenCore and the upstream Metal runtime, builds the EFI with wujie-lnl/adapt_wujie_efi.py and puts the
+  macOS graphics part (claw-gfx\claw-wujie-gfx.sh) on the stick. Modes: safe, display, accel.
+
   macOS images are downloaded from Apple on your PC; they are never redistributed.
 
 .PARAMETER DiskNumber   USB disk number to erase (skips the menu; still asks to confirm).
@@ -22,8 +27,10 @@
 .PARAMETER MacOS        tahoe (default) or sequoia.
 .PARAMETER WorkDir      Download/cache folder (default: %USERPROFILE%\ClawMac).
 .PARAMETER NoUsb        Prepare everything in WorkDir\usb but don't touch any disk.
-.PARAMETER Variant      intelxe (default: the IntelXe Metal driver port) or clawxe2 (the bring-up kext only).
-.PARAMETER SetMode      safe | accel: only edit EFI\OC\config.plist on -Drive (no download, no erase).
+.PARAMETER Variant      intelxe (default: the IntelXe Metal driver port), clawxe2 (the bring-up kext only) or wujie
+                        (the Wujie 14 Lunar Lake EFI adapted to the Claw).
+.PARAMETER AcpiDump     wujie: a folder from Dump-ClawAcpi.ps1 (default: dump this PC's tables; it must be the Claw).
+.PARAMETER SetMode      safe | accel (| display for wujie): only edit EFI\OC\config.plist on -Drive (no download, no erase).
 .PARAMETER Drive        Drive letter of the stick for -SetMode (e.g. E:). Default: the volume labelled CLAWMAC.
 
 .EXAMPLE
@@ -32,6 +39,8 @@
   .\Make-ClawMacUSB.ps1 -NoUsb      # build the USB contents into a folder only
 .EXAMPLE
   .\Make-ClawMacUSB.ps1 -SetMode safe   # rescue: GOP display again (IntelXe off)
+.EXAMPLE
+  .\Make-ClawMacUSB.ps1 -Variant wujie  # on the Claw: the Wujie 14 based EFI
 #>
 [CmdletBinding()]
 param(
@@ -40,9 +49,10 @@ param(
     [ValidateSet('tahoe', 'sequoia')][string]$MacOS = 'tahoe',
     [string]$WorkDir = (Join-Path $env:USERPROFILE 'ClawMac'),
     [switch]$NoUsb,
-    [ValidateSet('intelxe', 'clawxe2')][string]$Variant = 'intelxe',
-    [ValidateSet('safe', 'accel')][string]$SetMode,
-    [string]$Drive
+    [ValidateSet('intelxe', 'clawxe2', 'wujie')][string]$Variant = 'intelxe',
+    [ValidateSet('safe', 'display', 'accel')][string]$SetMode,
+    [string]$Drive,
+    [string]$AcpiDump
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster on 5.1
@@ -55,6 +65,7 @@ $IxPkgUrl = "https://github.com/$Repo/releases/download/intelxe-latest/IntelXe-L
 $AppleGuid = '7C436110-AB2A-4BBB-A880-FE41995C9F82'
 $Amfi      = 'amfi_get_out_of_my_way=0x1'
 if ($Variant -eq 'intelxe' -and -not $SetMode) { $EfiUrl = $IxEfiUrl }
+$WujieDir  = Join-Path (Split-Path $PSScriptRoot -Parent) 'wujie-lnl'
 $Boards   = @{
     tahoe   = @{ Board = 'Mac-CFF7D910A743CAAF'; Extra = @('-os', 'latest') }
     sequoia = @{ Board = 'Mac-7BA5B2D9E42DDD94'; Extra = @() }
@@ -123,6 +134,75 @@ function Set-IntelXeMode([string]$config, [string]$mode) {
     Ok "EFI mode $mode (boot-args: $($ba.InnerText))"
 }
 
+# wujie-lnl EFI mode: boot-args = base + the mode's line of EFI\OC\ClawModes.txt; kext.X lines enable Kernel > Add X
+function Set-WujieMode([string]$config, [string]$mode) {
+    $modes = @{}; $kexts = @{}
+    foreach ($l in Get-Content (Join-Path (Split-Path $config) 'ClawModes.txt')) {
+        if ($l -match '^\s*#' -or $l -notmatch '=') { continue }
+        $k, $v = $l -split '=', 2
+        if ($k -like 'kext.*') { $kexts[$k.Substring(5)] = @($v -split ',') } else { $modes[$k] = $v.Trim() }
+    }
+    if (-not $modes.ContainsKey($mode)) { throw "ClawModes.txt has no '$mode' line" }
+    $doc  = Read-Plist $config
+    $root = $doc.SelectSingleNode('/plist/dict')
+    foreach ($k in $kexts.Keys) {
+        $d = Find-ArrayDict (Get-DictValue (Get-DictValue $root 'Kernel') 'Add') 'BundlePath' $k
+        if (-not $d) { throw "config.plist has no Kernel > Add entry for $k" }
+        Set-Enabled $doc $d ($kexts[$k] -contains $mode)
+    }
+    $nv = Get-DictValue (Get-DictValue (Get-DictValue $root 'NVRAM') 'Add') $AppleGuid
+    $ba = Get-DictValue $nv 'boot-args'
+    $ba.InnerText = ("$($modes['base']) $($modes[$mode])").Trim()
+    Copy-Item $config "$config.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
+    Save-Plist $doc $config
+    Ok "EFI mode $mode (boot-args: $($ba.InnerText))"
+}
+
+function Find-Python {
+    foreach ($c in @('py', 'python', 'python3')) {
+        $cmd = Get-Command $c -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source -notmatch 'WindowsApps') { return $cmd.Source }
+    }
+    Warn 'Python 3 not found.'
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        $ans = Read-Host '    Install Python 3.12 with winget now? (y/n)'
+        if ($ans -eq 'y') {
+            winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
+            $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+            $p = (Get-Command py -ErrorAction SilentlyContinue).Source
+            if ($p) { return $p }
+        }
+    }
+    throw 'Install Python 3 from python.org (tick "Add to PATH") and run again.'
+}
+function Invoke-Python([string]$py, [string[]]$pyArgs) {
+    if ((Split-Path $py -Leaf) -eq 'py.exe') { $pyArgs = @('-3') + $pyArgs }
+    & $py @pyArgs
+    if ($LASTEXITCODE -ne 0) { throw "python $($pyArgs -join ' ') failed ($LASTEXITCODE)" }
+}
+function Get-Pins {
+    $pins = @{}
+    foreach ($l in Get-Content (Join-Path $WujieDir 'UPSTREAM')) {
+        if ($l -match '^([A-Z0-9_]+)=(.+)$') { $pins[$Matches[1]] = $Matches[2].Trim() }
+    }
+    return $pins
+}
+function Get-Download([string]$url, [string]$file, [string]$sha) {
+    if ((Test-Path $file) -and (-not $sha -or (Get-FileHash $file -Algorithm SHA256).Hash -eq $sha.ToUpper())) { Ok "cached $(Split-Path $file -Leaf)"; return }
+    Write-Host "    downloading $url"
+    Invoke-WebRequest -Uri $url -OutFile "$file.part" -UseBasicParsing
+    if ($sha -and (Get-FileHash "$file.part" -Algorithm SHA256).Hash -ne $sha.ToUpper()) { Remove-Item "$file.part"; throw "$url : sha256 mismatch" }
+    Move-Item -Force "$file.part" $file
+    Ok "$(Split-Path $file -Leaf) ($([math]::Round((Get-Item $file).Length / 1MB)) MB)"
+}
+function Expand-Repo([string]$zip, [string]$dest) {   # GitHub archive zip -> its single top folder
+    if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+    Expand-Archive -Path $zip -DestinationPath $dest -Force
+    $top = @(Get-ChildItem $dest -Directory)
+    if ($top.Count -ne 1) { throw "$zip : unexpected layout" }
+    return $top[0].FullName
+}
+
 # ---------------------------------------------------------------- -SetMode: edit an existing stick only
 if ($SetMode) {
     Step "Switching the stick's EFI to '$SetMode'"
@@ -133,6 +213,12 @@ if ($SetMode) {
     }
     $cfg = Join-Path ($Drive.TrimEnd('\') + '\') 'EFI\OC\config.plist'
     if (-not (Test-Path $cfg)) { throw "$cfg not found" }
+    if (Test-Path (Join-Path (Split-Path $cfg) 'ClawModes.txt')) {
+        Set-WujieMode $cfg $SetMode
+        if ($SetMode -ne 'safe') { Warn "$SetMode needs the graphics part installed in macOS (claw-gfx\claw-wujie-gfx.sh install)." }
+        return
+    }
+    if ($SetMode -eq 'display') { throw 'display is a mode of the wujie EFI only (this stick has no EFI\OC\ClawModes.txt)' }
     Set-IntelXeMode $cfg $SetMode
     if ($SetMode -eq 'accel') { Warn 'accel needs IntelXeFB installed in macOS (claw-intelxe.sh install), or the display stays black.' }
     return
@@ -148,27 +234,64 @@ New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 # ---------------------------------------------------------------- 1. EFI
 Step 'OpenCore EFI'
 $efiRoot = Join-Path $WorkDir 'efi'
-if (-not $EfiZip) {
-    $EfiZip = Join-Path $WorkDir 'ClawMac-EFI.zip'
-    Write-Host "    downloading $EfiUrl"
-    try { Invoke-WebRequest -Uri $EfiUrl -OutFile $EfiZip -UseBasicParsing }
-    catch { throw "Download failed. Check that the GitHub Actions build passed and published release 'efi-latest'. ($($_.Exception.Message))" }
+$ixPkg = $null; $gfxDir = $null
+if ($Variant -eq 'wujie') {
+    if (-not (Test-Path (Join-Path $WujieDir 'adapt_wujie_efi.py'))) { throw "$WujieDir missing: run this from the downloaded repository" }
+    $py   = Find-Python
+    $pins = Get-Pins
+    if (-not $AcpiDump) {
+        $model = (Get-CimInstance Win32_ComputerSystem).Model
+        if ($model -notmatch 'Claw') { throw "This PC is '$model'. Run on the Claw, or pass -AcpiDump with a folder from Dump-ClawAcpi.ps1 run on the Claw." }
+        $AcpiDump = Join-Path $WorkDir 'acpi'
+        & (Join-Path $PSScriptRoot 'Dump-ClawAcpi.ps1') -Out $AcpiDump
+    }
+    if (-not (Test-Path (Join-Path $AcpiDump 'APIC.aml'))) { Warn "$AcpiDump has no APIC.aml (the adapter looks at every table file in it)" }
+    $dl = Join-Path $WorkDir 'downloads'; New-Item -ItemType Directory -Force -Path $dl | Out-Null
+    Get-Download "$($pins.WUJIE_URL)/archive/$($pins.WUJIE_COMMIT).zip" (Join-Path $dl "wujie-$($pins.WUJIE_COMMIT).zip") $null
+    Get-Download "$($pins.H3C_URL)/archive/$($pins.H3C_COMMIT).zip" (Join-Path $dl "h3c-$($pins.H3C_COMMIT).zip") $null
+    Get-Download $pins.UPSTREAM_ZIP_URL (Join-Path $dl (Split-Path $pins.UPSTREAM_ZIP_URL -Leaf)) $pins.UPSTREAM_ZIP_SHA256
+    Get-Download $pins.OPENCORE_ZIP_URL (Join-Path $dl (Split-Path $pins.OPENCORE_ZIP_URL -Leaf)) $pins.OPENCORE_ZIP_SHA256
+    $src   = Join-Path $WorkDir 's'          # short: the archives' own folder names are long (MAX_PATH)
+    $wujie = Expand-Repo (Join-Path $dl "wujie-$($pins.WUJIE_COMMIT).zip") (Join-Path $src 'w')
+    $h3c   = Expand-Repo (Join-Path $dl "h3c-$($pins.H3C_COMMIT).zip") (Join-Path $src 'h')
+    if (Test-Path $efiRoot) { Remove-Item $efiRoot -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $efiRoot | Out-Null
+    $inv = Join-Path $AcpiDump 'inventory.json'
+    $a = @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'efi', '--wujie', $wujie, '--acpi', $AcpiDump, '--out', $efiRoot)
+    if (Test-Path $inv) { $a += @('--inventory', $inv) }
+    Invoke-Python $py $a
+    Invoke-Python $py @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'gfx', '--h3c', $h3c, '--wujie', $wujie,
+                        '--upstream-zip', (Join-Path $dl (Split-Path $pins.UPSTREAM_ZIP_URL -Leaf)), '--out', $efiRoot)
+    $gfxDir = Join-Path $efiRoot 'claw-gfx'
+    Copy-Item (Join-Path $WujieDir 'README.md') (Join-Path $efiRoot 'README-wujie-lnl.md')
+    $oc = Join-Path $src 'opencore'
+    if (Test-Path $oc) { Remove-Item $oc -Recurse -Force }
+    Expand-Archive -Path (Join-Path $dl (Split-Path $pins.OPENCORE_ZIP_URL -Leaf)) -DestinationPath $oc -Force
+    Copy-Item (Join-Path $oc 'Utilities') $efiRoot -Recurse -Force
+    Ok "EFI adapted from the Wujie 14 ($($pins.WUJIE_COMMIT.Substring(0, 7))): see $efiRoot\CLAW-REPORT.txt"
+} else {
+    if (-not $EfiZip) {
+        $EfiZip = Join-Path $WorkDir 'ClawMac-EFI.zip'
+        Write-Host "    downloading $EfiUrl"
+        try { Invoke-WebRequest -Uri $EfiUrl -OutFile $EfiZip -UseBasicParsing }
+        catch { throw "Download failed. Check that the GitHub Actions build passed and published release 'efi-latest'. ($($_.Exception.Message))" }
+    }
+    if (Test-Path $efiRoot) { Remove-Item $efiRoot -Recurse -Force }
+    Expand-Archive -Path $EfiZip -DestinationPath $efiRoot -Force
+    $config = Join-Path $efiRoot 'EFI\OC\config.plist'
+    if (-not (Test-Path $config)) { throw "config.plist not found in $EfiZip" }
+    if (Test-Path (Join-Path $efiRoot 'OPENCORE_VERSION.txt')) { Ok (Get-Content (Join-Path $efiRoot 'OPENCORE_VERSION.txt')) }
+    Ok "EFI extracted to $efiRoot"
+    if ($Variant -eq 'intelxe') {
+        if (-not (Test-Path (Join-Path $efiRoot 'EFI\OC\Kexts\IntelXe.kext'))) { throw "$EfiZip has no IntelXe.kext: not the IntelXe EFI" }
+        $ixPkg = Join-Path $WorkDir 'IntelXe-LNL-macOS.zip'
+        Write-Host "    downloading $IxPkgUrl"
+        try { Invoke-WebRequest -Uri $IxPkgUrl -OutFile $ixPkg -UseBasicParsing }
+        catch { throw "Download failed: the IntelXe build (release 'intelxe-latest') is not published yet. ($($_.Exception.Message))" }
+        Ok "IntelXe driver package $([math]::Round((Get-Item $ixPkg).Length / 1MB)) MB (installed from macOS later)"
+    }
 }
-if (Test-Path $efiRoot) { Remove-Item $efiRoot -Recurse -Force }
-Expand-Archive -Path $EfiZip -DestinationPath $efiRoot -Force
 $config = Join-Path $efiRoot 'EFI\OC\config.plist'
-if (-not (Test-Path $config)) { throw "config.plist not found in $EfiZip" }
-if (Test-Path (Join-Path $efiRoot 'OPENCORE_VERSION.txt')) { Ok (Get-Content (Join-Path $efiRoot 'OPENCORE_VERSION.txt')) }
-Ok "EFI extracted to $efiRoot"
-$ixPkg = $null
-if ($Variant -eq 'intelxe') {
-    if (-not (Test-Path (Join-Path $efiRoot 'EFI\OC\Kexts\IntelXe.kext'))) { throw "$EfiZip has no IntelXe.kext: not the IntelXe EFI" }
-    $ixPkg = Join-Path $WorkDir 'IntelXe-LNL-macOS.zip'
-    Write-Host "    downloading $IxPkgUrl"
-    try { Invoke-WebRequest -Uri $IxPkgUrl -OutFile $ixPkg -UseBasicParsing }
-    catch { throw "Download failed: the IntelXe build (release 'intelxe-latest') is not published yet. ($($_.Exception.Message))" }
-    Ok "IntelXe driver package $([math]::Round((Get-Item $ixPkg).Length / 1MB)) MB (installed from macOS later)"
-}
 
 # ---------------------------------------------------------------- 2. SMBIOS
 Step "SMBIOS ($Model)"
@@ -177,7 +300,7 @@ if (-not $macserial) { throw 'macserial.exe missing from the EFI zip' }
 $line = (& $macserial.FullName -m $Model -g -n 1 | Where-Object { $_ -match '\|' } | Select-Object -First 1)
 if (-not $line) { throw 'macserial produced no output' }
 $parts  = $line -split '\|' | ForEach-Object { $_.Trim() }
-$serial = $parts[1]; $mlb = $parts[2]
+$serial = $parts[-2]; $mlb = $parts[-1]      # "-m <model> -g" prints "serial | MLB"
 $uuid   = [guid]::NewGuid().ToString().ToUpper()
 $rom    = New-Object byte[] 6
 (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($rom)
@@ -201,23 +324,7 @@ $dmg = Get-ChildItem -Path $recDir -Filter '*.dmg' -ErrorAction SilentlyContinue
 if ($dmg) {
     Ok "using cached $($dmg.FullName)"
 } else {
-    $py = $null
-    foreach ($c in @('py', 'python', 'python3')) {
-        $cmd = Get-Command $c -ErrorAction SilentlyContinue
-        if ($cmd -and $cmd.Source -notmatch 'WindowsApps') { $py = $cmd.Source; break }
-    }
-    if (-not $py) {
-        Warn 'Python 3 not found.'
-        if (Get-Command winget -ErrorAction SilentlyContinue) {
-            $ans = Read-Host '    Install Python 3.12 with winget now? (y/n)'
-            if ($ans -eq 'y') {
-                winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
-                $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-                $py = (Get-Command py -ErrorAction SilentlyContinue).Source
-            }
-        }
-        if (-not $py) { throw 'Install Python 3 from python.org (tick "Add to PATH") and run again.' }
-    }
+    $py = Find-Python
     $macrec = Get-ChildItem -Path (Join-Path $efiRoot 'Utilities\macrecovery') -Filter 'macrecovery.py' -Recurse | Select-Object -First 1
     if (-not $macrec) { throw 'macrecovery.py missing from the EFI zip' }
     New-Item -ItemType Directory -Force -Path $recDir | Out-Null
@@ -243,6 +350,7 @@ if ($NoUsb) {
     Copy-Item (Join-Path $efiRoot 'README.txt') $usbStage -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $WorkDir 'smbios.txt') $usbStage
     if ($ixPkg) { Copy-Item $ixPkg $usbStage }
+    if ($gfxDir) { Copy-Item $gfxDir $usbStage -Recurse; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt') $usbStage }
     Ok "Copy the contents of $usbStage to a FAT32 USB stick."
     return
 }
@@ -275,7 +383,8 @@ Copy-Item $recDir -Destination $usb -Recurse -Force
 Copy-Item (Join-Path $efiRoot 'README.txt') $usb -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $WorkDir 'smbios.txt') $usb
 if ($ixPkg) { Copy-Item $ixPkg $usb }
-Ok "EFI, com.apple.recovery.boot, README, smbios.txt$(if ($ixPkg) { ', IntelXe-LNL-macOS.zip' })"
+if ($gfxDir) { Copy-Item $gfxDir $usb -Recurse -Force; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt') $usb }
+Ok "EFI, com.apple.recovery.boot, README, smbios.txt$(if ($ixPkg) { ', IntelXe-LNL-macOS.zip' })$(if ($gfxDir) { ', claw-gfx, CLAW-REPORT.txt' })"
 
 Write-Host @"
 
@@ -291,4 +400,12 @@ if ($ixPkg) { Write-Host @"
        ditto -x -k /Volumes/CLAWMAC/IntelXe-LNL-macOS.zip ~/IntelXe
        sudo ~/IntelXe/IntelXe-LNL-*/claw-intelxe.sh install
   7. Black screen after that reboot: on Windows run  Make-ClawMacUSB.bat -SetMode safe
+"@ -ForegroundColor Green }
+if ($gfxDir) { Write-Host @"
+  6. Plug a USB keyboard (or a USB-C hub with one) into the Claw for the OpenCore picker.
+  7. In macOS (Terminal), install the graphics part; the EFI switches to 'display' (IntelXeFB, no Metal):
+       sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh install
+     Reboot. If the panel works: sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh mode accel  (Metal 3), reboot.
+  8. Black screen: on Windows run  Make-ClawMacUSB.bat -SetMode safe
+  CLAW-REPORT.txt on the stick lists what was changed for the Claw and what to check.
 "@ -ForegroundColor Green }
