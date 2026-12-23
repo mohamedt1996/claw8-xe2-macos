@@ -8,9 +8,11 @@ The Wujie 14 (EndStarry/Mechrevo-Wujie14-LunarLake-Hackintosh) has the Claw's So
          keyed to its AMI tables). The Wujie EC/lid/battery SSDTs and renames are dropped. SSDT-EC-USBX becomes USBX
          only when the Claw already has an EC device named EC. AWAC, SBUS/MCHC and GPI0 are only loaded when the
          DSDT has what they patch.
-  kexts  WujieBacklight, UTBMap (the Wujie USB map) and BrightnessKeys removed; AirportItlwm off (its build carries
-         the AX211-on-Lunar-Lake and BE200 firmware, not bz-b0-fm for the Claw's BE201); VoodooI2C matches every
-         Lunar Lake I2C controller (Wujie: I2C1 only); VoodooPS2 kept (the Claw's volume buttons are an i8042 keyboard).
+  kexts  WujieBacklight, UTBMap (the Wujie USB map) and BrightnessKeys removed; the Wujie AirportItlwm (AX211 and
+         BE200 firmware only) replaced by a CI build of Eric-AirportItlwm with BE201 support, and ClawPad.kext added
+         (the controller as an Xbox 360 controller), both from --extra-kexts; VoodooI2C matches every Lunar Lake I2C
+         controller (Wujie: I2C1 only); VoodooPS2 kept (the Claw's volume buttons are an i8042 keyboard); the Claw's
+         Bluetooth USB ID is added to IntelBluetoothFirmware when the inventory shows it missing.
   audio  layout-id 33 is wired for the Wujie's ALC235; it is kept only if the Claw reports that codec.
   boot   three modes in EFI/OC/ClawModes.txt: safe (GOP display, IntelXe off), display (IntelXe + IntelXeFB, no
          Metal), accel (the Wujie graphics boot-args). The Wujie's HiDPI, PSR, China Wi-Fi region and EC-wake args are
@@ -18,7 +20,8 @@ The Wujie 14 (EndStarry/Mechrevo-Wujie14-LunarLake-Hackintosh) has the Claw's So
 
 usage:
   adapt_wujie_efi.py efi  --wujie <checkout> --acpi <Claw ACPI dump dir> [--inventory inventory.json]
-                          [--mode safe|display|accel] --out <dir>        -> <dir>/EFI, <dir>/CLAW-REPORT.txt
+                          [--extra-kexts <dir>] [--mode safe|display|accel] --out <dir>
+                                                                        -> <dir>/EFI, <dir>/CLAW-REPORT.txt
   adapt_wujie_efi.py gfx  --h3c <checkout> --wujie <checkout> --upstream-zip <intel-gpu-macos-driver-0.1.4-tahoe.zip>
                           [--fb h3c|wujie] --out <dir>                   -> the /Library payload for claw-wujie-gfx.sh
   adapt_wujie_efi.py mode --config <EFI/OC/config.plist> safe|display|accel
@@ -54,7 +57,8 @@ MODE_ARGS = {
     "display": GFX_COMMON + " -intelxe_noaccel -intelxe_nometal",
     "accel": GFX_COMMON + " -nmxkeepmetal nmxgamma=1 intelxe_surfvram=2 intelxe_sys_flat_ccs=2",
 }
-MODE_KEXTS = {"IntelXe.kext": ("display", "accel")}     # Kernel > Add entries that follow the mode
+MODE_KEXTS = {"IntelXe.kext": ("display", "accel"),       # Kernel > Add entries that follow the mode
+              "ClawPad.kext": ("display", "accel")}       # safe = the minimal rescue set
 DROPPED_ARGS = {"intelxefb_hidpi=1": "HiDPI for the Wujie's 2880x1800 panel; 1920x1200 would become 960x600",
                 "intelxefb_psr=2": "panel self refresh tuned for the TL140ADXP26",
                 "itlwm_cc=CN": "China Wi-Fi region",
@@ -124,6 +128,14 @@ def apply_mode(cfg, modes, mode):
 
 
 # ---------------------------------------------------------------- efi
+def eric_version(kext):
+    try:
+        p = load_plist(os.path.join(kext, "Contents", "Info.plist"))
+        return f"{p.get('CFBundleShortVersionString', '?')} {p.get('AirportItlwmBuild', '')}".strip()
+    except (OSError, plistlib.InvalidFileException):
+        return "unknown version"
+
+
 def build_efi(a):
     wujie_efi = os.path.join(a.wujie, "EFI")
     src_cfg = os.path.join(wujie_efi, "OC", "config.plist")
@@ -264,7 +276,8 @@ def build_efi(a):
     for p in cfg["Kernel"]["Patch"]:
         if p.get("Identifier") == "com.zxystd.AirportItlwm":
             p["Enabled"] = False
-    notes.append("kexts: removed " + ", ".join(REMOVED_KEXTS) + "; AirportItlwm off (BE201 firmware missing)")
+    notes.append("kexts: removed " + ", ".join(REMOVED_KEXTS) + "; the Wujie AirportItlwm build off (no BE201 "
+                 "firmware) and its A840 DMA patch off")
 
     vi = os.path.join(kexts, "VoodooI2C.kext", "Contents", "Info.plist")
     vp = load_plist(vi)
@@ -274,6 +287,56 @@ def build_efi(a):
     pers["IOPCIMatch"] = LNL_I2C
     save_plist(vp, vi)
     notes.append("kexts: VoodooI2C Lunar Lake personality now matches " + LNL_I2C)
+
+    # ---- extra kexts built by this repository's CI (release wujie-lnl-latest): Wi-Fi for the BE201, ClawPad
+    extra = a.extra_kexts
+    wifi = os.path.join(extra, "AirportItlwm.kext") if extra else ""
+    if wifi and os.path.isdir(wifi):
+        old = "AirportItlwm-Tahoe-BE200.kext"
+        shutil.rmtree(os.path.join(kexts, old), ignore_errors=True)
+        shutil.copytree(wifi, os.path.join(kexts, "AirportItlwm.kext"))
+        for e in cfg["Kernel"]["Add"]:
+            if e["BundlePath"] == old:
+                e.update({"BundlePath": "AirportItlwm.kext", "Enabled": True, "MinKernel": "25.4.0",
+                          "MaxKernel": "25.99.99", "ExecutablePath": "Contents/MacOS/AirportItlwm",
+                          "Comment": "[claw] Eric-AirportItlwm (BE201 / Killer BE1750 on 8086:a840, bz-b0-fm "
+                                     "firmware), Tahoe 26.4+ build from this repository's CI"})
+        notes.append("Wi-Fi: Eric-AirportItlwm with BE201 support replaces the Wujie build (" + eric_version(wifi) + ")")
+    else:
+        warns.append("Wi-Fi: no AirportItlwm.kext with BE201 support given (--extra-kexts); Wi-Fi stays off")
+    pad = os.path.join(extra, "ClawPad.kext") if extra else ""
+    if pad and os.path.isdir(pad):
+        shutil.copytree(pad, os.path.join(kexts, "ClawPad.kext"))
+        cfg["Kernel"]["Add"].append({
+            "Arch": "x86_64", "BundlePath": "ClawPad.kext", "Comment": "[claw] the built-in controller in XInput "
+            "mode as an Xbox 360 controller (clawpad/); on in display/accel modes", "Enabled": True,
+            "ExecutablePath": "Contents/MacOS/ClawPad", "MaxKernel": "", "MinKernel": "20.0.0",
+            "PlistPath": "Contents/Info.plist"})
+        notes.append("controller: ClawPad.kext added (XInput -> Xbox 360 HID, as on Windows)")
+    else:
+        warns.append("controller: no ClawPad.kext given (--extra-kexts); the gamepad works only in desktop mode")
+
+    # ---- Bluetooth: the Claw's Intel Bluetooth USB ID, if IntelBluetoothFirmware does not list it
+    ibt = os.path.join(kexts, "IntelBluetoothFirmware.kext", "Contents", "Info.plist")
+    bt_ids = sorted({u.split()[0].split(":")[1] for u in inv.get("usb") or [] if u.lower().startswith("8087:")})
+    if os.path.exists(ibt) and bt_ids:
+        ip = load_plist(ibt)
+        pers = ip["IOKitPersonalities"]
+        known = {v.get("idProduct") for v in pers.values()}
+        tmpl = pers.get("IntelBluetoothFirmware_0036") or next(iter(pers.values()))
+        added = []
+        for pid in bt_ids:
+            if int(pid, 16) not in known:
+                d = dict(tmpl)
+                d["idProduct"] = int(pid, 16)
+                pers[f"IntelBluetoothFirmware_{pid}"] = d
+                added.append(pid)
+        if added:
+            save_plist(ip, ibt)
+            warns.append("Bluetooth: added 8087:" + ", 8087:".join(added) + " to IntelBluetoothFirmware (BE200 "
+                         "personality); whether its firmware set covers the BE201 is untested")
+        else:
+            notes.append("Bluetooth: 8087:" + ", 8087:".join(bt_ids) + " already matched by IntelBluetoothFirmware")
 
     # ---- audio
     hda = cfg["DeviceProperties"]["Add"].get("PciRoot(0x0)/Pci(0x1F,0x3)", {})
@@ -371,6 +434,9 @@ def build_gfx(a):
     lic = os.path.join(out, "LICENSES")
     shutil.copytree(os.path.join(a.wujie, "LICENSES"), lic)
     shutil.copy2(os.path.join(HERE, "claw-wujie-gfx.sh"), out)
+    tool = os.path.join(a.extra_kexts, "clawpad") if a.extra_kexts else ""
+    if tool and os.path.isfile(tool):
+        shutil.copy2(tool, out)
     with open(os.path.join(out, "SOURCES.txt"), "w", newline="\n") as f:
         f.write(f"IntelXeFB/NMXAccel/NMXAGDC: {'H3C MegaBook ' + pins['H3C_COMMIT'] if a.fb == 'h3c' else 'Wujie 14 ' + pins['WUJIE_COMMIT'] + ' (BL3 backlight build)'}\n"
                 f"GPUBundles (NVMTLDriverLib.bundle, nvmtl/): H3C MegaBook {pins['H3C_COMMIT']}\n"
@@ -402,6 +468,7 @@ def main():
     e.add_argument("--wujie", required=True)
     e.add_argument("--acpi", required=True)
     e.add_argument("--inventory")
+    e.add_argument("--extra-kexts", help="folder with AirportItlwm.kext (BE201) and ClawPad.kext from CI")
     e.add_argument("--mode", choices=MODES, default="safe")
     e.add_argument("--out", required=True)
     g = sub.add_parser("gfx")
@@ -409,6 +476,7 @@ def main():
     g.add_argument("--wujie", required=True)
     g.add_argument("--upstream-zip", required=True)
     g.add_argument("--fb", choices=("h3c", "wujie"), default="h3c")
+    g.add_argument("--extra-kexts", help="folder with the clawpad tool from CI")
     g.add_argument("--out", required=True)
     m = sub.add_parser("mode")
     m.add_argument("--config", required=True)

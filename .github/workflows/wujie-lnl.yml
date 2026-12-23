@@ -1,11 +1,14 @@
 name: wujie-lnl
 # The Wujie 14 based Claw EFI (wujie-lnl/): adapter self-test against the pinned Wujie checkout, ocvalidate, script
-# syntax. Publishes nothing: the EFI is built on the user's PC from the Claw's own ACPI tables.
+# syntax; and the two kexts the EFI adds, built on macOS: Eric-AirportItlwm with BE201 support (pinned commit) and
+# ClawPad (clawpad/). Those two and the clawpad tool are published as release wujie-lnl-latest
+# (ClawMac-extra-kexts.zip), which windows/Make-ClawMacUSB.ps1 -Variant wujie downloads. The EFI itself is built on the
+# user's PC from the Claw's own ACPI tables and is not published.
 on:
   push:
-    paths: ['wujie-lnl/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
+    paths: ['wujie-lnl/**', 'clawpad/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
   pull_request:
-    paths: ['wujie-lnl/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
+    paths: ['wujie-lnl/**', 'clawpad/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
   workflow_dispatch:
 
 permissions:
@@ -50,3 +53,80 @@ jobs:
               $e | ForEach-Object { Write-Host "$f : $_"; $bad++ }
             }
             exit $bad'
+
+  kexts:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pins
+        run: grep -E '^[A-Z0-9_]+=' wujie-lnl/UPSTREAM >> "$GITHUB_ENV"
+      - name: MacKernelSDK
+        run: |
+          git init -q MacKernelSDK
+          git -C MacKernelSDK fetch -q --depth 1 https://github.com/acidanthera/MacKernelSDK "$MACKERNELSDK_COMMIT"
+          git -C MacKernelSDK checkout -q FETCH_HEAD
+      - name: ClawPad.kext + clawpad
+        run: |
+          make -C clawpad SDK="$PWD/MacKernelSDK"
+          file clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad clawpad/build/clawpad
+          nm -u clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad | grep -q IOUSBHostPipe
+          if nm -u clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad | grep -q cxa_atexit; then
+            echo "::error::kext imports __cxa_atexit"; exit 1
+          fi
+      - name: Eric-AirportItlwm (BE201), Tahoe 26.4+ Release
+        run: |
+          set -euo pipefail
+          git init -q eric
+          git -C eric fetch -q --depth 50 "$ERIC_URL" "$ERIC_COMMIT"
+          git -C eric checkout -q FETCH_HEAD
+          cp -R MacKernelSDK eric/MacKernelSDK   # its prepare script edits the SDK in place
+          cd eric
+          python3 scripts/prepare_tahoe_sdk.py
+          scripts/build.sh -target AirportItlwm-Tahoe -configuration Release -jobs 3 ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO \
+            SYMROOT="$PWD/build/products" OBJROOT="$PWD/build/obj" CODE_SIGNING_ALLOWED=NO build > ../eric-build.log 2>&1 || {
+              grep -n -A3 -B2 'error:' ../eric-build.log | head -60 || true; tail -30 ../eric-build.log; exit 1; }
+          k=build/products/Release/Tahoe/AirportItlwm.kext
+          strings "$k/Contents/MacOS/AirportItlwm" | grep -q 'iwlwifi-bz-b0-fm-c0' || { echo "::error::no bz-b0-fm firmware"; exit 1; }
+          plutil -extract IOKitPersonalities xml1 -o - "$k/Contents/Info.plist" | grep -qi 0xa8408086
+      - name: Package
+        run: |
+          set -eu
+          mkdir -p out/x
+          cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad out/x/
+          cp eric/LICENSE out/x/AirportItlwm-LICENSE.txt; cp eric/iwlwifi-firmware-license out/x/iwlwifi-firmware-license.txt
+          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release)\nClawPad.kext, clawpad: claw8-xe2-macos @ %s (GPL-2.0)\n' \
+            "$ERIC_URL" "$ERIC_COMMIT" "$GITHUB_SHA" > out/x/SOURCES.txt
+          (cd out/x && zip -qry ../ClawMac-extra-kexts.zip .)
+          unzip -l out/ClawMac-extra-kexts.zip | tail -3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClawMac-extra-kexts
+          path: out/ClawMac-extra-kexts.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eric-build-log
+          path: eric-build.log
+          if-no-files-found: ignore
+
+  publish:
+    needs: [check, kexts]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/wujie-lnl')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClawMac-extra-kexts
+      - name: Release wujie-lnl-latest
+        run: |
+          notes="Built from ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: AirportItlwm with BE201 support (Eric-AirportItlwm), ClawPad.kext and clawpad for the MSI Claw 8 AI+. Untested on hardware. Used by windows/Make-ClawMacUSB.bat -Variant wujie."
+          gh release view wujie-lnl-latest >/dev/null 2>&1 || \
+            gh release create wujie-lnl-latest --prerelease --title "Claw Wi-Fi and controller kexts (wujie-lnl, latest build)" --notes "$notes"
+          gh release upload wujie-lnl-latest ClawMac-extra-kexts.zip --clobber
+          gh release edit wujie-lnl-latest --notes "$notes"

@@ -251,6 +251,14 @@ if ($Variant -eq 'wujie') {
     Get-Download "$($pins.H3C_URL)/archive/$($pins.H3C_COMMIT).zip" (Join-Path $dl "h3c-$($pins.H3C_COMMIT).zip") $null
     Get-Download $pins.UPSTREAM_ZIP_URL (Join-Path $dl (Split-Path $pins.UPSTREAM_ZIP_URL -Leaf)) $pins.UPSTREAM_ZIP_SHA256
     Get-Download $pins.OPENCORE_ZIP_URL (Join-Path $dl (Split-Path $pins.OPENCORE_ZIP_URL -Leaf)) $pins.OPENCORE_ZIP_SHA256
+    $extra = $null
+    try {
+        Remove-Item (Join-Path $dl 'ClawMac-extra-kexts.zip') -ErrorAction SilentlyContinue   # rolling release: always fresh
+        Get-Download $pins.EXTRA_KEXTS_URL (Join-Path $dl 'ClawMac-extra-kexts.zip') $null
+        $extra = Join-Path $WorkDir 'x'
+        if (Test-Path $extra) { Remove-Item $extra -Recurse -Force }
+        Expand-Archive -Path (Join-Path $dl 'ClawMac-extra-kexts.zip') -DestinationPath $extra -Force
+    } catch { Warn "Wi-Fi/controller kexts not downloaded ($($_.Exception.Message)): Wi-Fi off, controller in desktop mode only" }
     $src   = Join-Path $WorkDir 's'          # short: the archives' own folder names are long (MAX_PATH)
     $wujie = Expand-Repo (Join-Path $dl "wujie-$($pins.WUJIE_COMMIT).zip") (Join-Path $src 'w')
     $h3c   = Expand-Repo (Join-Path $dl "h3c-$($pins.H3C_COMMIT).zip") (Join-Path $src 'h')
@@ -259,9 +267,12 @@ if ($Variant -eq 'wujie') {
     $inv = Join-Path $AcpiDump 'inventory.json'
     $a = @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'efi', '--wujie', $wujie, '--acpi', $AcpiDump, '--out', $efiRoot)
     if (Test-Path $inv) { $a += @('--inventory', $inv) }
+    if ($extra) { $a += @('--extra-kexts', $extra) }
     Invoke-Python $py $a
-    Invoke-Python $py @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'gfx', '--h3c', $h3c, '--wujie', $wujie,
-                        '--upstream-zip', (Join-Path $dl (Split-Path $pins.UPSTREAM_ZIP_URL -Leaf)), '--out', $efiRoot)
+    $g = @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'gfx', '--h3c', $h3c, '--wujie', $wujie,
+           '--upstream-zip', (Join-Path $dl (Split-Path $pins.UPSTREAM_ZIP_URL -Leaf)), '--out', $efiRoot)
+    if ($extra) { $g += @('--extra-kexts', $extra) }
+    Invoke-Python $py $g
     $gfxDir = Join-Path $efiRoot 'claw-gfx'
     Copy-Item (Join-Path $WujieDir 'README.md') (Join-Path $efiRoot 'README-wujie-lnl.md')
     $oc = Join-Path $src 'opencore'

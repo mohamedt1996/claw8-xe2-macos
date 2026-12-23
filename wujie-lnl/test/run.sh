@@ -19,8 +19,13 @@ os.makedirs(os.path.dirname(sys.argv[3]), exist_ok=True); open(sys.argv[3], "wb"
 print("ok    MADT round trip (216-byte x2APIC table <-> 146-byte Local APIC table)")
 PY
 cp "$HERE/SyntheticClaw-DSDT.dsl" "$T/" && (cd "$T" && iasl -ve SyntheticClaw-DSDT.dsl >/dev/null) && mv "$T/SyntheticClaw-DSDT.aml" "$T/dump/DSDT.aml"
-printf '{"hda_codecs":["10EC0287"]}' > "$T/inv.json"
-python3 -I "$HERE/../adapt_wujie_efi.py" efi --wujie "$W" --acpi "$T/dump" --inventory "$T/inv.json" --out "$T/out" >"$T/log"
+printf '{"hda_codecs":["10EC0287"],"usb":["8087:0037  Intel(R) Wireless Bluetooth(R)","0db0:1901  MSI Claw"]}' > "$T/inv.json"
+# stand-ins for the CI-built kexts (release wujie-lnl-latest): only their bundles matter here
+mkdir -p "$T/extra/AirportItlwm.kext/Contents/MacOS" "$T/extra/ClawPad.kext/Contents/MacOS"
+python3 -I -c "import plistlib,sys; plistlib.dump({'CFBundleIdentifier':'com.zxystd.AirportItlwm','CFBundleShortVersionString':'2.4.0','AirportItlwmBuild':'_test'}, open(sys.argv[1],'wb'))" "$T/extra/AirportItlwm.kext/Contents/Info.plist"
+cp "$HERE/../../clawpad/kext/Info.plist" "$T/extra/ClawPad.kext/Contents/"
+: > "$T/extra/AirportItlwm.kext/Contents/MacOS/AirportItlwm"; : > "$T/extra/ClawPad.kext/Contents/MacOS/ClawPad"
+python3 -I "$HERE/../adapt_wujie_efi.py" efi --wujie "$W" --acpi "$T/dump" --inventory "$T/inv.json" --extra-kexts "$T/extra" --out "$T/out" >"$T/log"
 CFG=$T/out/EFI/OC/config.plist
 python3 -I - "$CFG" "$T/out/EFI/OC" <<'PY'
 import os, plistlib, sys
@@ -32,7 +37,11 @@ hid = [p for p in c["ACPI"]["Patch"] if "Hide processor" in p["Comment"]]
 assert len(hid) == 40 and hid[0]["OemTableId"] == b"MEGABOOK", len(hid)
 assert [d for d in c["ACPI"]["Delete"] if d["TableSignature"] == b"APIC" and d["TableLength"] == 216]
 k = {e["BundlePath"]: e["Enabled"] for e in c["Kernel"]["Add"]}
-assert k["IntelXe.kext"] is False and k["AirportItlwm-Tahoe-BE200.kext"] is False and k["AppleALC.kext"]
+assert k["IntelXe.kext"] is False and k["ClawPad.kext"] is False and k["AirportItlwm.kext"] and k["AppleALC.kext"], k
+assert "AirportItlwm-Tahoe-BE200.kext" not in k
+assert not [p for p in c["Kernel"]["Patch"] if p.get("Identifier") == "com.zxystd.AirportItlwm" and p["Enabled"]]
+bt = plistlib.load(open(os.path.join(oc, "Kexts/IntelBluetoothFirmware.kext/Contents/Info.plist"), "rb"))
+assert bt["IOKitPersonalities"]["IntelBluetoothFirmware_0037"]["idProduct"] == 0x37
 assert not any("Wujie" in b or b in ("UTBMap.kext", "BrightnessKeys.kext") for b in k), k
 assert all(os.path.isdir(os.path.join(oc, "Kexts", b)) for b in k)
 assert "layout-id" not in c["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x1F,0x3)"]
@@ -40,7 +49,7 @@ ba = c["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"]
 assert "-intelxefb_off" in ba and "itlwm_cc" not in ba and "hidpi" not in ba, ba
 v = plistlib.load(open(os.path.join(oc, "Kexts/VoodooI2C.kext/Contents/Info.plist"), "rb"))
 assert "0xa8508086" in v["IOKitPersonalities"]["VoodooI2CPCILunarLakeController"]["IOPCIMatch"]
-print("ok    adapted config: ACPI, kexts, audio, boot-args")
+print("ok    adapted config: ACPI, kexts, Wi-Fi, ClawPad, Bluetooth ID, audio, boot-args")
 PY
 for m in safe display accel; do
   python3 -I "$HERE/../adapt_wujie_efi.py" mode --config "$CFG" $m >/dev/null
@@ -48,5 +57,5 @@ for m in safe display accel; do
   echo "ok    ocvalidate ($m)"
 done
 grep -q 'kext.IntelXe.kext=display,accel' "$T/out/EFI/OC/ClawModes.txt"
-python3 -I -c "import plistlib,sys; c=plistlib.load(open(sys.argv[1],'rb')); e=[x for x in c['Kernel']['Add'] if x['BundlePath']=='IntelXe.kext'][0]; assert e['Enabled']" "$CFG"
+python3 -I -c "import plistlib,sys; c=plistlib.load(open(sys.argv[1],'rb')); e={x['BundlePath']: x['Enabled'] for x in c['Kernel']['Add']}; assert e['IntelXe.kext'] and e['ClawPad.kext']" "$CFG"
 echo "ok    mode switch"

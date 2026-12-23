@@ -23,10 +23,10 @@ them at the commits pinned in [`UPSTREAM`](UPSTREAM) on your PC and builds the E
 | Graphics | IntelXe (EFI) + IntelXeFB BL3 / NMXAccel / NMXAGDC (`/Library`) | IntelXe kept (identical binary in the H3C EFI); `/Library` part from the **H3C MegaBook** build: rotation support, no Wujie backlight patch (BL3 forces a 16-bit right-aligned AUX level that the Wujie notes may misbehave on other panels) |
 | Display args | `intelxefb_hidpi=1`, `intelxefb_psr=2` for its 2880×1800 panel | dropped; the driver adopts the GOP mode of the 1920×1200 panel |
 | Audio | ALC235, layout 33 (its speaker pins) | AppleALC (LNL 0xA828 controller patch) + SimpleHDA kept; **layout-id removed** unless the Claw reports ALC235. Codec: see `inventory.txt` |
-| Wi-Fi | AX211 CNVi on Lunar Lake (8086:a840) | **off.** The Claw's Killer BE1750 is BE201, also 8086:a840, but needs `iwlwifi-bz-b0-fm-c0` firmware; the Wujie AirportItlwm has `bz-b0-gf-a0` and `gl-c0-fm-c0` only. Use USB Ethernet or Android USB tethering (`HoRNDIS` is in) |
-| Bluetooth | 8087:0033 | kexts kept; the BE201's ID is not in IntelBluetoothFirmware's list (check `inventory.txt`) |
+| Wi-Fi | AX211 CNVi on Lunar Lake (8086:a840), Eric-AirportItlwm FIX build | **[Eric-AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm) after its BE201 bring-up** (Killer BE1750 = BE201 on the same 8086:a840, `bz-b0-fm-c0` firmware c107/c106/92). No release has it yet, so this repository's CI builds it at a pinned commit (Tahoe 26.4+). Upstream calls BE201 experimental; if it doesn't start, try the boot-arg `itlbzcore=92`. USB Ethernet or Android tethering (`HoRNDIS`) as fallback |
+| Bluetooth | 8087:0033 | kexts kept; the Claw's Intel Bluetooth USB ID from `inventory.txt` is added to IntelBluetoothFirmware if it isn't listed (untested on BE201) |
 | Input | PS/2 keyboard, I²C touchpad on I2C1 (8086:a879) | `VoodooPS2Keyboard` kept for the volume buttons (Linux has an i8042 quirk for "Claw 8 AI+ A2VM"); VoodooI2C now matches all six LNL I²C controllers for the touchscreen (polling, as the Wujie) |
-| Gamepad | none | USB HID from MSI; macOS has no XInput driver. The controller's desktop (mouse/keyboard) mode may work; untested |
+| Gamepad | none | **[ClawPad.kext](../clawpad/README.md)**: the controller stays in XInput mode as on Windows and appears as an Xbox 360 controller (SDL, Steam, emulators; rumble). `clawpad desktop` / `clawpad xinput` switch to mouse-and-keyboard mode and back |
 | USB | Wujie port map (`UTBMap.kext`) | removed: Lunar Lake has fewer than 15 ports per controller, so no map is needed to boot. `USBToolBox` stays for a Claw map later |
 | USB4 / sleep | `LNLUSB4`, `S0ixStandby` | kept; `-s0ixecwake` dropped (Wujie EC). Sleep untested |
 | Boot | `-v` off, 5 s picker | `-v` on, 10 s picker, Reset NVRAM visible |
@@ -40,9 +40,9 @@ them at the commits pinned in [`UPSTREAM`](UPSTREAM) on your PC and builds the E
 
 | Mode | IntelXe.kext | boot-args added | Use |
 |---|---|---|---|
-| `safe` | off | `-intelxefb_off` | the installer; rescue. GOP framebuffer, no driver |
-| `display` | on | `-intelxe_allow_lnl -intelxe_noaccel -intelxe_nometal …` | first driver boot: IntelXeFB on the panel, no Metal |
-| `accel` | on | the Wujie graphics args (`-nmxkeepmetal nmxgamma=1 intelxe_surfvram=2 intelxe_sys_flat_ccs=2 …`) | Metal 3 |
+| `safe` | off | `-intelxefb_off` | the installer; rescue. GOP framebuffer, no driver, no ClawPad |
+| `display` | on | `-intelxe_allow_lnl -intelxe_noaccel -intelxe_nometal …` | first driver boot: IntelXeFB on the panel, no Metal; ClawPad on |
+| `accel` | on | the Wujie graphics args (`-nmxkeepmetal nmxgamma=1 intelxe_surfvram=2 intelxe_sys_flat_ccs=2 …`) | Metal 3; ClawPad on |
 
 Always on: `-v keepsyms=1 debug=0x100 idlehalt=0 tlbto_us=0 -xcpm_ipi hpmd3npu=1 hpmd3ish=1 -vi2c-force-polling -btlfxallowanyaddr -s0ixd3`.
 
@@ -50,7 +50,8 @@ Always on: `-v keepsyms=1 debug=0x100 idlehalt=0 tlbto_us=0 -xcpm_ipi hpmd3npu=1
 
 1. **Windows, on the Claw.** Download this repository (branch `wujie-lnl`), then run
    `windows\Make-ClawMacUSB.bat -Variant wujie`. It saves the Claw's ACPI tables and an inventory
-   (`windows\Dump-ClawAcpi.ps1`, to `%USERPROFILE%\ClawMac\acpi`), downloads the pinned sources (≈210 MB), builds the
+   (`windows\Dump-ClawAcpi.ps1`, to `%USERPROFILE%\ClawMac\acpi`), downloads the pinned sources (≈210 MB) and the
+   Wi-Fi/controller kexts from release `wujie-lnl-latest`, builds the
    EFI, fills SMBIOS with `macserial`, downloads Tahoe recovery from Apple and writes the stick. Building on another
    PC: run `Dump-ClawAcpi.ps1` on the Claw first and pass `-AcpiDump <folder>`.
 2. **BIOS** (hold Vol+ at power on): Secure Boot off; VT-d may stay on; largest graphics memory if offered.
@@ -60,6 +61,8 @@ Always on: `-v keepsyms=1 debug=0x100 idlehalt=0 tlbto_us=0 -xcpm_ipi hpmd3npu=1
 5. **Graphics**, in macOS: `sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh install`, allow NMXAccel/NMXAGDC in
    Privacy & Security if asked, reboot (`display` mode). If the panel works:
    `sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh mode accel`, reboot.
+   The controller works as an Xbox 360 controller from `display` mode on; `clawpad desktop` turns the sticks into
+   mouse and keyboard, `clawpad xinput` back.
 6. **Black screen**: Windows → `Make-ClawMacUSB.bat -SetMode safe`. Or pick macOS with `-x` (safe boot skips
    `/Library/Extensions`), or *Reset NVRAM* in the picker.
 
@@ -78,6 +81,8 @@ a verbose boot stops.
   most of these.
 - `libLLVM.dylib` comes from the upstream 0.1.4 release (LLVM 21.1.8, the version the H3C translator loads); the
   H3C/Wujie builds were made with the same runtime, but the pairing is not tested.
+- Wi-Fi: Eric-AirportItlwm's BE201 path has reached firmware selection in replays, not a scan and join on a real
+  BE201; ClawPad has not run on a Claw.
 - Long-term stability: the Wujie itself lists WindowServer crashes and Wi-Fi drops as open.
 
 ## Files
@@ -90,6 +95,7 @@ a verbose boot stops.
 | `acpi/SSDT-USBX.dsl` | USBX without a fake EC |
 | `test/run.sh` | CI self-test (`.github/workflows/wujie-lnl.yml`) |
 | `../windows/Dump-ClawAcpi.ps1` | Windows: ACPI tables + inventory |
+| `../clawpad/` | ClawPad.kext and the `clawpad` mode tool |
 
 ## Licences
 

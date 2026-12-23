@@ -4,7 +4,8 @@
 # Run from the claw-gfx folder on the USB stick (Make-ClawMacUSB.ps1 -Variant wujie puts it there).
 #
 #   sudo ./claw-wujie-gfx.sh status            what is installed, which EFI mode is set
-#   sudo ./claw-wujie-gfx.sh install           /Library: IntelXeFB, NMXAccel, NMXAGDC, the Metal/Vulkan user space;
+#   sudo ./claw-wujie-gfx.sh install           /Library: IntelXeFB, NMXAccel, NMXAGDC, the Metal/Vulkan user space,
+#                                              /usr/local/bin/clawpad (controller mode switch);
 #                                              rebuilds the Auxiliary Kernel Collection; EFI -> "display"
 #   sudo ./claw-wujie-gfx.sh install --accel   the same, EFI -> "accel" straight away
 #   sudo ./claw-wujie-gfx.sh mode safe|display|accel
@@ -164,6 +165,13 @@ install_lib() {
 		-exec chmod 755 {} \; -exec /usr/bin/codesign -f -s - {} \; >/dev/null 2>&1
 	/usr/bin/codesign -f -s - /Library/GPUBundles/NVMTLDriverLib.bundle >/dev/null 2>&1 || warn "codesign NVMTLDriverLib.bundle"
 	ok "/Library/GPUBundles/NVMTLDriverLib.bundle + nvmtl"
+	if [ -f "$HERE/clawpad" ]; then
+		mkdir -p /usr/local/bin
+		install -o root -g wheel -m 755 "$HERE/clawpad" /usr/local/bin/clawpad
+		xattr -c /usr/local/bin/clawpad 2>/dev/null || true
+		/usr/bin/codesign -f -s - /usr/local/bin/clawpad >/dev/null 2>&1 || true
+		ok "/usr/local/bin/clawpad (controller mode: clawpad xinput|desktop|toggle)"
+	fi
 	echo "== Auxiliary Kernel Collection"
 	aux_kc || die "kmutil failed (log above, /tmp/claw-auxkc.log): the EFI was not changed"
 	kmutil load -p /Library/Extensions/NMXAccel.kext >/dev/null 2>&1 || true
@@ -196,5 +204,5 @@ mode)
 	if [ "$MODE" != safe ] && [ ! -d /Library/Extensions/IntelXeFB.kext ]; then warn "IntelXeFB.kext is not installed: run install first"; fi
 	;;
 uninstall) need_root; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
-*) sed -n '2,17p' "$0"; exit 2;;
+*) sed -n '2,18p' "$0"; exit 2;;
 esac

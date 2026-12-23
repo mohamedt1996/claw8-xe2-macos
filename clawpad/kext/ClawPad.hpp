@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// ClawPad: the MSI Claw's built-in controller in XInput mode (USB 0db0:1901, interface FF/5D/01), as an Xbox 360
+// wired controller HID device. macOS has no XInput driver; this kext reads the controller's XInput reports and hands
+// them to IOHIDFamily in the format 360Controller uses, under 360Controller's class name, so SDL (Steam, most games,
+// emulators) treats it as an Xbox 360 controller with rumble, and plain HID clients see a game pad.
+// The controller stays in the XInput mode Windows uses: nothing to switch when going back to Windows.
+#pragma once
+
+#include <IOKit/IOService.h>
+#include <IOKit/IOLocks.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/hid/IOHIDDevice.h>
+#include <IOKit/usb/IOUSBHostInterface.h>
+#include <IOKit/usb/IOUSBHostPipe.h>
+
+class Xbox360ControllerClass;
+
+class ClawPad : public IOService {
+	OSDeclareDefaultStructors(ClawPad)
+
+	IOUSBHostInterface *fIntf = nullptr;
+	IOUSBHostPipe *fIn = nullptr;
+	IOUSBHostPipe *fOut = nullptr;
+	IOBufferMemoryDescriptor *fInBuf = nullptr;
+	IOBufferMemoryDescriptor *fReport = nullptr;
+	IOBufferMemoryDescriptor *fOutBuf = nullptr;
+	IOLock *fOutLock = nullptr;
+	IOUSBHostCompletion fInDone = {};
+	Xbox360ControllerClass *fHid = nullptr;
+	volatile bool fStopping = false;
+	uint32_t fErrors = 0;
+	uint16_t fVendor = 0, fProduct = 0;
+
+	static void readDone(void *owner, void *param, IOReturn status, uint32_t bytes);
+	void handleRead(IOReturn status, uint32_t bytes);
+	IOReturn queueRead();
+	void teardown();
+
+public:
+	bool start(IOService *provider) override;
+	void stop(IOService *provider) override;
+	bool willTerminate(IOService *provider, IOOptionBits options) override;
+
+	IOReturn sendOut(const uint8_t *data, uint32_t len);   // raw XInput output packet (rumble, LED)
+	uint16_t vendor() const { return fVendor; }
+	uint16_t product() const { return fProduct; }
+	IOUSBHostInterface *usbInterface() const { return fIntf; }
+};
+
+// The name is 360Controller's: SDL checks IOObjectConformsTo(service, "Xbox360ControllerClass") to read the raw
+// XInput report and to send its short rumble report. Do not install 360Controller.kext next to this kext.
+class Xbox360ControllerClass : public IOHIDDevice {
+	OSDeclareDefaultStructors(Xbox360ControllerClass)
+
+	ClawPad *owner() const { return OSDynamicCast(ClawPad, getProvider()); }
+
+public:
+	IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const override;
+	IOReturn setReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options = 0) override;
+	IOReturn getReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override;
+	OSString *newManufacturerString() const override;
+	OSString *newProductString() const override;
+	OSString *newTransportString() const override;
+	OSString *newSerialNumberString() const override;
+	OSNumber *newVendorIDNumber() const override;
+	OSNumber *newProductIDNumber() const override;
+	OSNumber *newPrimaryUsageNumber() const override;
+	OSNumber *newPrimaryUsagePageNumber() const override;
+	OSNumber *newLocationIDNumber() const override;
+};
