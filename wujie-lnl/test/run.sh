@@ -19,7 +19,7 @@ os.makedirs(os.path.dirname(sys.argv[3]), exist_ok=True); open(sys.argv[3], "wb"
 print("ok    MADT round trip (216-byte x2APIC table <-> 146-byte Local APIC table)")
 PY
 cp "$HERE/SyntheticClaw-DSDT.dsl" "$T/" && (cd "$T" && iasl -ve SyntheticClaw-DSDT.dsl >/dev/null) && mv "$T/SyntheticClaw-DSDT.aml" "$T/dump/DSDT.aml"
-printf '{"hda_codecs":["10EC0287"],"usb":["8087:0037  Intel(R) Wireless Bluetooth(R)","0db0:1901  MSI Claw"]}' > "$T/inv.json"
+printf '{"hda_codecs":["10EC0287"],"usb":["8087:0037  Intel(R) Wireless Bluetooth(R)","0db0:1901  MSI Claw"],"touch":[{"name":"HID-compliant touch screen","bus":"i2c","device":"ACPI\\\\GXTP7386\\\\1","acpi_path":"ACPI(_SB_)#ACPI(PC00)#ACPI(I2C1)#ACPI(TPL1)","controller":"PCI\\\\VEN_8086&DEV_A851&SUBSYS_00000000&REV_10\\\\3&11583659&0&A9"}]}' > "$T/inv.json"
 # stand-ins for the CI-built kexts (release wujie-lnl-latest): only their bundles matter here
 mkdir -p "$T/extra/AirportItlwm.kext/Contents/MacOS" "$T/extra/ClawPad.kext/Contents/MacOS"
 python3 -I -c "import plistlib,sys; plistlib.dump({'CFBundleIdentifier':'com.zxystd.AirportItlwm','CFBundleShortVersionString':'2.4.0','AirportItlwmBuild':'_test'}, open(sys.argv[1],'wb'))" "$T/extra/AirportItlwm.kext/Contents/Info.plist"
@@ -59,3 +59,5 @@ done
 grep -q 'kext.IntelXe.kext=display,accel' "$T/out/EFI/OC/ClawModes.txt"
 python3 -I -c "import plistlib,sys; c=plistlib.load(open(sys.argv[1],'rb')); e={x['BundlePath']: x['Enabled'] for x in c['Kernel']['Add']}; assert e['IntelXe.kext'] and e['ClawPad.kext']" "$CFG"
 echo "ok    mode switch"
+grep -q 'touchscreen: I2C HID TPL1 .* on controller 8086:a851 -> VoodooI2C matches it' "$T/out/CLAW-REPORT.txt" || { grep -i touch "$T/out/CLAW-REPORT.txt"; exit 1; }
+echo "ok    touchscreen check (I2C HID on a Lunar Lake controller)"

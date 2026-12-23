@@ -1,14 +1,16 @@
 name: wujie-lnl
 # The Wujie 14 based Claw EFI (wujie-lnl/): adapter self-test against the pinned Wujie checkout, ocvalidate, script
 # syntax; and the two kexts the EFI adds, built on macOS: Eric-AirportItlwm with BE201 support (pinned commit) and
-# ClawPad (clawpad/). Those two and the clawpad tool are published as release wujie-lnl-latest
-# (ClawMac-extra-kexts.zip), which windows/Make-ClawMacUSB.ps1 -Variant wujie downloads. The EFI itself is built on the
+# ClawPad (clawpad/), plus the clawpad tool and ClawKeyboard.app (clawkeyboard/), published as release
+# wujie-lnl-latest (ClawMac-extra-kexts.zip), which windows/Make-ClawMacUSB.ps1 -Variant wujie downloads; and
+# ClawMacSetup.exe (windows/launcher/): the Windows scripts, wujie-lnl/ and a private Python in one exe, tested on a
+# Windows runner by building the drive contents with -NoUsb (macOS recovery included). The EFI itself is built on the
 # user's PC from the Claw's own ACPI tables and is not published.
 on:
   push:
-    paths: ['wujie-lnl/**', 'clawpad/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
+    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
   pull_request:
-    paths: ['wujie-lnl/**', 'clawpad/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
+    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
   workflow_dispatch:
 
 permissions:
@@ -45,10 +47,11 @@ jobs:
         run: |
           set -eu
           bash -n wujie-lnl/claw-wujie-gfx.sh
+          bash -n "wujie-lnl/Claw Setup.command"
           python3 -m py_compile wujie-lnl/adapt_wujie_efi.py wujie-lnl/claw_acpi.py
           pwsh -NoProfile -Command '
             $bad = 0
-            foreach ($f in "windows/Make-ClawMacUSB.ps1", "windows/Dump-ClawAcpi.ps1") {
+            foreach ($f in "windows/Make-ClawMacUSB.ps1", "windows/Dump-ClawAcpi.ps1", "windows/ClawMacSetup.ps1") {
               $e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$e) | Out-Null
               $e | ForEach-Object { Write-Host "$f : $_"; $bad++ }
             }
@@ -74,6 +77,11 @@ jobs:
           if nm -u clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad | grep -q cxa_atexit; then
             echo "::error::kext imports __cxa_atexit"; exit 1
           fi
+      - name: ClawKeyboard.app
+        run: |
+          make -C clawkeyboard
+          file clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard
+          codesign -v clawkeyboard/build/ClawKeyboard.app
       - name: Eric-AirportItlwm (BE201), Tahoe 26.4+ Release
         run: |
           set -euo pipefail
@@ -95,9 +103,10 @@ jobs:
         run: |
           set -eu
           mkdir -p out/x
-          cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad out/x/
+          cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
+            clawkeyboard/build/ClawKeyboard.app out/x/
           cp eric/LICENSE out/x/AirportItlwm-LICENSE.txt; cp eric/iwlwifi-firmware-license out/x/iwlwifi-firmware-license.txt
-          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release)\nClawPad.kext, clawpad: claw8-xe2-macos @ %s (GPL-2.0)\n' \
+          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
             "$ERIC_URL" "$ERIC_COMMIT" "$GITHUB_SHA" > out/x/SOURCES.txt
           (cd out/x && zip -qry ../ClawMac-extra-kexts.zip .)
           unzip -l out/ClawMac-extra-kexts.zip | tail -3
@@ -112,8 +121,69 @@ jobs:
           path: eric-build.log
           if-no-files-found: ignore
 
+  exe:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Payload (Windows scripts, wujie-lnl, Python)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pins = @{}; foreach ($l in Get-Content wujie-lnl/UPSTREAM) { if ($l -match '^([A-Z0-9_]+)=(.*)$') { $pins[$Matches[1]] = $Matches[2].Trim() } }
+          $p = "$env:RUNNER_TEMP\payload"; New-Item -ItemType Directory -Force "$p\windows", "$p\wujie-lnl" | Out-Null
+          Copy-Item windows\*.ps1, windows\*.bat "$p\windows\"
+          Copy-Item wujie-lnl\* "$p\wujie-lnl\" -Recurse -Exclude test, __pycache__
+          Copy-Item README.md, LICENSE "$p\"
+          Invoke-WebRequest $pins.PYTHON_EMBED_URL -OutFile "$env:RUNNER_TEMP\py.zip"
+          $h = (Get-FileHash "$env:RUNNER_TEMP\py.zip" -Algorithm SHA256).Hash.ToLower()
+          Write-Host "python embed sha256 $h"
+          if ($pins.PYTHON_EMBED_SHA256 -and $h -ne $pins.PYTHON_EMBED_SHA256) { throw "python embed sha256 mismatch" }
+          Expand-Archive "$env:RUNNER_TEMP\py.zip" "$p\python"
+          & "$p\python\python.exe" -c "import ssl, plistlib, urllib.request, zipfile, json; print('python ok', ssl.OPENSSL_VERSION)"
+          if ($LASTEXITCODE) { throw 'embedded python' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory($p, "$pwd\payload.zip")
+          Set-Content -NoNewline build.txt "wujie-lnl-$($env:GITHUB_SHA.Substring(0, 7))"
+      - name: ClawMacSetup.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /target:exe /platform:anycpu /optimize+ /out:ClawMacSetup.exe /win32manifest:windows\launcher\app.manifest `
+            /resource:payload.zip,payload.zip /resource:build.txt,build.txt `
+            /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll windows\launcher\ClawMacSetup.cs
+          if ($LASTEXITCODE) { throw 'csc failed' }
+          Get-Item ClawMacSetup.exe | Format-Table Name, Length
+      - name: Smoke test (unpack, ACPI dump of this VM, drive contents with -NoUsb, ocvalidate)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = (& .\ClawMacSetup.exe --unpack-only | Select-Object -Last 1).Trim()
+          Write-Host "unpacked: $dir"
+          $env:CLAWMAC_PYTHON = "$dir\python\python.exe"
+          $acpi = "$env:RUNNER_TEMP\acpi"; $work = "$env:RUNNER_TEMP\cm"
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\windows\Dump-ClawAcpi.ps1" -Out $acpi
+          if ($LASTEXITCODE) { throw 'Dump-ClawAcpi' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\windows\Make-ClawMacUSB.ps1" -Variant wujie -NoUsb -AcpiDump $acpi -WorkDir $work
+          if ($LASTEXITCODE) { throw 'Make-ClawMacUSB' }
+          $u = "$work\usb"
+          foreach ($f in 'EFI\OC\config.plist', 'EFI\OC\ClawModes.txt', 'claw-gfx\claw-wujie-gfx.sh', 'Claw Setup.command', 'CLAW-REPORT.txt') {
+            if (-not (Test-Path (Join-Path $u $f))) { throw "missing $f" }
+          }
+          Get-ChildItem "$u\com.apple.recovery.boot" | Format-Table Name, Length
+          if (-not (Get-ChildItem "$u\com.apple.recovery.boot" -Filter *.dmg)) { throw 'no recovery image' }
+          $ocv = Get-ChildItem "$work\efi\Utilities\ocvalidate" -Filter ocvalidate.exe -Recurse | Select-Object -First 1
+          & $ocv.FullName "$u\EFI\OC\config.plist"
+          if ($LASTEXITCODE) { throw 'ocvalidate' }
+          Get-Content "$work\efi\CLAW-REPORT.txt" | Select-Object -First 60
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClawMacSetup
+          path: ClawMacSetup.exe
+
   publish:
-    needs: [check, kexts]
+    needs: [check, kexts, exe]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/wujie-lnl')
     runs-on: ubuntu-24.04
     permissions:
@@ -125,10 +195,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ClawMac-extra-kexts
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClawMacSetup
       - name: Release wujie-lnl-latest
         run: |
-          notes="Built from ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: AirportItlwm with BE201 support (Eric-AirportItlwm), ClawPad.kext and clawpad for the MSI Claw 8 AI+. Untested on hardware. Used by windows/Make-ClawMacUSB.bat -Variant wujie."
+          notes="Built from ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: AirportItlwm with BE201 support (Eric-AirportItlwm), ClawPad.kext, clawpad and ClawKeyboard.app for the MSI Claw 8 AI+, and ClawMacSetup.exe (run it on the Claw in Windows: it builds the macOS USB stick or SSD). Untested on hardware."
           gh release view wujie-lnl-latest >/dev/null 2>&1 || \
             gh release create wujie-lnl-latest --prerelease --title "Claw Wi-Fi and controller kexts (wujie-lnl, latest build)" --notes "$notes"
-          gh release upload wujie-lnl-latest ClawMac-extra-kexts.zip --clobber
+          gh release upload wujie-lnl-latest ClawMac-extra-kexts.zip ClawMacSetup.exe --clobber
           gh release edit wujie-lnl-latest --notes "$notes"

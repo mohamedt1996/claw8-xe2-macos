@@ -92,6 +92,19 @@ $soundwire = [bool]($audioIds | Where-Object { $_ -match 'SDW|SOUNDWIRE|SWD\\' }
 $i2cHid = @($devs | Where-Object { $_.Class -eq 'HIDClass' -and $_.InstanceId -match '^ACPI\\' } |
     ForEach-Object { "{0}  {1}" -f $_.InstanceId, $_.FriendlyName } | Sort-Object -Unique)
 
+function Prop([string]$id, [string]$key) { (Get-PnpDeviceProperty -InstanceId $id -KeyName $key -ErrorAction SilentlyContinue).Data }
+$touch = @($devs | Where-Object { $_.FriendlyName -match 'touch ?screen|touch ?panel|digitizer' } | ForEach-Object {
+    $id = $_.InstanceId                 # HID collection -> its I2C HID (ACPI\...) or USB device
+    for ($i = 0; $i -lt 6 -and $id -and $id -notmatch '^(ACPI|USB)\\'; $i++) { $id = Prop $id 'DEVPKEY_Device_Parent' }
+    $bus = if ($id -match '^ACPI\\') { 'i2c' } elseif ($id -match '^USB\\') { 'usb' } else { 'unknown' }
+    $acpi = $null; $ctl = $null
+    if ($id) {
+        $acpi = @(Prop $id 'DEVPKEY_Device_LocationPaths') | Where-Object { $_ -match '^ACPI' } | Select-Object -First 1
+        $ctl  = Prop $id 'DEVPKEY_Device_Parent'
+    }
+    [ordered]@{ name = $_.FriendlyName; bus = $bus; device = $id; acpi_path = $acpi; controller = $ctl }
+} | Sort-Object { $_.device } -Unique)
+
 $edids = @()
 Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Enum\DISPLAY' -ErrorAction SilentlyContinue | ForEach-Object {
     Get-ChildItem $_.PSPath -ErrorAction SilentlyContinue | ForEach-Object {
@@ -111,15 +124,17 @@ Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Enum\DISPLAY' -ErrorAction Silentl
 $inv = [ordered]@{
     model = "$($cs.Manufacturer) $($cs.Model)"; bios = "$($bios.Manufacturer) $($bios.SMBIOSBIOSVersion)"; cpu = $cpu
     acpi_tables = @($seen.Keys | Sort-Object); hda_codecs = $codecs; soundwire = $soundwire; audio = $audioIds
-    i2c_hid = $i2cHid; pci = @($pci); usb = @($usb); edid = $edids
+    i2c_hid = $i2cHid; touch = $touch; pci = @($pci); usb = @($usb); edid = $edids
 }
 $inv | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $Out 'inventory.json')
 $txt = @("model  $($inv.model)", "bios   $($inv.bios)", "cpu    $cpu", "audio codecs: $($codecs -join ', ') (SoundWire: $soundwire)", '',
          'PCI:') + @($pci | ForEach-Object { "  $_" }) + @('', 'USB:') + @($usb | ForEach-Object { "  $_" }) +
-       @('', 'I2C HID:') + @($i2cHid | ForEach-Object { "  $_" }) + @('', 'audio devices:') + @($audioIds | ForEach-Object { "  $_" }) +
+       @('', 'I2C HID:') + @($i2cHid | ForEach-Object { "  $_" }) +
+       @('', 'touchscreen:') + @($touch | ForEach-Object { "  $($_.bus)  $($_.device)  $($_.acpi_path)  on $($_.controller)" }) + @('', 'audio devices:') + @($audioIds | ForEach-Object { "  $_" }) +
        @('', 'panels:') + @($edids | ForEach-Object { "  $($_.vendor) $($_.product) $($_.preferred)" })
 $txt | Set-Content -Encoding UTF8 (Join-Path $Out 'inventory.txt')
 Write-Host "    $($inv.model), $cpu"
 Write-Host "    audio codecs: $(if ($codecs) { $codecs -join ', ' } else { 'none found' }) (SoundWire: $soundwire)"
+Write-Host "    touchscreen: $(if ($touch) { ($touch | ForEach-Object { "$($_.bus) $($_.acpi_path)" }) -join ', ' } else { 'none found' })"
 Write-Host "    [OK] $Out\inventory.txt" -ForegroundColor Green
 if ($cs.Model -notmatch 'Claw') { Write-Host "    [!]  this is not a Claw ($($cs.Model)): the EFI needs the Claw's own tables" -ForegroundColor Yellow }

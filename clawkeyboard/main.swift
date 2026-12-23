@@ -1,0 +1,288 @@
+// ClawKeyboard: an on-screen keyboard for touchscreen Macs (MSI Claw). It floats above every app without taking focus,
+// types into the focused app with synthesized key events, and shows itself when a text field gets focus (Accessibility
+// API). Needs Accessibility permission (System Settings > Privacy & Security > Accessibility).
+import AppKit
+import ApplicationServices
+
+// MARK: keys
+
+enum Action {
+    case text(String, String)          // normal, shifted
+    case code(CGKeyCode, String)       // virtual key code, label
+    case shift, layer(Int), hide
+}
+
+struct Key {
+    let label: String
+    let action: Action
+    let weight: CGFloat
+    init(_ label: String, _ action: Action, _ weight: CGFloat = 1) { self.label = label; self.action = action; self.weight = weight }
+}
+
+func chars(_ s: String) -> [Key] { s.map { Key(String($0), .text(String($0), String($0).uppercased())) } }
+
+let kDelete: CGKeyCode = 51, kReturn: CGKeyCode = 36, kTab: CGKeyCode = 48, kSpace: CGKeyCode = 49, kEsc: CGKeyCode = 53
+let kLeft: CGKeyCode = 123, kRight: CGKeyCode = 124, kDown: CGKeyCode = 125, kUp: CGKeyCode = 126
+
+let layouts: [[[Key]]] = [
+    [   // letters
+        [Key("⎋", .code(kEsc, "esc"))] + chars("qwertyuiop") + [Key("⌫", .code(kDelete, "delete"), 1.5)],
+        [Key("⇥", .code(kTab, "tab"), 1.25)] + chars("asdfghjkl") + [Key("⏎", .code(kReturn, "return"), 1.75)],
+        [Key("⇧", .shift, 1.75)] + chars("zxcvbnm") + [Key(",", .text(",", "!")), Key(".", .text(".", "?")), Key("↑", .code(kUp, "up")), Key("⇧", .shift, 1.25)],
+        [Key("123", .layer(1), 1.5), Key("@", .text("@", "@")), Key("space", .code(kSpace, "space"), 6), Key("←", .code(kLeft, "left")),
+         Key("↓", .code(kDown, "down")), Key("→", .code(kRight, "right")), Key("⌨︎↓", .hide, 1.5)],
+    ],
+    [   // numbers and symbols
+        [Key("⎋", .code(kEsc, "esc"))] + chars("1234567890") + [Key("⌫", .code(kDelete, "delete"), 1.5)],
+        [Key("⇥", .code(kTab, "tab"), 1.25)] + chars("-/:;()$&\"") + [Key("⏎", .code(kReturn, "return"), 1.75)],
+        [Key("#+=", .layer(2), 1.75)] + chars("_.,?!'") + [Key("@", .text("@", "@")), Key("~", .text("~", "~")), Key("↑", .code(kUp, "up")), Key("ABC", .layer(0), 1.25)],
+        [Key("ABC", .layer(0), 1.5), Key("#", .text("#", "#")), Key("space", .code(kSpace, "space"), 6), Key("←", .code(kLeft, "left")),
+         Key("↓", .code(kDown, "down")), Key("→", .code(kRight, "right")), Key("⌨︎↓", .hide, 1.5)],
+    ],
+    [   // more symbols
+        [Key("⎋", .code(kEsc, "esc"))] + chars("[]{}#%^*+=") + [Key("⌫", .code(kDelete, "delete"), 1.5)],
+        [Key("⇥", .code(kTab, "tab"), 1.25)] + chars("\\|<>€£¥•`") + [Key("⏎", .code(kReturn, "return"), 1.75)],
+        [Key("123", .layer(1), 1.75)] + chars("…¿¡°§¶") + [Key("@", .text("@", "@")), Key("~", .text("~", "~")), Key("↑", .code(kUp, "up")), Key("ABC", .layer(0), 1.25)],
+        [Key("ABC", .layer(0), 1.5), Key("&", .text("&", "&")), Key("space", .code(kSpace, "space"), 6), Key("←", .code(kLeft, "left")),
+         Key("↓", .code(kDown, "down")), Key("→", .code(kRight, "right")), Key("⌨︎↓", .hide, 1.5)],
+    ],
+]
+
+// MARK: typing
+
+let source = CGEventSource(stateID: .hidSystemState)
+
+func post(code: CGKeyCode) {
+    for down in [true, false] {
+        CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)?.post(tap: .cghidEventTap)
+    }
+}
+
+func post(text: String) {
+    var u = Array(text.utf16)
+    for down in [true, false] {
+        guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
+        e.flags = []
+        e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
+        e.post(tap: .cghidEventTap)
+    }
+}
+
+// MARK: views
+
+final class KeyPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+final class KeyButton: NSButton {
+    var key: Key!
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+final class KeyboardView: NSView {
+    var layer_ = 0 { didSet { rebuild() } }
+    var shift = false { didSet { refreshLabels() } }
+    var caps = false { didSet { refreshLabels() } }
+    var lastShiftTap = Date.distantPast
+    var onHide: () -> Void = {}
+    private var rows: [[KeyButton]] = []
+
+    override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; rebuild() }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func rebuild() {
+        subviews.forEach { $0.removeFromSuperview() }
+        rows = layouts[layer_].map { row in
+            row.map { k in
+                let b = KeyButton(title: k.label, target: self, action: #selector(pressed(_:)))
+                b.key = k
+                b.bezelStyle = .smallSquare
+                b.font = .systemFont(ofSize: 22, weight: .regular)
+                b.focusRingType = .none
+                b.refusesFirstResponder = true
+                addSubview(b)
+                return b
+            }
+        }
+        refreshLabels()
+        needsLayout = true
+    }
+
+    func refreshLabels() {
+        let up = shift || caps
+        for b in rows.joined() {
+            switch b.key.action {
+            case .text(let n, let s): b.title = up ? s : n
+            case .shift: b.title = caps ? "⇪" : (shift ? "⬆︎" : "⇧")
+            default: break
+            }
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let gap: CGFloat = 6, pad: CGFloat = 8
+        let h = (bounds.height - 2 * pad - gap * CGFloat(rows.count - 1)) / CGFloat(max(rows.count, 1))
+        for (i, row) in rows.enumerated() {
+            let total = row.reduce(0) { $0 + $1.key.weight }
+            let unit = (bounds.width - 2 * pad - gap * CGFloat(row.count - 1)) / total
+            var x = pad
+            let y = bounds.height - pad - CGFloat(i + 1) * h - CGFloat(i) * gap
+            for b in row {
+                let w = unit * b.key.weight
+                b.frame = NSRect(x: x, y: y, width: w, height: h).integral
+                x += w + gap
+            }
+        }
+    }
+
+    @objc func pressed(_ sender: KeyButton) {
+        switch sender.key.action {
+        case .text(let n, let s):
+            post(text: (shift || caps) ? s : n)
+            if shift { shift = false }
+        case .code(let c, _): post(code: c)
+        case .shift:
+            let now = Date()
+            if caps { caps = false; shift = false }
+            else if now.timeIntervalSince(lastShiftTap) < 0.4 { caps = true; shift = false }
+            else { shift.toggle() }
+            lastShiftTap = now
+        case .layer(let l): layer_ = l
+        case .hide: onHide()
+        }
+    }
+}
+
+// MARK: app
+
+final class App: NSObject, NSApplicationDelegate {
+    var panel: KeyPanel!
+    var keyboard: KeyboardView!
+    var status: NSStatusItem!
+    var autoItem: NSMenuItem!
+    var observer: AXObserver?
+    var observedPid: pid_t = 0
+    var hideWork: DispatchWorkItem?
+    var hiddenByUser = false
+    let defaults = UserDefaults.standard
+    var autoShow: Bool {
+        get { defaults.object(forKey: "autoShow") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "autoShow") }
+    }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        keyboard = KeyboardView(frame: .zero)
+        keyboard.onHide = { [weak self] in self?.hiddenByUser = true; self?.hide() }
+        panel = KeyPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.hidesOnDeactivate = false
+        panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.96)
+        panel.hasShadow = true
+        panel.contentView = keyboard
+        place()
+        NotificationCenter.default.addObserver(self, selector: #selector(place), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        status.button?.title = "⌨︎"
+        let m = NSMenu()
+        m.addItem(withTitle: "Show keyboard", action: #selector(showFromMenu), keyEquivalent: "").target = self
+        m.addItem(withTitle: "Hide keyboard", action: #selector(hideFromMenu), keyEquivalent: "").target = self
+        autoItem = m.addItem(withTitle: "Show automatically in text fields", action: #selector(toggleAuto), keyEquivalent: "")
+        autoItem.target = self
+        autoItem.state = autoShow ? .on : .off
+        m.addItem(.separator())
+        m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        status.menu = m
+
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        if !AXIsProcessTrustedWithOptions(opts) { waitForTrust() } else { startWatching() }
+    }
+
+    func waitForTrust() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            if AXIsProcessTrusted() { self?.startWatching() } else { self?.waitForTrust() }
+        }
+    }
+
+    func startWatching() {
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        if let a = NSWorkspace.shared.frontmostApplication { watch(a) }
+    }
+
+    @objc func place() {
+        guard let s = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
+        let w = min(s.width, 1180), h = min(max(s.height * 0.40, 220), 360)
+        panel.setFrame(NSRect(x: s.midX - w / 2, y: s.minY, width: w, height: h), display: true)
+    }
+
+    func show() { hideWork?.cancel(); place(); panel.orderFrontRegardless() }
+    func hide() { hideWork?.cancel(); panel.orderOut(nil); keyboard.layer_ = 0; keyboard.shift = false }
+    @objc func showFromMenu() { hiddenByUser = false; show() }
+    @objc func hideFromMenu() { hiddenByUser = true; hide() }
+    @objc func toggleAuto() { autoShow.toggle(); autoItem.state = autoShow ? .on : .off }
+
+    @objc func appActivated(_ n: Notification) {
+        if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { watch(a) }
+    }
+
+    func watch(_ app: NSRunningApplication) {
+        let pid = app.processIdentifier
+        guard pid != getpid(), pid != observedPid else { return }
+        if let o = observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode) }
+        observer = nil; observedPid = pid
+        let el = AXUIElementCreateApplication(pid)
+        AXUIElementSetAttributeValue(el, "AXManualAccessibility" as CFString, kCFBooleanTrue)   // Electron apps
+        var o: AXObserver?
+        let cb: AXObserverCallback = { _, element, _, refcon in
+            guard let refcon = refcon else { return }
+            Unmanaged<App>.fromOpaque(refcon).takeUnretainedValue().focused(element)
+        }
+        guard AXObserverCreate(pid, cb, &o) == .success, let ob = o else { return }
+        AXObserverAddNotification(ob, el, kAXFocusedUIElementChangedNotification as CFString, Unmanaged.passUnretained(self).toOpaque())
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(ob), .defaultMode)
+        observer = ob
+        var f: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXFocusedUIElementAttribute as CFString, &f) == .success, let f = f {
+            focused(f as! AXUIElement)
+        } else { focused(nil) }
+    }
+
+    static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+
+    func isText(_ e: AXUIElement) -> Bool {
+        var r: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &r) == .success, let role = r as? String else { return false }
+        if App.textRoles.contains(role) { return true }
+        var settable = DarwinBoolean(false)
+        if role == "AXWebArea" || role == "AXGroup",
+           AXUIElementIsAttributeSettable(e, "AXSelectedTextRange" as CFString, &settable) == .success, settable.boolValue {
+            return true          // contenteditable
+        }
+        return false
+    }
+
+    func focused(_ e: AXUIElement?) {
+        guard autoShow else { return }
+        if let e = e, isText(e) {
+            if !hiddenByUser { show() }
+        } else {
+            hiddenByUser = false
+            hideWork?.cancel()
+            let w = DispatchWorkItem { [weak self] in self?.panel.orderOut(nil) }
+            hideWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: w)
+        }
+    }
+}
+
+let app = NSApplication.shared
+let delegate = App()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

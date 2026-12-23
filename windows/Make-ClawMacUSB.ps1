@@ -22,7 +22,7 @@
 
   macOS images are downloaded from Apple on your PC; they are never redistributed.
 
-.PARAMETER DiskNumber   USB disk number to erase (skips the menu; still asks to confirm).
+.PARAMETER DiskNumber   Disk number to erase: a USB stick or an external SSD (skips the menu; still asks to confirm).
 .PARAMETER EfiZip       Use a local ClawMac-EFI.zip instead of downloading.
 .PARAMETER MacOS        tahoe (default) or sequoia.
 .PARAMETER WorkDir      Download/cache folder (default: %USERPROFILE%\ClawMac).
@@ -159,6 +159,7 @@ function Set-WujieMode([string]$config, [string]$mode) {
 }
 
 function Find-Python {
+    if ($env:CLAWMAC_PYTHON -and (Test-Path $env:CLAWMAC_PYTHON)) { return $env:CLAWMAC_PYTHON }   # ClawMacSetup.exe's own
     foreach ($c in @('py', 'python', 'python3')) {
         $cmd = Get-Command $c -ErrorAction SilentlyContinue
         if ($cmd -and $cmd.Source -notmatch 'WindowsApps') { return $cmd.Source }
@@ -361,24 +362,42 @@ if ($NoUsb) {
     Copy-Item (Join-Path $efiRoot 'README.txt') $usbStage -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $WorkDir 'smbios.txt') $usbStage
     if ($ixPkg) { Copy-Item $ixPkg $usbStage }
-    if ($gfxDir) { Copy-Item $gfxDir $usbStage -Recurse; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt') $usbStage }
+    if ($gfxDir) {
+        Copy-Item $gfxDir $usbStage -Recurse; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt') $usbStage
+        Copy-Item (Join-Path $WujieDir 'Claw Setup.command') $usbStage
+    }
     Ok "Copy the contents of $usbStage to a FAT32 USB stick."
     return
 }
 
-Step 'Select USB stick (it will be ERASED)'
-$disks = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.Size -gt 4GB })
-if ($disks.Count -eq 0) { throw 'No USB disk >= 4 GB found. Plug one in and run again.' }
-$disks | Format-Table Number, FriendlyName, @{n='Size (GB)'; e={[math]::Round($_.Size / 1GB, 1)}}, PartitionStyle -AutoSize | Out-Host
-if ($DiskNumber -lt 0) { $DiskNumber = [int](Read-Host '    Disk number') }
+Step 'Select the drive: USB stick or external SSD (it will be ERASED)'
+$sysDisks = @(Get-Disk | Where-Object { $_.IsBoot -or $_.IsSystem } | ForEach-Object { $_.Number })
+$disks = @(Get-Disk | Where-Object { $_.BusType -in @('USB', 'NVMe', 'SATA', 'SCSI', 'SD', 'MMC') -and $_.Size -gt 4GB -and
+                                      $sysDisks -notcontains $_.Number })      # never the disk Windows runs from
+if ($disks.Count -eq 0) { throw 'No external drive >= 4 GB found. Plug in a USB stick or SSD and run again.' }
+$disks | Format-Table Number, FriendlyName, BusType, @{n='Size (GB)'; e={[math]::Round($_.Size / 1GB, 1)}}, PartitionStyle -AutoSize | Out-Host
+if ($DiskNumber -lt 0) {
+    if ($disks.Count -eq 1) { $DiskNumber = $disks[0].Number; Write-Host "    only one external drive: disk $DiskNumber" }
+    else { $DiskNumber = [int](Read-Host '    Disk number') }
+}
 $disk = $disks | Where-Object Number -eq $DiskNumber
-if (-not $disk) { throw "Disk $DiskNumber is not one of the USB disks listed." }
+if (-not $disk) { throw "Disk $DiskNumber is not one of the drives listed." }
+$withMac = $false
+if ($disk.Size -ge 60GB) {
+    $ans = Read-Host "    Install macOS on this same drive too? It gets a boot part (16 GB) and a MACOS part for the rest [Y/n]"
+    $withMac = ($ans -notmatch '^[nN]')
+}
 $confirm = Read-Host "    Type ERASE to wipe '$($disk.FriendlyName)' ($([math]::Round($disk.Size / 1GB, 1)) GB)"
 if ($confirm -cne 'ERASE') { throw 'Cancelled.' }
 
 Step 'Formatting'
 if ($disk.PartitionStyle -ne 'RAW') { Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false }
 Initialize-Disk -Number $DiskNumber -PartitionStyle GPT -ErrorAction SilentlyContinue
+if ($withMac) {   # macOS wants an EFI System Partition on the disk it installs to
+    $esp = New-Partition -DiskNumber $DiskNumber -Size 300MB -GptType '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+    try { Format-Volume -Partition $esp -FileSystem FAT32 -NewFileSystemLabel 'EFI' -Confirm:$false | Out-Null }
+    catch { Warn "EFI System Partition not formatted ($($_.Exception.Message)); macOS's installer formats it if needed" }
+}
 $size = [math]::Min([int64]$disk.Size - 64MB, 16GB)      # Windows formats FAT32 only up to 32 GB
 $part = New-Partition -DiskNumber $DiskNumber -Size $size -AssignDriveLetter `
         -GptType '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
@@ -387,6 +406,11 @@ $letter = (Get-Partition -DiskNumber $DiskNumber -PartitionNumber $part.Partitio
 if (-not $letter) { throw 'No drive letter assigned to the new partition.' }
 $usb = "$($letter):\"
 Ok "FAT32 at $usb"
+if ($withMac) {
+    $mac = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -GptType '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
+    Format-Volume -Partition $mac -FileSystem exFAT -NewFileSystemLabel 'MACOS' -Confirm:$false | Out-Null
+    Ok "MACOS part ($([math]::Round($mac.Size / 1GB)) GB): the macOS installer erases it as APFS"
+}
 
 Step 'Copying'
 Copy-Item (Join-Path $efiRoot 'EFI') $usb -Recurse -Force
@@ -394,10 +418,13 @@ Copy-Item $recDir -Destination $usb -Recurse -Force
 Copy-Item (Join-Path $efiRoot 'README.txt') $usb -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $WorkDir 'smbios.txt') $usb
 if ($ixPkg) { Copy-Item $ixPkg $usb }
-if ($gfxDir) { Copy-Item $gfxDir $usb -Recurse -Force; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt') $usb }
+if ($gfxDir) {
+    Copy-Item $gfxDir $usb -Recurse -Force; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt') $usb
+    Copy-Item (Join-Path $WujieDir 'Claw Setup.command') $usb
+}
 Ok "EFI, com.apple.recovery.boot, README, smbios.txt$(if ($ixPkg) { ', IntelXe-LNL-macOS.zip' })$(if ($gfxDir) { ', claw-gfx, CLAW-REPORT.txt' })"
 
-Write-Host @"
+if (-not $gfxDir) { Write-Host @"
 
 Done. Next:
   1. BIOS (hold Vol+ at power on): Secure Boot OFF, VT-d ON, DVMT max.
@@ -405,7 +432,7 @@ Done. Next:
   3. Boot menu -> CLAWMAC -> OpenCore picker -> 'macOS Base System'.
   4. In the installer use Disk Utility to erase the EXTERNAL SSD (APFS), then install.
   5. Never select the internal Windows drive.
-"@ -ForegroundColor Green
+"@ -ForegroundColor Green }
 if ($ixPkg) { Write-Host @"
   6. In macOS (Terminal), install the GPU driver and switch the EFI to accel, then reboot:
        ditto -x -k /Volumes/CLAWMAC/IntelXe-LNL-macOS.zip ~/IntelXe
@@ -413,10 +440,14 @@ if ($ixPkg) { Write-Host @"
   7. Black screen after that reboot: on Windows run  Make-ClawMacUSB.bat -SetMode safe
 "@ -ForegroundColor Green }
 if ($gfxDir) { Write-Host @"
-  6. Plug a USB keyboard (or a USB-C hub with one) into the Claw for the OpenCore picker.
-  7. In macOS (Terminal), install the graphics part; the EFI switches to 'display' (IntelXeFB, no Metal):
-       sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh install
-     Reboot. If the panel works: sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh mode accel  (Metal 3), reboot.
-  8. Black screen: on Windows run  Make-ClawMacUSB.bat -SetMode safe
-  CLAW-REPORT.txt on the stick lists what was changed for the Claw and what to check.
+
+Done. On the Claw:
+  1. BIOS (hold Vol+ at power on): Secure Boot OFF. A USB keyboard/mouse helps until touch is confirmed.
+  2. Boot menu -> CLAWMAC -> OpenCore picker -> 'macOS Base System' (the macOS installer).
+  3. Disk Utility -> View > Show All Devices -> select $(if ($withMac) { "the MACOS partition on this drive" } else { 'your EXTERNAL SSD' })
+     -> Erase -> APFS. Then install macOS there. Never pick the internal Windows drive.
+  4. In macOS, open the CLAWMAC drive in Finder and double-click 'Claw Setup.command' (asks your Mac password):
+     graphics driver, controller tool and on-screen keyboard. Then Allow it in Privacy & Security, and reboot.
+  5. Black screen after that: run ClawMacSetup.exe again on Windows -> Rescue (safe mode).
+  Send CLAW-REPORT.txt from the drive and $WorkDir\acpi\inventory.txt for the next fixes.
 "@ -ForegroundColor Green }

@@ -136,6 +136,39 @@ def eric_version(kext):
         return "unknown version"
 
 
+def touch_check(inv, tables, notes, warns):
+    """Where the touchscreen sits (inventory from Dump-ClawAcpi.ps1) and whether VoodooI2C can reach it."""
+    touch = inv.get("touch") or []
+    if isinstance(touch, dict):
+        touch = [touch]
+    if not inv:
+        warns.append("touchscreen: no inventory given, not checked")
+        return
+    if not touch:
+        warns.append("touchscreen: Windows listed no touch screen (inventory.json 'touch'); is it enabled in Windows?")
+        return
+    blob = b"".join(t.data for t in tables if t.sig in ("DSDT", "SSDT"))
+    for t in touch:
+        bus = t.get("bus")
+        if bus == "usb":
+            warns.append(f"touchscreen: USB device {t.get('device')}: macOS has no driver for USB touchscreens, "
+                         "it will not respond (VoodooI2C covers I2C only)")
+            continue
+        if bus != "i2c":
+            warns.append(f"touchscreen: bus of {t.get('device')} unknown")
+            continue
+        ctl = (t.get("controller") or "").upper()
+        dev = ctl.split("DEV_", 1)[1][:4].lower() if "DEV_" in ctl else ""
+        on = dev and f"0x{dev}8086" in LNL_I2C.split()
+        path = t.get("acpi_path") or ""
+        name = path.rsplit("#", 1)[-1].replace("ACPI(", "").rstrip(")") if path else ""
+        named = bool(name) and claw_acpi.device_named(blob, name.ljust(4, "_").encode()[:4])
+        msg = (f"touchscreen: I2C HID {name or t.get('device')} ({path or 'no ACPI path'}) on controller 8086:{dev or '?'}"
+               f" -> VoodooI2C {'matches it' if on else 'does NOT match it'}; "
+               f"{'device found in the dumped DSDT' if named else 'device is in an SSDT Windows does not export (VoodooI2C still sees it)'}")
+        (notes if on else warns).append(msg)
+
+
 def build_efi(a):
     wujie_efi = os.path.join(a.wujie, "EFI")
     src_cfg = os.path.join(wujie_efi, "OC", "config.plist")
@@ -287,6 +320,11 @@ def build_efi(a):
     pers["IOPCIMatch"] = LNL_I2C
     save_plist(vp, vi)
     notes.append("kexts: VoodooI2C Lunar Lake personality now matches " + LNL_I2C)
+    for e in cfg["Kernel"]["Add"]:
+        if e["BundlePath"] == "VoodooI2CHID.kext" and not e["Enabled"]:
+            e["Enabled"] = True
+            notes.append("kexts: VoodooI2CHID on (touchscreen driver: VoodooI2CTouchscreenHIDEventDriver)")
+    touch_check(inv, tables, notes, warns)
 
     # ---- extra kexts built by this repository's CI (release wujie-lnl-latest): Wi-Fi for the BE201, ClawPad
     extra = a.extra_kexts
@@ -437,6 +475,9 @@ def build_gfx(a):
     tool = os.path.join(a.extra_kexts, "clawpad") if a.extra_kexts else ""
     if tool and os.path.isfile(tool):
         shutil.copy2(tool, out)
+    kb = os.path.join(a.extra_kexts, "ClawKeyboard.app") if a.extra_kexts else ""
+    if kb and os.path.isdir(kb):
+        shutil.copytree(kb, os.path.join(out, "ClawKeyboard.app"))
     with open(os.path.join(out, "SOURCES.txt"), "w", newline="\n") as f:
         f.write(f"IntelXeFB/NMXAccel/NMXAGDC: {'H3C MegaBook ' + pins['H3C_COMMIT'] if a.fb == 'h3c' else 'Wujie 14 ' + pins['WUJIE_COMMIT'] + ' (BL3 backlight build)'}\n"
                 f"GPUBundles (NVMTLDriverLib.bundle, nvmtl/): H3C MegaBook {pins['H3C_COMMIT']}\n"
@@ -476,7 +517,7 @@ def main():
     g.add_argument("--wujie", required=True)
     g.add_argument("--upstream-zip", required=True)
     g.add_argument("--fb", choices=("h3c", "wujie"), default="h3c")
-    g.add_argument("--extra-kexts", help="folder with the clawpad tool from CI")
+    g.add_argument("--extra-kexts", help="folder with the clawpad tool and ClawKeyboard.app from CI")
     g.add_argument("--out", required=True)
     m = sub.add_parser("mode")
     m.add_argument("--config", required=True)

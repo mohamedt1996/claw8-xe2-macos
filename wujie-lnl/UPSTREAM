@@ -20,5 +20,9 @@ OPENCORE_ZIP_SHA256=2011e8b7216ecb2645d97ea710df965947edd406846e92050b9bc4190be6
 ERIC_URL=https://github.com/Ersiter/Eric-AirportItlwm
 ERIC_COMMIT=4b7d6679748931cb10c20a804ce435a7b6ee0bbb
 MACKERNELSDK_COMMIT=3f750085caa17ec3a7880f11c11bf4f48cd6a164
-# CI output that the Windows USB maker downloads: AirportItlwm.kext, ClawPad.kext, clawpad (release wujie-lnl-latest).
+# CI output that the Windows USB maker downloads: AirportItlwm.kext, ClawPad.kext, clawpad, ClawKeyboard.app
+# (release wujie-lnl-latest).
 EXTRA_KEXTS_URL=https://github.com/Mohamedt1996/claw8-xe2-macos/releases/download/wujie-lnl-latest/ClawMac-extra-kexts.zip
+# Python for ClawMacSetup.exe (embedded in the exe, runs the adapter and macrecovery.py): python.org's embeddable zip.
+PYTHON_EMBED_URL=https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip
+PYTHON_EMBED_SHA256=

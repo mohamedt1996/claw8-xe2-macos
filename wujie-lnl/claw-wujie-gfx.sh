@@ -5,7 +5,8 @@
 #
 #   sudo ./claw-wujie-gfx.sh status            what is installed, which EFI mode is set
 #   sudo ./claw-wujie-gfx.sh install           /Library: IntelXeFB, NMXAccel, NMXAGDC, the Metal/Vulkan user space,
-#                                              /usr/local/bin/clawpad (controller mode switch);
+#                                              /usr/local/bin/clawpad (controller mode switch),
+#                                              /Applications/ClawKeyboard.app (on-screen keyboard, starts at login);
 #                                              rebuilds the Auxiliary Kernel Collection; EFI -> "display"
 #   sudo ./claw-wujie-gfx.sh install --accel   the same, EFI -> "accel" straight away
 #   sudo ./claw-wujie-gfx.sh mode safe|display|accel
@@ -133,6 +134,39 @@ aux_kc() {
 	fi
 }
 
+KB_AGENT=/Library/LaunchAgents/io.github.mohamedt1996.clawkeyboard.plist
+console_uid() { stat -f %u /dev/console 2>/dev/null; }
+install_keyboard() {
+	[ -d "$HERE/ClawKeyboard.app" ] || { warn "ClawKeyboard.app not on the stick: no on-screen keyboard"; return 0; }
+	echo "== On-screen keyboard"
+	local u; u=$(console_uid)
+	[ -n "$u" ] && [ "$u" != 0 ] && launchctl bootout "gui/$u" "$KB_AGENT" >/dev/null 2>&1
+	rm -rf /Applications/ClawKeyboard.app
+	ditto "$HERE/ClawKeyboard.app" /Applications/ClawKeyboard.app
+	xattr -cr /Applications/ClawKeyboard.app 2>/dev/null || true
+	chmod 755 /Applications/ClawKeyboard.app/Contents/MacOS/ClawKeyboard
+	chown -R root:wheel /Applications/ClawKeyboard.app
+	/usr/bin/codesign -f -s - /Applications/ClawKeyboard.app >/dev/null 2>&1 || warn "codesign ClawKeyboard.app"
+	cat > "$KB_AGENT" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>io.github.mohamedt1996.clawkeyboard</string>
+<key>ProgramArguments</key><array><string>/Applications/ClawKeyboard.app/Contents/MacOS/ClawKeyboard</string></array>
+<key>RunAtLoad</key><true/>
+<key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict></plist>
+PL
+	chown root:wheel "$KB_AGENT"; chmod 644 "$KB_AGENT"
+	[ -n "$u" ] && [ "$u" != 0 ] && launchctl bootstrap "gui/$u" "$KB_AGENT" >/dev/null 2>&1
+	ok "/Applications/ClawKeyboard.app (starts at login; menu bar icon ⌨)"
+}
+uninstall_keyboard() {
+	local u; u=$(console_uid)
+	[ -f "$KB_AGENT" ] && [ -n "$u" ] && launchctl bootout "gui/$u" "$KB_AGENT" >/dev/null 2>&1
+	rm -rf /Applications/ClawKeyboard.app "$KB_AGENT"
+}
+
 install_lib() {
 	local L=$HERE/Library k
 	[ -d "$L/Extensions/IntelXeFB.kext" ] && [ -d "$L/GPUBundles/NVMTLDriverLib.bundle" ] || die "$L incomplete: run this from the stick's claw-gfx folder"
@@ -172,6 +206,7 @@ install_lib() {
 		/usr/bin/codesign -f -s - /usr/local/bin/clawpad >/dev/null 2>&1 || true
 		ok "/usr/local/bin/clawpad (controller mode: clawpad xinput|desktop|toggle)"
 	fi
+	install_keyboard
 	echo "== Auxiliary Kernel Collection"
 	aux_kc || die "kmutil failed (log above, /tmp/claw-auxkc.log): the EFI was not changed"
 	kmutil load -p /Library/Extensions/NMXAccel.kext >/dev/null 2>&1 || true
@@ -181,6 +216,7 @@ install_lib() {
 uninstall_lib() {
 	local k; for k in $KEXTS; do rm -rf "/Library/Extensions/$k"; done
 	rm -rf /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/NVMTLDriver.bundle /Library/GPUBundles/nvmtl /Library/GPUBundles/nvmtl-allow.txt
+	uninstall_keyboard
 	aux_kc || warn "kmutil failed (see /tmp/claw-auxkc.log)"
 	ok "removed the /Library graphics part"
 }
@@ -194,6 +230,7 @@ install)
 	echo
 	echo "Next:"
 	echo "  1. System Settings > Privacy & Security: if blocked system software (NMXAccel/NMXAGDC) is listed, click Allow."
+	[ -d /Applications/ClawKeyboard.app ] && echo "     Privacy & Security > Accessibility: turn on ClawKeyboard (the on-screen keyboard needs it)."
 	echo "  2. Reboot from the CLAWMAC stick."
 	if [ $ACCEL = yes ]; then echo "     Expect Metal 3: About This Mac > Graphics shows Intel Arc 140V."
 	else echo "     Display mode: IntelXeFB drives the panel, no Metal yet. If that works: sudo bash $0 mode accel"; fi
