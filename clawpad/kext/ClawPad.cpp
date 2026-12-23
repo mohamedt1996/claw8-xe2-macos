@@ -182,8 +182,8 @@ void ClawPad::handleRead(IOReturn status, uint32_t bytes)
 		memcpy(rep, in, bytes < kXInputReport ? bytes : kXInputReport);
 		// 360Controller's default (fiddleReport with InvertLeftY/InvertRightY off): flip both Y axes, so the HID
 		// report reads down = positive; SDL reads it unflipped for this class.
-		static const int kYOffsets[] = {8, 12};
-		for (int off : kYOffsets) {
+		static const size_t kYOffsets[] = {8, 12};
+		for (size_t off : kYOffsets) {
 			uint16_t y = OSReadLittleInt16(rep, off);
 			OSWriteLittleInt16(rep, off, (uint16_t)~y);
 		}

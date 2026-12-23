@@ -4,7 +4,7 @@
 SDK      ?= ../MacKernelSDK
 OUT      := build/ClawPad.kext
 ARCH     := -arch x86_64 -mmacosx-version-min=11.0
-KFLAGS   := $(ARCH) -mkernel -nostdlib -fno-builtin -fno-common -fno-stack-protector \
+KFLAGS   := $(ARCH) -mkernel -nostdinc -nostdlib -fno-builtin -fno-common -fno-stack-protector \
             -DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT \
             -I$(SDK)/Headers -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations -O2
 CXXFLAGS := $(KFLAGS) -std=c++17 -fno-rtti -fno-exceptions -fapple-kext
