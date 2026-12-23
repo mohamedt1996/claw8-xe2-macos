@@ -144,7 +144,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'embedded python' }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [IO.Compression.ZipFile]::CreateFromDirectory($p, "$pwd\payload.zip")
-          Set-Content -NoNewline build.txt "wujie-lnl-$($env:GITHUB_SHA.Substring(0, 7))"
+          [IO.File]::WriteAllText("$pwd\build.txt", "wujie-lnl-$($env:GITHUB_SHA.Substring(0, 7))")
+          Get-Item payload.zip, build.txt | Format-Table Name, Length
       - name: ClawMacSetup.exe
         shell: pwsh
         run: |

@@ -25,4 +25,4 @@ MACKERNELSDK_COMMIT=3f750085caa17ec3a7880f11c11bf4f48cd6a164
 EXTRA_KEXTS_URL=https://github.com/Mohamedt1996/claw8-xe2-macos/releases/download/wujie-lnl-latest/ClawMac-extra-kexts.zip
 # Python for ClawMacSetup.exe (embedded in the exe, runs the adapter and macrecovery.py): python.org's embeddable zip.
 PYTHON_EMBED_URL=https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip
-PYTHON_EMBED_SHA256=
+PYTHON_EMBED_SHA256=8d3f33be9eb810f23c102f08475af2854e50484b8e4e06275e937be61ce3d2fb

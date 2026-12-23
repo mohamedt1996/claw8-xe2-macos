@@ -281,6 +281,10 @@ if ($Variant -eq 'wujie') {
     Expand-Archive -Path (Join-Path $dl (Split-Path $pins.OPENCORE_ZIP_URL -Leaf)) -DestinationPath $oc -Force
     Copy-Item (Join-Path $oc 'Utilities') $efiRoot -Recurse -Force
     Ok "EFI adapted from the Wujie 14 ($($pins.WUJIE_COMMIT.Substring(0, 7))): see $efiRoot\CLAW-REPORT.txt"
+    Step 'Hardware check (this Claw, from Windows)'
+    Get-Content (Join-Path $efiRoot 'CLAW-CHECK.txt') | ForEach-Object {
+        Write-Host $_ -ForegroundColor $(if ($_ -match '^\s*\[ok\]') { 'Green' } else { 'Yellow' })
+    }
 } else {
     if (-not $EfiZip) {
         $EfiZip = Join-Path $WorkDir 'ClawMac-EFI.zip'
@@ -363,7 +367,7 @@ if ($NoUsb) {
     Copy-Item (Join-Path $WorkDir 'smbios.txt') $usbStage
     if ($ixPkg) { Copy-Item $ixPkg $usbStage }
     if ($gfxDir) {
-        Copy-Item $gfxDir $usbStage -Recurse; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt') $usbStage
+        Copy-Item $gfxDir $usbStage -Recurse; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt'), (Join-Path $efiRoot 'CLAW-CHECK.txt') $usbStage
         Copy-Item (Join-Path $WujieDir 'Claw Setup.command') $usbStage
     }
     Ok "Copy the contents of $usbStage to a FAT32 USB stick."
@@ -419,7 +423,7 @@ Copy-Item (Join-Path $efiRoot 'README.txt') $usb -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $WorkDir 'smbios.txt') $usb
 if ($ixPkg) { Copy-Item $ixPkg $usb }
 if ($gfxDir) {
-    Copy-Item $gfxDir $usb -Recurse -Force; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt') $usb
+    Copy-Item $gfxDir $usb -Recurse -Force; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt'), (Join-Path $efiRoot 'CLAW-CHECK.txt') $usb
     Copy-Item (Join-Path $WujieDir 'Claw Setup.command') $usb
 }
 Ok "EFI, com.apple.recovery.boot, README, smbios.txt$(if ($ixPkg) { ', IntelXe-LNL-macOS.zip' })$(if ($gfxDir) { ', claw-gfx, CLAW-REPORT.txt' })"

@@ -60,4 +60,5 @@ grep -q 'kext.IntelXe.kext=display,accel' "$T/out/EFI/OC/ClawModes.txt"
 python3 -I -c "import plistlib,sys; c=plistlib.load(open(sys.argv[1],'rb')); e={x['BundlePath']: x['Enabled'] for x in c['Kernel']['Add']}; assert e['IntelXe.kext'] and e['ClawPad.kext']" "$CFG"
 echo "ok    mode switch"
 grep -q 'touchscreen: I2C HID TPL1 .* on controller 8086:a851 -> VoodooI2C matches it' "$T/out/CLAW-REPORT.txt" || { grep -i touch "$T/out/CLAW-REPORT.txt"; exit 1; }
+cat "$T/out/CLAW-CHECK.txt"; grep -q "\[ok\] Touchscreen" "$T/out/CLAW-CHECK.txt"
 echo "ok    touchscreen check (I2C HID on a Lunar Lake controller)"

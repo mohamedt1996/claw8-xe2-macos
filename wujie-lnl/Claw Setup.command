@@ -1,10 +1,21 @@
 #!/bin/bash
-# Double-click this in macOS (Finder, on the CLAWMAC drive): installs the Claw's graphics driver, the controller tool
-# (clawpad) and the on-screen keyboard (ClawKeyboard) from claw-gfx/, and switches the drive's EFI to display mode.
+# Double-click this in macOS (Finder, on the CLAWMAC drive). First time: installs the Claw's graphics driver, the
+# controller tool (clawpad) and the on-screen keyboard (ClawKeyboard) from claw-gfx/, and switches the drive's EFI to
+# display mode. After that: checks the drivers (touch, Wi-Fi, controller, keyboard, audio, graphics).
 cd "$(dirname "$0")" || exit 1
+G=./claw-gfx/claw-wujie-gfx.sh
 echo "Claw setup: macOS asks for your Mac password (the one you made in the installer)."
 echo
-sudo bash ./claw-gfx/claw-wujie-gfx.sh install
+if [ -d /Library/Extensions/IntelXeFB.kext ]; then
+	sudo bash "$G" status
+	echo
+	read -r -p "Reinstall the Claw drivers? [y/N] " a
+	case $a in [yY]*) sudo bash "$G" install;; esac
+else
+	sudo bash "$G" install
+	echo
+	echo "After the reboot, double-click 'Claw Setup' again to check the drivers."
+fi
 echo
 read -n 1 -r -s -p "Press any key to close this window."
 echo

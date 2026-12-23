@@ -136,6 +136,31 @@ def eric_version(kext):
         return "unknown version"
 
 
+def hardware_summary(inv, notes, warns):
+    """One line per part the user cares about: what this EFI does for it on this Claw, from the inventory."""
+    pci = " ".join(inv.get("pci") or []).lower()
+    usb = " ".join(inv.get("usb") or []).lower()
+
+    def line(part, key, ok_text, want=None, missing=""):
+        w = [x for x in warns if x.lower().startswith(key)]
+        if w:
+            return f"  [!]  {part:<12} {w[0].split(': ', 1)[-1]}"
+        if inv and want is not None and not want:
+            return f"  [?]  {part:<12} {missing}"
+        return f"  [ok] {part:<12} {ok_text}"
+    return [
+        line("Touchscreen", "touchscreen", "I2C touchscreen on a controller VoodooI2C drives (VoodooI2CHID touchscreen driver)"),
+        line("Wi-Fi", "wi-fi", "BE201 driver (Eric-AirportItlwm, experimental); boot-arg itlbzcore=92 if it stays off",
+             "8086:a840" in pci, "no 8086:a840 Wi-Fi card listed by Windows"),
+        line("Bluetooth", "bluetooth", "Intel Bluetooth driver matches this Claw's ID", "8087:" in usb, "no Intel Bluetooth device listed"),
+        line("Controller", "controller", "Xbox 360 controller in macOS (ClawPad), from display mode on",
+             "0db0:19" in usb, "no MSI gamepad (0db0:19xx) listed by Windows"),
+        line("Audio", "audio", "HDA codec found"),
+        "  [ok] Graphics     installer: firmware display; after 'Claw Setup': IntelXeFB, then Metal (accel mode)",
+        "  [ok] Keyboard     on-screen keyboard (ClawKeyboard) after 'Claw Setup'; shows in text fields",
+    ]
+
+
 def touch_check(inv, tables, notes, warns):
     """Where the touchscreen sits (inventory from Dump-ClawAcpi.ps1) and whether VoodooI2C can reach it."""
     touch = inv.get("touch") or []
@@ -404,8 +429,12 @@ def build_efi(a):
     save_plist(cfg, os.path.join(oc, "config.plist"))
 
     # ---- report
+    summary = hardware_summary(inv, notes, warns)
+    with open(os.path.join(a.out, "CLAW-CHECK.txt"), "w", newline="\n") as f:
+        f.write("\n".join(summary) + "\n")
     rep = ["ClawMac EFI from the Wujie 14 Lunar Lake EFI (wujie-lnl/adapt_wujie_efi.py). Untested on a Claw.",
-           f"mode: {a.mode}   boot-args: {cfg['NVRAM']['Add'][APPLE]['boot-args']}", "", "Changes:"]
+           f"mode: {a.mode}   boot-args: {cfg['NVRAM']['Add'][APPLE]['boot-args']}", "", "Hardware check:"]
+    rep += summary + ["", "Changes:"]
     rep += [f"  - {n}" for n in notes]
     rep += ["  - boot-args dropped: " + "; ".join(f"{k} ({v})" for k, v in DROPPED_ARGS.items())]
     rep += ["", "Check on the Claw:"] + [f"  ! {w}" for w in warns]

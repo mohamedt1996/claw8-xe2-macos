@@ -119,7 +119,24 @@ status() {
 	kextstat 2>/dev/null | grep -E "IntelXe|NMXA" | awk '{print "  loaded", $6, $7}'
 	sysctl debug.intelxe.state 2>/dev/null | sed 's/^/  /'
 	case "$(nvram boot-args 2>/dev/null)" in *-intelxe_allow_lnl*) ok "IntelXe allowed on Lunar Lake this boot";; *) warn "no -intelxe_allow_lnl this boot (safe mode)";; esac
+	devices_check
 	efi_mount; echo "        EFI mode: $(mode_of)"; efi_unmount
+}
+
+devices_check() {   # the Claw's other parts, as macOS sees them this boot
+	local io; io=$(ioreg -l -w0 2>/dev/null)
+	if grep -q VoodooI2CTouchscreenHIDEventDriver <<<"$io"; then ok "touchscreen (VoodooI2C touchscreen driver attached)"
+	elif grep -q VoodooI2CHIDDevice <<<"$io"; then warn "touch: an I2C HID device is attached, but not as a touchscreen"
+	else warn "touchscreen: no I2C HID device attached (send CLAW-REPORT.txt and: ioreg -lw0 -c VoodooI2CController)"; fi
+	if kextstat 2>/dev/null | grep -q AirportItlwm; then ok "Wi-Fi driver loaded (AirportItlwm)"
+	else warn "Wi-Fi driver not loaded (try boot-arg itlbzcore=92)"; fi
+	if grep -q '"Product" = "Xbox 360 Wired Controller (MSI Claw)"' <<<"$io"; then ok "controller (ClawPad, Xbox 360)"
+	else warn "controller: ClawPad not attached (display/accel mode only; or run: clawpad xinput)"; fi
+	if pgrep -qx ClawKeyboard; then ok "on-screen keyboard running"
+	elif [ -d /Applications/ClawKeyboard.app ]; then warn "on-screen keyboard installed but not running (log out and in)"
+	else warn "on-screen keyboard not installed"; fi
+	if system_profiler SPAudioDataType 2>/dev/null | grep -q "Output Source"; then ok "audio output device present"
+	else warn "no audio output device"; fi
 }
 
 aux_kc() {

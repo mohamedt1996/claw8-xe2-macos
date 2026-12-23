@@ -11,8 +11,20 @@ try { $Host.UI.RawUI.WindowTitle = 'Claw macOS setup' } catch { }
 $Here = $PSScriptRoot
 $Make = Join-Path $Here 'Make-ClawMacUSB.ps1'
 
+function Test-SecureBoot {   # after the drive is made: macOS from the drive needs Secure Boot off
+    $on = $null
+    try { $on = Confirm-SecureBootUEFI } catch { }
+    if ($on -eq $true) {
+        Write-Host "`n    [!] Secure Boot is ON: the Claw will not start OpenCore from the drive." -ForegroundColor Yellow
+        $a = Read-Host '    Restart into the BIOS now to turn it off (Security > Secure Boot > Disabled)? [y/N]'
+        if ($a -match '^[yY]') { shutdown.exe /r /fw /t 5; Write-Host '    Restarting into the BIOS in 5 seconds.' }
+    } elseif ($on -eq $false) {
+        Write-Host '    [OK] Secure Boot is off' -ForegroundColor Green
+    }
+}
+
 function Run([scriptblock]$b) {
-    try { & $b; return $true }
+    try { & $b | Out-Host; return $true }
     catch { Write-Host "`n    [X] $($_.Exception.Message)" -ForegroundColor Red; return $false }
 }
 
@@ -30,7 +42,7 @@ while ($true) {
 '@ -ForegroundColor Cyan
     $c = (Read-Host '  Choose').Trim()
     switch -Regex ($c) {
-        '^1$' { [void](Run { & $Make -Variant wujie }) }
+        '^1$' { if (Run { & $Make -Variant wujie }) { Test-SecureBoot } }
         '^2$' { [void](Run { & $Make -SetMode safe }) }
         '^3$' { [void](Run { & $Make -SetMode display }) }
         '^4$' { [void](Run { & $Make -SetMode accel }) }
