@@ -37,7 +37,7 @@ hid = [p for p in c["ACPI"]["Patch"] if "Hide processor" in p["Comment"]]
 assert len(hid) == 40 and hid[0]["OemTableId"] == b"MEGABOOK", len(hid)
 assert [d for d in c["ACPI"]["Delete"] if d["TableSignature"] == b"APIC" and d["TableLength"] == 216]
 k = {e["BundlePath"]: e["Enabled"] for e in c["Kernel"]["Add"]}
-assert k["IntelXe.kext"] is False and k["ClawPad.kext"] is False and k["AirportItlwm.kext"] and k["AppleALC.kext"], k
+assert k["IntelXe.kext"] is False and k["ClawPad.kext"] is True and k["AirportItlwm.kext"] and k["AppleALC.kext"], k
 assert "AirportItlwm-Tahoe-BE200.kext" not in k
 assert not [p for p in c["Kernel"]["Patch"] if p.get("Identifier") == "com.zxystd.AirportItlwm" and p["Enabled"]]
 bt = plistlib.load(open(os.path.join(oc, "Kexts/IntelBluetoothFirmware.kext/Contents/Info.plist"), "rb"))
@@ -46,7 +46,7 @@ assert not any("Wujie" in b or b in ("UTBMap.kext", "BrightnessKeys.kext") for b
 assert all(os.path.isdir(os.path.join(oc, "Kexts", b)) for b in k)
 assert "layout-id" not in c["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x1F,0x3)"]
 ba = c["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"]
-assert "-intelxefb_off" in ba and "itlwm_cc" not in ba and "hidpi" not in ba, ba
+assert "-intelxefb_off" in ba and "clawpadmode=desktop" in ba and "itlwm_cc" not in ba and "hidpi" not in ba, ba
 v = plistlib.load(open(os.path.join(oc, "Kexts/VoodooI2C.kext/Contents/Info.plist"), "rb"))
 assert "0xa8508086" in v["IOKitPersonalities"]["VoodooI2CPCILunarLakeController"]["IOPCIMatch"]
 print("ok    adapted config: ACPI, kexts, Wi-Fi, ClawPad, Bluetooth ID, audio, boot-args")
@@ -62,3 +62,14 @@ echo "ok    mode switch"
 grep -q 'touchscreen: I2C HID TPL1 .* on controller 8086:a851 -> VoodooI2C matches it' "$T/out/CLAW-REPORT.txt" || { grep -i touch "$T/out/CLAW-REPORT.txt"; exit 1; }
 cat "$T/out/CLAW-CHECK.txt"; grep -q "\[ok\] Touchscreen" "$T/out/CLAW-CHECK.txt"
 echo "ok    touchscreen check (I2C HID on a Lunar Lake controller)"
+python3 -I - "$HERE/.." "$T/ovr" <<'PY'
+import os, plistlib, struct, sys
+sys.path.insert(0, sys.argv[1]); import adapt_wujie_efi as a
+e = bytearray(128); e[:8] = bytes([0, 255, 255, 255, 255, 255, 255, 0]); e[8:12] = bytes([0x30, 0xe4, 0x50, 0x07])
+e[56], e[58], e[59], e[61] = 1920 & 255, (1920 >> 8) << 4, 1200 & 255, (1200 >> 8) << 4
+assert a.display_override({"edid": [{"vendor": "LGD", "hex": e.hex()}]}, sys.argv[2])
+p = plistlib.load(open(os.path.join(sys.argv[2], "Displays/DisplayVendorID-30e4/DisplayProductID-750"), "rb"))
+modes = [struct.unpack(">IIII", m)[:2] for m in p["scale-resolutions"]]
+assert (2560, 1600) in modes and (2880, 1800) in modes, modes
+print("ok    HiDPI display override (1920x1200 panel -> looks like 1280x800, 1440x900, ...)")
+PY

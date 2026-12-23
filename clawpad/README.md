@@ -24,8 +24,13 @@ clawpad toggle     # desktop <-> xinput; bind it to a Shortcuts action or a hot 
 
 macOS asks for **Input Monitoring** permission for Terminal the first time. The controller reconnects after a switch.
 
+**At boot**, ClawPad.kext also sets the controller's mode from the boot-arg `clawpadmode=desktop|xinput`
+(`ClawPadMode`, same command). The `wujie-lnl` EFI sets `desktop` in its `safe` mode, so the sticks and buttons drive
+the pointer in the macOS installer without a keyboard, and `xinput` in `display`/`accel`. If the controller is still a
+mouse when you next boot Windows (after a `safe` boot), switch it back in MSI Center or boot macOS once in `display`.
+
 `claw-wujie-gfx.sh install` puts `clawpad` in `/usr/local/bin`. ClawPad.kext is in the EFI (`wujie-lnl`), loaded in
-the `display` and `accel` modes, not in `safe`. Do not install 360Controller next to it: both use the class name
+every mode. Do not install 360Controller next to it: both use the class name
 `Xbox360ControllerClass`.
 
 Build (macOS, CI does this in `.github/workflows/wujie-lnl.yml`): `make -C clawpad SDK=$PWD/MacKernelSDK`.

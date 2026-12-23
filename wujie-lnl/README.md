@@ -50,7 +50,8 @@ Always on: `-v keepsyms=1 debug=0x100 idlehalt=0 tlbto_us=0 -xcpm_ipi hpmd3npu=1
 
 1. **Windows, on the Claw.** Download `ClawMacSetup.exe` from release
    [`wujie-lnl-latest`](https://github.com/Mohamedt1996/claw8-xe2-macos/releases/tag/wujie-lnl-latest) and run it
-   (Windows SmartScreen: *More info* → *Run anyway*; it asks for administrator rights). Choose **1**. It carries its
+   (Windows SmartScreen: *More info* → *Run anyway*; it asks for administrator rights; it says when a newer build is
+   out). Choose **1**. Downloads resume after a broken connection. It carries its
    own Python and these scripts, saves the Claw's ACPI tables and inventory (`%USERPROFILE%\ClawMac\acpi`), downloads
    the pinned sources (≈210 MB), the Wi-Fi/controller/keyboard build and Tahoe recovery from Apple, builds the EFI,
    fills SMBIOS with `macserial`, prints a hardware check (`CLAW-CHECK.txt`: touchscreen, Wi-Fi, Bluetooth,
@@ -59,13 +60,14 @@ Always on: `-v keepsyms=1 debug=0x100 idlehalt=0 tlbto_us=0 -xcpm_ipi hpmd3npu=1
    macOS drive. Finally it checks Secure Boot and offers to restart into the BIOS.
    Same without the exe: `windows\Make-ClawMacUSB.bat -Variant wujie` from a checkout of this branch (needs Python 3).
 2. **BIOS** (hold Vol+ at power on): Secure Boot off.
-3. **Keyboard/mouse.** Touch should work from the installer on (VoodooI2C); a USB keyboard is the fallback for the
-   OpenCore picker.
+3. **Keyboard/mouse.** In `safe` mode (the installer) the controller is switched to mouse/keyboard
+   (`clawpadmode=desktop`), and touch should work (VoodooI2C); a USB keyboard is the fallback for the OpenCore picker.
 4. Boot the drive, choose *macOS Base System*. Disk Utility → *View → Show All Devices* → erase the `MACOS`
    partition (or an external SSD) as APFS, install Tahoe there. Never the internal Windows drive. Afterwards the
    OpenCore picker on the same drive boots the installed macOS.
 5. **In macOS**, double-click `Claw Setup.command` on the `CLAWMAC` drive: graphics (`/Library`), `clawpad`,
-   ClawKeyboard; EFI → `display`. Allow NMXAccel/NMXAGDC in Privacy & Security if asked and turn on ClawKeyboard
+   ClawKeyboard, HiDPI modes for the panel (Displays → larger sizes), and flash-drive/stability settings (Spotlight
+   index off, no sleep image or sleep, Time Machine off, less transparency and motion); EFI → `display`. Allow NMXAccel/NMXAGDC in Privacy & Security if asked and turn on ClawKeyboard
    under Accessibility, reboot. Double-click it again to check the drivers (touch, Wi-Fi, controller, keyboard,
    audio, graphics). If the panel works: `sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh mode accel`.
    The controller works as an Xbox 360 controller from `display` mode on; `clawpad desktop` turns the sticks into

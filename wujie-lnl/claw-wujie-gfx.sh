@@ -6,7 +6,9 @@
 #   sudo ./claw-wujie-gfx.sh status            what is installed, which EFI mode is set
 #   sudo ./claw-wujie-gfx.sh install           /Library: IntelXeFB, NMXAccel, NMXAGDC, the Metal/Vulkan user space,
 #                                              /usr/local/bin/clawpad (controller mode switch),
-#                                              /Applications/ClawKeyboard.app (on-screen keyboard, starts at login);
+#                                              /Applications/ClawKeyboard.app (on-screen keyboard, starts at login),
+#                                              HiDPI modes for the panel, flash-drive/stability settings (no Spotlight
+#                                              index, no sleep image or sleep, no Time Machine, less transparency);
 #                                              rebuilds the Auxiliary Kernel Collection; EFI -> "display"
 #   sudo ./claw-wujie-gfx.sh install --accel   the same, EFI -> "accel" straight away
 #   sudo ./claw-wujie-gfx.sh mode safe|display|accel
@@ -131,7 +133,7 @@ devices_check() {   # the Claw's other parts, as macOS sees them this boot
 	if kextstat 2>/dev/null | grep -q AirportItlwm; then ok "Wi-Fi driver loaded (AirportItlwm)"
 	else warn "Wi-Fi driver not loaded (try boot-arg itlbzcore=92)"; fi
 	if grep -q '"Product" = "Xbox 360 Wired Controller (MSI Claw)"' <<<"$io"; then ok "controller (ClawPad, Xbox 360)"
-	else warn "controller: ClawPad not attached (display/accel mode only; or run: clawpad xinput)"; fi
+	else warn "controller: ClawPad not attached (try: clawpad xinput)"; fi
 	if pgrep -qx ClawKeyboard; then ok "on-screen keyboard running"
 	elif [ -d /Applications/ClawKeyboard.app ]; then warn "on-screen keyboard installed but not running (log out and in)"
 	else warn "on-screen keyboard not installed"; fi
@@ -184,6 +186,36 @@ uninstall_keyboard() {
 	rm -rf /Applications/ClawKeyboard.app "$KB_AGENT"
 }
 
+OVR=/Library/Displays/Contents/Resources/Overrides
+install_display() {   # HiDPI "looks like" modes for the Claw's panel (Displays settings > Larger Text)
+	[ -d "$HERE/Displays" ] || return 0
+	echo "== Display"
+	mkdir -p "$OVR"
+	local d; for d in "$HERE/Displays"/DisplayVendorID-*; do
+		mkdir -p "$OVR/$(basename "$d")"
+		cp "$d"/DisplayProductID-* "$OVR/$(basename "$d")/"
+		chmod 644 "$OVR/$(basename "$d")"/*
+	done
+	ok "HiDPI modes for the panel: System Settings > Displays > pick a larger size (after the reboot)"
+}
+
+tune_macos() {   # a flash drive and an experimental graphics driver: fewer background writes, no sleep at first
+	echo "== macOS settings for the Claw"
+	mdutil -i off / >/dev/null 2>&1 && ok "Spotlight indexing off for this drive (undo: sudo mdutil -i on /)"
+	pmset -a hibernatemode 0 standby 0 autopoweroff 0 powernap 0 >/dev/null 2>&1
+	rm -f /var/vm/sleepimage
+	pmset -a sleep 0 disksleep 0 displaysleep 10 >/dev/null 2>&1 && ok "sleep off, screen off after 10 min (undo: sudo pmset -a sleep 15)"
+	tmutil disable >/dev/null 2>&1 && ok "Time Machine off (no local snapshots on the drive)"
+	local u; u=$(stat -f %Su /dev/console 2>/dev/null)
+	if [ -n "$u" ] && [ "$u" != root ] &&
+	   sudo -u "$u" defaults write com.apple.universalaccess reduceTransparency -bool true 2>/dev/null &&
+	   sudo -u "$u" defaults write com.apple.universalaccess reduceMotion -bool true 2>/dev/null; then
+		ok "reduced transparency and motion (lighter on the graphics driver)"
+	else
+		warn "turn on Reduce transparency and Reduce motion in System Settings > Accessibility > Display"
+	fi
+}
+
 install_lib() {
 	local L=$HERE/Library k
 	[ -d "$L/Extensions/IntelXeFB.kext" ] && [ -d "$L/GPUBundles/NVMTLDriverLib.bundle" ] || die "$L incomplete: run this from the stick's claw-gfx folder"
@@ -224,6 +256,8 @@ install_lib() {
 		ok "/usr/local/bin/clawpad (controller mode: clawpad xinput|desktop|toggle)"
 	fi
 	install_keyboard
+	install_display
+	tune_macos
 	echo "== Auxiliary Kernel Collection"
 	aux_kc || die "kmutil failed (log above, /tmp/claw-auxkc.log): the EFI was not changed"
 	kmutil load -p /Library/Extensions/NMXAccel.kext >/dev/null 2>&1 || true
@@ -234,6 +268,8 @@ uninstall_lib() {
 	local k; for k in $KEXTS; do rm -rf "/Library/Extensions/$k"; done
 	rm -rf /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/NVMTLDriver.bundle /Library/GPUBundles/nvmtl /Library/GPUBundles/nvmtl-allow.txt
 	uninstall_keyboard
+	local d f; for d in "$HERE/Displays"/DisplayVendorID-*; do [ -d "$d" ] || continue
+		for f in "$d"/DisplayProductID-*; do rm -f "$OVR/$(basename "$d")/$(basename "$f")"; done; done
 	aux_kc || warn "kmutil failed (see /tmp/claw-auxkc.log)"
 	ok "removed the /Library graphics part"
 }

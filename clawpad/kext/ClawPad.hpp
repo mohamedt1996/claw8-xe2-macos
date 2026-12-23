@@ -68,3 +68,15 @@ public:
 	OSNumber *newPrimaryUsagePageNumber() const override;
 	OSNumber *newLocationIDNumber() const override;
 };
+
+// ClawPadMode: puts the controller's firmware in the mode the boot-arg clawpadmode= names (desktop | xinput), with the
+// command MSI Center sends (protocol from Linux hid-msi.c, as clawpad does). The wujie-lnl EFI sets clawpadmode=desktop
+// in its safe mode, so the sticks and buttons drive the pointer in the macOS installer, and clawpadmode=xinput in the
+// display/accel modes, so ClawPad above gets the gamepad back. Matches the Claw's HID configuration interface (the one
+// with 64-byte output reports), sends one command and detaches; the controller then reconnects in the new mode.
+class ClawPadMode : public IOService {
+	OSDeclareDefaultStructors(ClawPadMode)
+public:
+	IOService *probe(IOService *provider, SInt32 *score) override;
+	bool start(IOService *provider) override;
+};

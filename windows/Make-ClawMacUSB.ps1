@@ -188,10 +188,36 @@ function Get-Pins {
     }
     return $pins
 }
+function Receive-File([string]$url, [string]$part) {   # resumes $part after a broken connection (HTTP Range)
+    for ($try = 1; ; $try++) {
+        $have = if (Test-Path $part) { (Get-Item $part).Length } else { 0 }
+        try {
+            $req = [Net.HttpWebRequest]::Create($url)
+            $req.UserAgent = 'ClawMacSetup'; $req.Timeout = 60000; $req.ReadWriteTimeout = 60000
+            if ($have -gt 0) { $req.AddRange([int64]$have) }
+            $resp = $req.GetResponse()
+            $append = $have -gt 0 -and [int]$resp.StatusCode -eq 206
+            if ($have -gt 0) { Write-Host "    $(if ($append) { "resuming at $([math]::Round($have / 1MB)) MB" } else { 'server cannot resume: starting over' })" }
+            $out = New-Object IO.FileStream($part, $(if ($append) { [IO.FileMode]::Append } else { [IO.FileMode]::Create }))
+            try { $resp.GetResponseStream().CopyTo($out, 1MB) } finally { $out.Close(); $resp.Close() }
+            return
+        } catch [Net.WebException] {
+            $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+            if ($code -eq 416) { return }                          # already complete
+            if ($code -ge 400 -and $code -lt 500 -or $try -ge 5) { throw "$url : $($_.Exception.Message)" }
+            Warn "download interrupted ($($_.Exception.Message)); retrying ($try/5)"
+            Start-Sleep -Seconds (5 * $try)
+        } catch [IO.IOException] {
+            if ($try -ge 5) { throw }
+            Warn "download interrupted ($($_.Exception.Message)); retrying ($try/5)"
+            Start-Sleep -Seconds (5 * $try)
+        }
+    }
+}
 function Get-Download([string]$url, [string]$file, [string]$sha) {
     if ((Test-Path $file) -and (-not $sha -or (Get-FileHash $file -Algorithm SHA256).Hash -eq $sha.ToUpper())) { Ok "cached $(Split-Path $file -Leaf)"; return }
     Write-Host "    downloading $url"
-    Invoke-WebRequest -Uri $url -OutFile "$file.part" -UseBasicParsing
+    Receive-File $url "$file.part"
     if ($sha -and (Get-FileHash "$file.part" -Algorithm SHA256).Hash -ne $sha.ToUpper()) { Remove-Item "$file.part"; throw "$url : sha256 mismatch" }
     Move-Item -Force "$file.part" $file
     Ok "$(Split-Path $file -Leaf) ($([math]::Round((Get-Item $file).Length / 1MB)) MB)"
@@ -254,7 +280,7 @@ if ($Variant -eq 'wujie') {
     Get-Download $pins.OPENCORE_ZIP_URL (Join-Path $dl (Split-Path $pins.OPENCORE_ZIP_URL -Leaf)) $pins.OPENCORE_ZIP_SHA256
     $extra = $null
     try {
-        Remove-Item (Join-Path $dl 'ClawMac-extra-kexts.zip') -ErrorAction SilentlyContinue   # rolling release: always fresh
+        Remove-Item (Join-Path $dl 'ClawMac-extra-kexts.zip'), (Join-Path $dl 'ClawMac-extra-kexts.zip.part') -ErrorAction SilentlyContinue   # rolling release: always fresh
         Get-Download $pins.EXTRA_KEXTS_URL (Join-Path $dl 'ClawMac-extra-kexts.zip') $null
         $extra = Join-Path $WorkDir 'x'
         if (Test-Path $extra) { Remove-Item $extra -Recurse -Force }
@@ -273,6 +299,7 @@ if ($Variant -eq 'wujie') {
     $g = @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'gfx', '--h3c', $h3c, '--wujie', $wujie,
            '--upstream-zip', (Join-Path $dl (Split-Path $pins.UPSTREAM_ZIP_URL -Leaf)), '--out', $efiRoot)
     if ($extra) { $g += @('--extra-kexts', $extra) }
+    if (Test-Path $inv) { $g += @('--inventory', $inv) }
     Invoke-Python $py $g
     $gfxDir = Join-Path $efiRoot 'claw-gfx'
     Copy-Item (Join-Path $WujieDir 'README.md') (Join-Path $efiRoot 'README-wujie-lnl.md')
@@ -336,10 +363,12 @@ Set-Content -Path (Join-Path $WorkDir 'smbios.txt') -Value "Model $Model`nSerial
 # ---------------------------------------------------------------- 3. Recovery
 Step "macOS $MacOS recovery (from Apple)"
 $recDir = Join-Path $WorkDir "recovery-$MacOS\com.apple.recovery.boot"
-$dmg = Get-ChildItem -Path $recDir -Filter '*.dmg' -ErrorAction SilentlyContinue | Select-Object -First 1
+$recOk = Join-Path (Split-Path $recDir) 'complete.txt'          # written only after macrecovery verified the image
+$dmg = if (Test-Path $recOk) { Get-ChildItem -Path $recDir -Filter '*.dmg' -ErrorAction SilentlyContinue | Select-Object -First 1 }
 if ($dmg) {
     Ok "using cached $($dmg.FullName)"
 } else {
+    if (Test-Path $recDir) { Remove-Item $recDir -Recurse -Force }   # a half-finished earlier download
     $py = Find-Python
     $macrec = Get-ChildItem -Path (Join-Path $efiRoot 'Utilities\macrecovery') -Filter 'macrecovery.py' -Recurse | Select-Object -First 1
     if (-not $macrec) { throw 'macrecovery.py missing from the EFI zip' }
@@ -352,6 +381,7 @@ if ($dmg) {
     if ($LASTEXITCODE -ne 0) { throw "macrecovery failed ($LASTEXITCODE)" }
     $dmg = Get-ChildItem -Path $recDir -Filter '*.dmg' | Select-Object -First 1
     if (-not $dmg) { throw 'recovery image not downloaded' }
+    Set-Content -Path $recOk -Value "$($dmg.Name) $($dmg.Length)"
     Ok "$($dmg.Name) ($([math]::Round($dmg.Length / 1MB)) MB)"
 }
 

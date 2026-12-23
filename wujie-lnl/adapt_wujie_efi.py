@@ -34,6 +34,7 @@ import json
 import os
 import plistlib
 import shutil
+import struct
 import sys
 import zipfile
 
@@ -53,12 +54,11 @@ BASE_ARGS = ("-v keepsyms=1 debug=0x100 "
              "-btlfxallowanyaddr -s0ixd3")                    # BlueToolFixup; S0ixStandby D3hot -> D0 rescue
 GFX_COMMON = "-intelxe_allow_lnl amfi_get_out_of_my_way=0x1 -intelxefb_pipeb nmxheads=1 -intelxe_nodispboost"
 MODE_ARGS = {
-    "safe": "-intelxefb_off",
-    "display": GFX_COMMON + " -intelxe_noaccel -intelxe_nometal",
-    "accel": GFX_COMMON + " -nmxkeepmetal nmxgamma=1 intelxe_surfvram=2 intelxe_sys_flat_ccs=2",
+    "safe": "-intelxefb_off clawpadmode=desktop",          # controller = pointer + keys in the installer (ClawPadMode)
+    "display": GFX_COMMON + " -intelxe_noaccel -intelxe_nometal clawpadmode=xinput",
+    "accel": GFX_COMMON + " -nmxkeepmetal nmxgamma=1 intelxe_surfvram=2 intelxe_sys_flat_ccs=2 clawpadmode=xinput",
 }
-MODE_KEXTS = {"IntelXe.kext": ("display", "accel"),       # Kernel > Add entries that follow the mode
-              "ClawPad.kext": ("display", "accel")}       # safe = the minimal rescue set
+MODE_KEXTS = {"IntelXe.kext": ("display", "accel")}       # Kernel > Add entries that follow the mode
 DROPPED_ARGS = {"intelxefb_hidpi=1": "HiDPI for the Wujie's 2880x1800 panel; 1920x1200 would become 960x600",
                 "intelxefb_psr=2": "panel self refresh tuned for the TL140ADXP26",
                 "itlwm_cc=CN": "China Wi-Fi region",
@@ -372,7 +372,7 @@ def build_efi(a):
         shutil.copytree(pad, os.path.join(kexts, "ClawPad.kext"))
         cfg["Kernel"]["Add"].append({
             "Arch": "x86_64", "BundlePath": "ClawPad.kext", "Comment": "[claw] the built-in controller in XInput "
-            "mode as an Xbox 360 controller (clawpad/); on in display/accel modes", "Enabled": True,
+            "mode as an Xbox 360 controller (clawpad/); in safe mode it switches the pad to mouse/keyboard (clawpadmode=desktop)", "Enabled": True,
             "ExecutablePath": "Contents/MacOS/ClawPad", "MaxKernel": "", "MinKernel": "20.0.0",
             "PlistPath": "Contents/Info.plist"})
         notes.append("controller: ClawPad.kext added (XInput -> Xbox 360 HID, as on Windows)")
@@ -458,6 +458,28 @@ def sha256(p):
     return h.hexdigest()
 
 
+def display_override(inv, out):
+    """macOS display override for the Claw's panel (EDID from the inventory): HiDPI modes that look like 1280x800 etc.
+    on the 1920x1200 8-inch panel. Installed to /Library/Displays/Contents/Resources/Overrides by claw-wujie-gfx.sh."""
+    panels = [e for e in (inv.get("edid") or []) if len(e.get("hex", "")) >= 256]
+    if not panels:
+        return None
+    e = bytes.fromhex(panels[0]["hex"][:256])
+    vendor, product = (e[8] << 8) | e[9], e[10] | (e[11] << 8)
+    w, h = e[56] | ((e[58] & 0xF0) << 4), e[59] | ((e[61] & 0xF0) << 4)
+    if not (w and h):
+        return None
+    looks = sorted({(w * n // 12 & ~1, h * n // 12 & ~1) for n in (6, 8, 9, 10, 11)})   # 1/2 .. 11/12 of native
+    d = os.path.join(out, "Displays", f"DisplayVendorID-{vendor:x}")
+    os.makedirs(d, exist_ok=True)
+    plist = {"DisplayProductName": f"MSI Claw panel ({panels[0].get('vendor', '')} {product:04x})",
+             "DisplayVendorID": vendor, "DisplayProductID": product,
+             "scale-resolutions": [struct.pack(">IIII", 2 * x, 2 * y, 1, 0x00200000) for x, y in looks]}
+    with open(os.path.join(d, f"DisplayProductID-{product:x}"), "wb") as f:
+        plistlib.dump(plist, f)
+    return f"{w}x{h}: HiDPI " + ", ".join(f"{x}x{y}" for x, y in looks)
+
+
 def build_gfx(a):
     pins = {}
     with open(os.path.join(HERE, "UPSTREAM")) as f:
@@ -504,6 +526,10 @@ def build_gfx(a):
     tool = os.path.join(a.extra_kexts, "clawpad") if a.extra_kexts else ""
     if tool and os.path.isfile(tool):
         shutil.copy2(tool, out)
+    if a.inventory:
+        with open(a.inventory, encoding="utf-8-sig") as f:
+            ov = display_override(json.load(f), out)
+        print("display override:", ov or "no panel EDID in the inventory")
     kb = os.path.join(a.extra_kexts, "ClawKeyboard.app") if a.extra_kexts else ""
     if kb and os.path.isdir(kb):
         shutil.copytree(kb, os.path.join(out, "ClawKeyboard.app"))
@@ -547,6 +573,7 @@ def main():
     g.add_argument("--upstream-zip", required=True)
     g.add_argument("--fb", choices=("h3c", "wujie"), default="h3c")
     g.add_argument("--extra-kexts", help="folder with the clawpad tool and ClawKeyboard.app from CI")
+    g.add_argument("--inventory", help="inventory.json (panel EDID -> HiDPI display override)")
     g.add_argument("--out", required=True)
     m = sub.add_parser("mode")
     m.add_argument("--config", required=True)

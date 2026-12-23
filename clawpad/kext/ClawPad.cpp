@@ -260,3 +260,56 @@ OSNumber *Xbox360ControllerClass::newLocationIDNumber() const
 				return OSNumber::withNumber(n->unsigned32BitValue(), 32);
 	return OSNumber::withNumber(0x1901u, 32);
 }
+
+// ---------------------------------------------------------------- ClawPadMode (firmware mode at boot)
+#include <pexpert/pexpert.h>
+
+OSDefineMetaClassAndStructors(ClawPadMode, IOService)
+
+static constexpr uint32_t kPidXInput = 0x1901, kPidDInput = 0x1902, kPidDesktop = 0x1903;
+static constexpr uint8_t kModeXInput = 1, kModeDesktop = 4;
+
+static uint32_t numberProp(IOService *s, const char *key)
+{
+	OSNumber *n = OSDynamicCast(OSNumber, s->getProperty(key));
+	return n ? n->unsigned32BitValue() : 0;
+}
+
+IOService *ClawPadMode::probe(IOService *provider, SInt32 *score)
+{
+	char want[16] = {};
+	if (!PE_parse_boot_argn("clawpadmode", want, sizeof(want)))
+		return nullptr;
+	uint32_t pid = numberProp(provider, kIOHIDProductIDKey);
+	if (pid != kPidXInput && pid != kPidDInput && pid != kPidDesktop)
+		return nullptr;
+	if (numberProp(provider, kIOHIDMaxOutputReportSizeKey) < 64)      // not the configuration interface
+		return nullptr;
+	bool desktop = !strncmp(want, "desktop", sizeof(want));
+	bool xinput = !strncmp(want, "xinput", sizeof(want));
+	if ((!desktop && !xinput) || (desktop && pid == kPidDesktop) || (xinput && pid == kPidXInput))
+		return nullptr;                                                // unknown value, or already in that mode
+	return IOService::probe(provider, score);
+}
+
+bool ClawPadMode::start(IOService *provider)
+{
+	IOHIDDevice *hid = OSDynamicCast(IOHIDDevice, provider);
+	if (!hid || !IOService::start(provider))
+		return false;
+	char want[16] = {};
+	PE_parse_boot_argn("clawpadmode", want, sizeof(want));
+	uint8_t mode = !strncmp(want, "desktop", sizeof(want)) ? kModeDesktop : kModeXInput;
+	IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::withCapacity(64, kIODirectionOut);
+	if (buf) {
+		uint8_t *p = (uint8_t *)buf->getBytesNoCopy();
+		bzero(p, 64);
+		p[0] = 0x0f; p[3] = 0x3c; p[4] = 0x24; p[5] = mode; p[6] = 0;   // SWITCH_MODE <mode> <M keys: default>
+		buf->setLength(64);
+		IOReturn r = hid->setReport(buf, kIOHIDReportTypeOutput, 0x0f);
+		LOG("controller %04x -> %s mode: 0x%x", numberProp(provider, kIOHIDProductIDKey), want, r);
+		buf->release();
+	}
+	IOService::stop(provider);
+	return false;      // nothing to keep: the controller reconnects in the new mode
+}

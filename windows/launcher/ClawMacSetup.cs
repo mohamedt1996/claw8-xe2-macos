@@ -40,6 +40,7 @@ static class ClawMacSetup
             psi.UseShellExecute = false;
             psi.WorkingDirectory = dir;
             psi.EnvironmentVariables["CLAWMAC_PYTHON"] = Path.Combine(dir, @"python\python.exe");
+            psi.EnvironmentVariables["CLAWMAC_BUILD"] = build;
             using (Process p = Process.Start(psi))
             {
                 p.WaitForExit();

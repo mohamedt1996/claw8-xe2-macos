@@ -11,6 +11,20 @@ try { $Host.UI.RawUI.WindowTitle = 'Claw macOS setup' } catch { }
 $Here = $PSScriptRoot
 $Make = Join-Path $Here 'Make-ClawMacUSB.ps1'
 
+function Test-Update {   # the release notes name the commit the published exe was built from
+    $build = $env:CLAWMAC_BUILD
+    if (-not $build) { return }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $rel = Invoke-RestMethod -UseBasicParsing -TimeoutSec 15 -Headers @{ 'User-Agent' = 'ClawMacSetup' } `
+               -Uri 'https://api.github.com/repos/mohamedt1996/claw8-xe2-macos/releases/tags/wujie-lnl-latest'
+        if ($rel.body -match '@ ([0-9a-f]{7})' -and $build -notlike "*$($Matches[1])") {
+            Write-Host "  A newer ClawMacSetup.exe is out (build $($Matches[1]); this one is $build)." -ForegroundColor Yellow
+            if ((Read-Host '  Open the download page? [y/N]') -match '^[yY]') { Start-Process $rel.html_url }
+        }
+    } catch { }
+}
+
 function Test-SecureBoot {   # after the drive is made: macOS from the drive needs Secure Boot off
     $on = $null
     try { $on = Confirm-SecureBootUEFI } catch { }
@@ -28,6 +42,8 @@ function Run([scriptblock]$b) {
     catch { Write-Host "`n    [X] $($_.Exception.Message)" -ForegroundColor Red; return $false }
 }
 
+Write-Host "  build $env:CLAWMAC_BUILD"
+Test-Update
 while ($true) {
     Write-Host @'
 
