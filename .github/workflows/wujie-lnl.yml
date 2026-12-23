@@ -87,8 +87,10 @@ jobs:
             SYMROOT="$PWD/build/products" OBJROOT="$PWD/build/obj" CODE_SIGNING_ALLOWED=NO build > ../eric-build.log 2>&1 || {
               grep -n -A3 -B2 'error:' ../eric-build.log | head -60 || true; tail -30 ../eric-build.log; exit 1; }
           k=build/products/Release/Tahoe/AirportItlwm.kext
-          strings "$k/Contents/MacOS/AirportItlwm" | grep -q 'iwlwifi-bz-b0-fm-c0' || { echo "::error::no bz-b0-fm firmware"; exit 1; }
-          plutil -extract IOKitPersonalities xml1 -o - "$k/Contents/Info.plist" | grep -qi 0xa8408086
+          strings "$k/Contents/MacOS/AirportItlwm" > ../eric-strings.txt   # no pipe into grep -q: pipefail + SIGPIPE
+          grep 'iwlwifi-bz-b0-fm-c0' ../eric-strings.txt | sort -u || { echo "::error::no bz-b0-fm firmware"; exit 1; }
+          plutil -extract IOKitPersonalities xml1 -o ../eric-pers.xml "$k/Contents/Info.plist"
+          grep -qi 0xa8408086 ../eric-pers.xml
       - name: Package
         run: |
           set -eu
