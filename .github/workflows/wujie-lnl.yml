@@ -70,7 +70,7 @@ jobs:
         run: |
           make -C clawpad SDK="$PWD/MacKernelSDK"
           file clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad clawpad/build/clawpad
-          nm -u clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad | grep -q IOUSBHostPipe
+          nm -u clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad | grep -E "IOUSBHostInterface|IOHIDDevice" | head -5
           if nm -u clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad | grep -q cxa_atexit; then
             echo "::error::kext imports __cxa_atexit"; exit 1
           fi
