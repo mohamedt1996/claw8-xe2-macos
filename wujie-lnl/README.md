@@ -48,22 +48,29 @@ Always on: `-v keepsyms=1 debug=0x100 idlehalt=0 tlbto_us=0 -xcpm_ipi hpmd3npu=1
 
 ## Steps
 
-1. **Windows, on the Claw.** Download this repository (branch `wujie-lnl`), then run
-   `windows\Make-ClawMacUSB.bat -Variant wujie`. It saves the Claw's ACPI tables and an inventory
-   (`windows\Dump-ClawAcpi.ps1`, to `%USERPROFILE%\ClawMac\acpi`), downloads the pinned sources (≈210 MB) and the
-   Wi-Fi/controller kexts from release `wujie-lnl-latest`, builds the
-   EFI, fills SMBIOS with `macserial`, downloads Tahoe recovery from Apple and writes the stick. Building on another
-   PC: run `Dump-ClawAcpi.ps1` on the Claw first and pass `-AcpiDump <folder>`.
-2. **BIOS** (hold Vol+ at power on): Secure Boot off; VT-d may stay on; largest graphics memory if offered.
-3. **USB keyboard.** The OpenCore picker needs one (a USB-C hub works). The Claw's buttons may not navigate it.
-4. Boot the stick, choose *macOS Base System*, install Tahoe to an **external** SSD (never the Windows drive).
-   The stick starts in `safe` mode.
-5. **Graphics**, in macOS: `sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh install`, allow NMXAccel/NMXAGDC in
-   Privacy & Security if asked, reboot (`display` mode). If the panel works:
-   `sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh mode accel`, reboot.
+1. **Windows, on the Claw.** Download `ClawMacSetup.exe` from release
+   [`wujie-lnl-latest`](https://github.com/Mohamedt1996/claw8-xe2-macos/releases/tag/wujie-lnl-latest) and run it
+   (Windows SmartScreen: *More info* → *Run anyway*; it asks for administrator rights). Choose **1**. It carries its
+   own Python and these scripts, saves the Claw's ACPI tables and inventory (`%USERPROFILE%\ClawMac\acpi`), downloads
+   the pinned sources (≈210 MB), the Wi-Fi/controller/keyboard build and Tahoe recovery from Apple, builds the EFI,
+   fills SMBIOS with `macserial`, prints a hardware check (`CLAW-CHECK.txt`: touchscreen, Wi-Fi, Bluetooth,
+   controller, audio) and writes the drive. Drives of 60 GB or more can hold macOS too (answer **Y**): partitions
+   `EFI` (300 MB), `CLAWMAC` (16 GB, OpenCore + installer) and `MACOS` (the rest), so one drive ends up as the
+   macOS drive. Finally it checks Secure Boot and offers to restart into the BIOS.
+   Same without the exe: `windows\Make-ClawMacUSB.bat -Variant wujie` from a checkout of this branch (needs Python 3).
+2. **BIOS** (hold Vol+ at power on): Secure Boot off.
+3. **Keyboard/mouse.** Touch should work from the installer on (VoodooI2C); a USB keyboard is the fallback for the
+   OpenCore picker.
+4. Boot the drive, choose *macOS Base System*. Disk Utility → *View → Show All Devices* → erase the `MACOS`
+   partition (or an external SSD) as APFS, install Tahoe there. Never the internal Windows drive. Afterwards the
+   OpenCore picker on the same drive boots the installed macOS.
+5. **In macOS**, double-click `Claw Setup.command` on the `CLAWMAC` drive: graphics (`/Library`), `clawpad`,
+   ClawKeyboard; EFI → `display`. Allow NMXAccel/NMXAGDC in Privacy & Security if asked and turn on ClawKeyboard
+   under Accessibility, reboot. Double-click it again to check the drivers (touch, Wi-Fi, controller, keyboard,
+   audio, graphics). If the panel works: `sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh mode accel`.
    The controller works as an Xbox 360 controller from `display` mode on; `clawpad desktop` turns the sticks into
-   mouse and keyboard, `clawpad xinput` back.
-6. **Black screen**: Windows → `Make-ClawMacUSB.bat -SetMode safe`. Or pick macOS with `-x` (safe boot skips
+   mouse and keyboard, `clawpad xinput` back. ClawKeyboard (menu bar ⌨) opens in focused text fields.
+6. **Black screen**: Windows → `ClawMacSetup.exe` → **2** (safe mode). Or pick macOS with `-x` (safe boot skips
    `/Library/Extensions`), or *Reset NVRAM* in the picker.
 
 ## Logs to send back
@@ -76,7 +83,7 @@ a verbose boot stops.
 ## Unverified
 
 - The Claw's real MADT and DSDT: the adapter refuses to run without them and reports what it found.
-- Audio codec (HDA or SoundWire), touchscreen controller, Bluetooth USB ID, panel orientation and backlight type
+- Audio codec (HDA or SoundWire), the touchscreen with VoodooI2C's polling mode on Lunar Lake, Bluetooth USB ID, panel orientation and backlight type
   (IntelXeFB drives eDP AUX backlight only; a PWM backlight means no brightness control). `inventory.txt` answers
   most of these.
 - `libLLVM.dylib` comes from the upstream 0.1.4 release (LLVM 21.1.8, the version the H3C translator loads); the
@@ -95,7 +102,10 @@ a verbose boot stops.
 | `acpi/SSDT-USBX.dsl` | USBX without a fake EC |
 | `test/run.sh` | CI self-test (`.github/workflows/wujie-lnl.yml`) |
 | `../windows/Dump-ClawAcpi.ps1` | Windows: ACPI tables + inventory |
+| `Claw Setup.command` | macOS: double-click installer and driver check (runs `claw-wujie-gfx.sh`) |
 | `../clawpad/` | ClawPad.kext and the `clawpad` mode tool |
+| `../clawkeyboard/` | ClawKeyboard.app: on-screen keyboard that opens in focused text fields |
+| `../windows/launcher/` | ClawMacSetup.exe (built by CI with the scripts, `wujie-lnl/` and Python inside) |
 
 ## Licences
 

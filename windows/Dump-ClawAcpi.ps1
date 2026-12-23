@@ -51,7 +51,8 @@ public static class ClawFw {
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Write-Host "==> ACPI tables -> $Out" -ForegroundColor Cyan
 $seen = @{}
-foreach ($id in [ClawFw]::Ids()) {
+$dsdtId = [BitConverter]::ToUInt32([Text.Encoding]::ASCII.GetBytes('DSDT'), 0)
+foreach ($id in (@([ClawFw]::Ids()) + $dsdtId)) {      # the DSDT hangs off the FADT: Windows may not list it
     $sig = [Text.Encoding]::ASCII.GetString([BitConverter]::GetBytes($id))
     if ($seen[$sig]) { continue }      # Windows hands out the first table of each signature only
     $seen[$sig] = $true
@@ -61,6 +62,15 @@ foreach ($id in [ClawFw]::Ids()) {
     [IO.File]::WriteAllBytes($f, $b)
     $oem = [Text.Encoding]::ASCII.GetString($b, 16, 8).TrimEnd()
     Write-Host ("    {0}  {1,6} bytes  {2}" -f $sig, $b.Length, $oem)
+}
+if (-not $seen['DSDT'] -or -not (Test-Path (Join-Path $Out 'DSDT.aml'))) {   # Windows' own copy in the registry
+    $k = Get-ChildItem 'HKLM:\HARDWARE\ACPI\DSDT' -Recurse -ErrorAction SilentlyContinue |
+         Where-Object { $_.GetValueNames() -contains '00000000' } | Select-Object -First 1
+    if ($k) {
+        $b = [byte[]]$k.GetValue('00000000')
+        [IO.File]::WriteAllBytes((Join-Path $Out 'DSDT.aml'), $b); $seen['DSDT'] = $true
+        Write-Host ("    DSDT  {0,6} bytes  (registry)" -f $b.Length)
+    } else { $seen.Remove('DSDT') }
 }
 foreach ($need in 'APIC', 'DSDT') {
     if (-not $seen[$need]) { throw "$need table not found: the adapter needs it" }
