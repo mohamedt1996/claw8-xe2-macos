@@ -5,7 +5,8 @@
 # It erases the MACOS part as APFS "Macintosh HD" (asks only if MACOS holds files), unpacks Apple's installer onto
 # it and starts Apple's installer window, which works by touch.
 PKG=/Volumes/MACINSTALL/InstallAssistant.pkg
-T="/Volumes/Macintosh HD"
+NAME="${CLAW_TARGET_NAME:-Macintosh HD}"     # tests use another name (a normal Mac has /Volumes/Macintosh HD)
+T="/Volumes/$NAME"
 [ -f "$PKG" ] || { echo "No $PKG: run 'Add offline macOS installer' in ClawMacSetup on Windows first."; exit 1; }
 if [ ! -d "$T" ] && diskutil info /Volumes/MACOS 2>/dev/null | grep -q 'APFS'; then T=/Volumes/MACOS; fi   # already erased as APFS
 if [ ! -d "$T" ]; then
@@ -23,7 +24,7 @@ if [ ! -d "$T" ]; then
 		[ "$ans" = y ] || { echo "Nothing changed."; exit 1; }
 	fi
 	echo "Erasing the MACOS part ($mac) as APFS \"Macintosh HD\" ..."
-	diskutil eraseVolume APFS "Macintosh HD" "$mac" || exit 1
+	diskutil eraseVolume APFS "$NAME" "$mac" || exit 1
 fi
 echo "Unpacking Apple's installer onto $T (about 10 minutes) ..."
 installer -pkg "$PKG" -target "$T" || { echo "installer failed: the package may be damaged; run 'Add offline macOS installer' again on Windows."; exit 1; }

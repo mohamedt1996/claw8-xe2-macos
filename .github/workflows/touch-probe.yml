@@ -4,7 +4,7 @@ name: touch-probe
 on:
   push:
     branches: [wujie-lnl]
-    paths: ['wujie-lnl/Install macOS.terminal', '.github/workflows/touch-probe.yml']
+    paths: ['wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', '.github/workflows/touch-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -65,3 +65,36 @@ jobs:
           sleep 10; [ -f /tmp/claw-terminal-false.ok ] && echo "RESULT menu Shell > Open: ran" || echo "RESULT menu Shell > Open: did not run"
           osascript -e 'tell application "System Events" to tell process "Terminal" to get name of every menu item of menu "Shell" of menu bar 1' 2>&1
           screencapture -x /tmp/term.png 2>/dev/null && echo "SHOT:terminal:$(base64 < /tmp/term.png | tr -d '\n')" | cut -c1-200000 || true
+      - name: The installer has every command install-macos.command uses
+        run: |
+          set -u
+          dev=$(hdiutil attach -nobrowse -readonly rec/BaseSystem.dmg | tail -1 | awk -F'\t' '{print $NF}')
+          echo "recovery: $(plutil -extract ProductVersion raw "$dev/System/Library/CoreServices/SystemVersion.plist")"
+          miss=0
+          for c in sh awk head grep tr ls basename diskutil installer; do
+            p=$(for d in bin usr/bin sbin usr/sbin; do [ -x "$dev/$d/$c" ] && echo "/$d/$c"; done | head -1)
+            [ -n "$p" ] && echo "ok   $c -> $p" || { echo "MISSING $c"; miss=1; }
+          done
+          ls -la "$dev/bin/sh" "$dev/var/select/sh" 2>/dev/null; readlink "$dev/private/var/select/sh" 2>/dev/null || true
+          hdiutil detach "$dev" >/dev/null || true
+          exit $miss
+      - name: Run the drive's script for real on a test disk (CLAWMAC, empty exFAT MACOS, MACINSTALL with a stand-in package)
+        run: |
+          set -eu
+          hdiutil create -size 3g -layout NONE -type UDIF claw.dmg >/dev/null
+          disk=$(hdiutil attach -nomount claw.dmg | head -1 | awk '{print $1}')
+          diskutil partitionDisk "$disk" GPT "MS-DOS FAT32" CLAWMAC 300M ExFAT MACOS 1700M ExFAT MACINSTALL R
+          mkdir -p "/Volumes/MACOS/.fseventsd"; touch /Volumes/MACOS/._x      # as the installer leaves them
+          root=$(mktemp -d); app="$root/Applications/Install macOS Test.app/Contents/MacOS"; mkdir -p "$app"
+          printf '#!/bin/sh\necho "stand-in Apple installer started"\ntouch /tmp/claw-install.ok\n' > "$app/InstallAssistant"; chmod +x "$app/InstallAssistant"
+          pkgbuild --quiet --root "$root" --identifier test.claw.installassistant --version 1 --install-location / /Volumes/MACINSTALL/InstallAssistant.pkg
+          tr -d '\r' < wujie-lnl/install-macos.command > /Volumes/CLAWMAC/i      # what ClawMacSetup writes (LF only)
+          if grep -q $'\r' /Volumes/CLAWMAC/i; then echo "CR in i"; exit 1; fi
+          rm -f /tmp/claw-install.ok
+          sudo env CLAW_TARGET_NAME="Claw HD" sh /Volumes/CLAWMAC/i < /dev/null
+          diskutil list "$disk"
+          [ -f /tmp/claw-install.ok ] || { echo "::error::the stand-in installer did not start"; exit 1; }
+          diskutil info "/Volumes/Claw HD" | grep -E 'File System Personality|Part of Whole'
+          ls "/Volumes/Claw HD/Applications"
+          echo "RESULT: the drive's script erased MACOS as APFS, unpacked the package and started the installer, with no typing"
+          printf 'echo a\r\n' > crlf.sh; sh -n crlf.sh 2>/dev/null; echo "(CRLF file through sh -n: exit $?)"

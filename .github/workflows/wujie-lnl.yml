@@ -248,6 +248,23 @@ jobs:
           Get-ChildItem "${i}:\" | Format-Table Name, Length | Out-Host
           Get-Content "${i}:\InstallAssistant.txt" | Out-Host
           if ((Get-Item "${i}:\InstallAssistant.pkg.test").Length -ne 60000000) { throw 'installer package prefix not downloaded' }   # checked after the last Apply
+          # every script macOS runs from the drive: no CR (sh stops at one: "unexpected end of file"), and a syntax check
+          $bash = 'C:\Program Files\Git\bin\bash.exe'
+          $chk = @(Get-ChildItem -LiteralPath "${c}:\" -File -Force | Where-Object { $_.Extension -in '.command', '.terminal' -or $_.Name -eq 'i' }) +
+                 @(Get-ChildItem -LiteralPath "${c}:\claw-gfx" -File -Recurse -Force | Where-Object { $_.Length -lt 4MB })
+          $bad = 0; $n = 0
+          foreach ($f in $chk) {
+            $b = [IO.File]::ReadAllBytes($f.FullName)
+            $script = $f.Extension -in '.command', '.sh' -or $f.Name -eq 'i' -or ($b.Length -gt 1 -and $b[0] -eq 35 -and $b[1] -eq 33)
+            if (-not ($script -or $f.Extension -eq '.terminal')) { continue }
+            $n++
+            if ($b -contains 13) { Write-Host "CR in $($f.FullName)"; $bad++; continue }
+            if ($script -and [Text.Encoding]::ASCII.GetString($b, 0, [Math]::Min(40, $b.Length)) -notmatch '^#!/usr/bin/env (python|perl)') {
+              & $bash -n ($f.FullName -replace '\\', '/'); if ($LASTEXITCODE) { Write-Host "syntax: $($f.FullName)"; $bad++ }
+            }
+          }
+          if ($bad -or $n -lt 5) { throw "Mac scripts on the drive: $bad bad of $n" }
+          Write-Host "$n Mac scripts on the drive: LF only, syntax ok"
           Write-Host 'window test ok: drive made, mode switched to display, report saved, Wi-Fi test applied, offline installer added, Apply again left it alone'
           "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content "$env:RUNNER_TEMP\dp2.txt"; diskpart /s "$env:RUNNER_TEMP\dp2.txt" | Out-Null
       - name: Screenshots into the log (base64, for reviewers without artifact access)

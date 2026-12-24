@@ -185,11 +185,27 @@ function Get-ExtraKexts($pins, [string]$zip) {   # rolling release: always fresh
     if ($env:CLAWMAC_EXTRA_KEXTS_ZIP) { Copy-Item $env:CLAWMAC_EXTRA_KEXTS_ZIP $zip; Ok "extra kexts from $env:CLAWMAC_EXTRA_KEXTS_ZIP"; return }
     Get-Download $pins.EXTRA_KEXTS_URL $zip $null
 }
+function Repair-MacScripts([string]$root) {   # macOS's sh stops at a CR ("unexpected end of file"): LF only, whatever the checkout did
+    $files = @(Get-ChildItem -LiteralPath $root -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.command', '.terminal', '.sh' -or $_.Name -eq 'i' })
+    $gfx = Join-Path $root 'claw-gfx'
+    if (Test-Path $gfx) {
+        $files += @(Get-ChildItem -LiteralPath $gfx -File -Force | Where-Object { $_.Extension -in '.command', '.sh' -or $_.Name -eq 'clawpad' })
+    }
+    $n = 0
+    foreach ($f in $files) {
+        $b = [IO.File]::ReadAllBytes($f.FullName)
+        if ($b -notcontains 13) { continue }
+        if ($f.Name -ne 'i' -and $f.Extension -eq '' -and -not ($b.Length -gt 1 -and $b[0] -eq 35 -and $b[1] -eq 33)) { continue }   # extensionless: only #! scripts
+        [IO.File]::WriteAllBytes($f.FullName, [byte[]]@($b | Where-Object { $_ -ne 13 })); $n++
+    }
+    if ($n) { Ok "$n Mac script(s) on the drive changed to Mac line endings" }
+}
 function Copy-InstallStarters([string]$root) {   # the offline install's script, startable by touch in the installer's Terminal
     $sc = Join-Path $WujieDir 'install-macos.command'
     Copy-Item $sc, (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'Install macOS.terminal') $root
     Copy-Item $sc (Join-Path $root 'i')                        # short to type; 'Install macOS.terminal' runs it by touch
     Remove-Item (Join-Path $root 'Install macOS.command') -ErrorAction SilentlyContinue   # an earlier build's; Terminal didn't open it
+    Repair-MacScripts $root
 }
 function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args; only adds/refreshes files
     $py = Find-Python; $pins = Get-Pins
@@ -570,6 +586,7 @@ if ($gfxDir) {
     Copy-Item $gfxDir $usb -Recurse -Force; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt'), (Join-Path $efiRoot 'CLAW-CHECK.txt') $usb
     Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'install-macos.command') $usb
 }
+Repair-MacScripts $usb
 Ok "EFI, com.apple.recovery.boot, README, smbios.txt$(if ($ixPkg) { ', IntelXe-LNL-macOS.zip' })$(if ($gfxDir) { ', claw-gfx, CLAW-REPORT.txt' })"
 
 if (-not $gfxDir) { Write-Host @"

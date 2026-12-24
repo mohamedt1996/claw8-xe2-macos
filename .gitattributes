@@ -2,3 +2,12 @@
 *.ps1 text eol=crlf
 *.sh text eol=lf
 *.py text eol=lf
+# macOS reads these (from the drive or the exe's payload): LF whatever the checkout's platform
+*.command text eol=lf
+*.terminal text eol=lf
+*.plist text eol=lf
+*.dsl text eol=lf
+wujie-lnl/UPSTREAM text eol=lf
+wujie-lnl/**/*.md text eol=lf
+clawkeyboard/** text=auto eol=lf
+clawpad/** text=auto eol=lf
