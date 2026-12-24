@@ -12,6 +12,26 @@ PKG="${CLAW_PKG:-/Volumes/MACINSTALL/InstallAssistant.pkg}"
 NAME="${CLAW_TARGET_NAME:-Macintosh HD}"      # tests use another name (a normal Mac has /Volumes/Macintosh HD)
 T="${CLAW_TARGET:-/Volumes/$NAME}"
 size_of() { ls -ln "$1" 2>/dev/null | awk '{print $5}'; }
+copy_progress() {   # cp in the background, a progress line every few seconds; returns cp's own exit code
+	src=$1; dst=$2; total=$3; every=${CLAW_PROGRESS_SECS:-5}
+	used0=$(df -k "$T" | awk 'NR==2 {print $3}')
+	cp "$src" "$dst" &
+	pid=$!
+	while kill -0 "$pid" 2>/dev/null; do
+		sleep "$every"
+		now=$(size_of "$dst"); now=${now:-0}
+		if [ "$now" -ge "$total" ]; then   # size shown in full before the data is there: count the volume's used space
+			now=$(( ( $(df -k "$T" | awk 'NR==2 {print $3}') - used0 ) * 1024 ))
+			[ "$now" -lt 0 ] && now=0
+		fi
+		[ "$now" -gt "$total" ] && now=$total
+		printf '\r  %3d%%   %d.%d of %d.%d GB copied ' $(( now * 100 / total )) $(( now / 1000000000 )) $(( now / 100000000 % 10 )) \
+			$(( total / 1000000000 )) $(( total / 100000000 % 10 ))
+	done
+	wait "$pid"; rc=$?
+	echo
+	return $rc
+}
 stop() {
 	echo; echo "STOPPED: $1"
 	echo "---- last lines of /var/log/install.log about the package ----"
@@ -58,10 +78,10 @@ SS="$APP/Contents/SharedSupport"
 if [ "$(size_of "$SS/SharedSupport.dmg")" != "$PSIZE" ]; then
 	free=$(df -k "$T" | awk 'NR==2 {print $4}')
 	[ "$free" -gt $(( PSIZE / 1024 + 1048576 )) ] || stop "Not enough room on $T for the 18 GB copy ($free KB free)."
-	echo "Copying the package into the app as SharedSupport.dmg (about 18 GB, 10 to 20 minutes; no progress shown) ..."
+	echo "Copying the package into the app as SharedSupport.dmg (about 18 GB, 10 to 20 minutes) ..."
 	mkdir -p "$SS" && chmod 0755 "$SS" || stop "cannot make $SS"
 	rm -f "$SS/SharedSupport.dmg"
-	cp "$PKG" "$SS/SharedSupport.dmg" || stop "the copy failed"
+	copy_progress "$PKG" "$SS/SharedSupport.dmg" "$PSIZE" || stop "the copy failed"
 	[ "$(size_of "$SS/SharedSupport.dmg")" = "$PSIZE" ] || stop "the copy is incomplete"
 	chmod 0644 "$SS/SharedSupport.dmg"; chown root:wheel "$SS/SharedSupport.dmg" 2>/dev/null
 	chflags -h norestricted "$SS/SharedSupport.dmg" 2>/dev/null

@@ -3,7 +3,7 @@ name: touch-probe
 # Terminal runs "Install macOS.terminal" and "Install macOS.command" (a marker file stands in for the install).
 on:
   push:
-    branches: [wujie-lnl]
+    branches: [wujie-lnl, wujie-lnl-next]
     paths: ['wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
   workflow_dispatch:
 permissions:
@@ -92,14 +92,14 @@ jobs:
       - name: Run the install script for real on a test disk (Apple's last step fails, as in the installer on the Claw)
         run: |
           set -eu
-          hdiutil create -size 3g -layout NONE -type UDIF claw.dmg >/dev/null
+          hdiutil create -size 7g -layout NONE -type UDIF claw.dmg >/dev/null
           disk=$(hdiutil attach -nomount claw.dmg | head -1 | awk '{print $1}')
-          diskutil partitionDisk "$disk" GPT "MS-DOS FAT32" CLAWMAC 300M ExFAT MACOS 1700M ExFAT MACINSTALL R
+          diskutil partitionDisk "$disk" GPT "MS-DOS FAT32" CLAWMAC 300M ExFAT MACOS 4G ExFAT MACINSTALL R
           mkdir -p "/Volumes/MACOS/.fseventsd"; touch /Volumes/MACOS/._x      # as the installer leaves them
           # stand-in for Apple's package: the app in the payload, a postinstall that fails (as on the Claw), ~200 MB
           root=$(mktemp -d); app="$root/Applications/Install macOS Test.app/Contents/MacOS"; mkdir -p "$app" "$root/Applications/Install macOS Test.app/Contents/Resources"
           printf '#!/bin/sh\necho "stand-in Apple installer started"\ntouch /tmp/claw-install.ok\n' > "$app/InstallAssistant"; chmod +x "$app/InstallAssistant"
-          head -c 200000000 /dev/urandom > "$root/Applications/Install macOS Test.app/Contents/Resources/filler"
+          head -c 1500000000 /dev/urandom > "$root/Applications/Install macOS Test.app/Contents/Resources/filler"
           sc=$(mktemp -d); printf '#!/bin/sh\necho "postinstall fails like on the Claw"; exit 1\n' > "$sc/postinstall"; chmod +x "$sc/postinstall"
           pkgbuild --quiet --root "$root" --scripts "$sc" --identifier test.claw.installassistant --version 1 --install-location / /Volumes/MACINSTALL/InstallAssistant.pkg
           printf '%s' "$(cat wujie-lnl/install-macos.command)" | sed 's/$/\r/' > /Volumes/CLAWMAC/i    # as 4d798b3 left it: CRLF
@@ -111,7 +111,9 @@ jobs:
           echo "CommandString: $cmd"
           rm -f /tmp/claw-install.ok
           echo "== first run (the .terminal's own command, as root like the installer's Terminal)"
-          sudo env CLAW_TARGET_NAME="Claw HD" bash -c "$cmd" < /dev/null
+          sudo env CLAW_TARGET_NAME="Claw HD" CLAW_PROGRESS_SECS=0.2 bash -c "$cmd" < /dev/null | tee run1.txt
+          tr '\r' '\n' < run1.txt | grep -E '% .* GB copied' | tail -5
+          grep -q 'GB copied' run1.txt || { echo "::error::no copy progress shown"; exit 1; }
           [ -f /tmp/claw-install.ok ] || { echo "::error::stand-in installer did not start"; exit 1; }
           cmp /Volumes/MACINSTALL/InstallAssistant.pkg "/Volumes/Claw HD/Applications/Install macOS Test.app/Contents/SharedSupport/SharedSupport.dmg"
           diskutil info "/Volumes/Claw HD" | grep -E 'File System Personality'
