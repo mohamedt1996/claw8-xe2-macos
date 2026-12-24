@@ -8,9 +8,9 @@ name: wujie-lnl
 # user's PC from the Claw's own ACPI tables and is not published.
 on:
   push:
-    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', 'tools/ps-case-check.ps1', '.github/workflows/wujie-lnl.yml']
+    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', 'tools/ps-case-check.ps1', 'tools/workflow-pwsh-check.py', '.github/workflows/wujie-lnl.yml']
   pull_request:
-    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', 'tools/ps-case-check.ps1', '.github/workflows/wujie-lnl.yml']
+    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', 'tools/ps-case-check.ps1', 'tools/workflow-pwsh-check.py', '.github/workflows/wujie-lnl.yml']
   workflow_dispatch:
 
 permissions:
@@ -51,6 +51,7 @@ jobs:
           sh -n wujie-lnl/install-macos.command; sh -n wujie-lnl/wifi-report.command   # recovery has sh, run as sh <file>
           # PowerShell names ignore case ($Model/$model, $Make/$make broke ClawMacSetup twice): one spelling per variable
           pwsh -NoProfile -Command '& ./tools/ps-case-check.ps1 -Files (Get-ChildItem windows/*.ps1).FullName; exit $LASTEXITCODE'
+          python3 tools/workflow-pwsh-check.py .github/workflows/wujie-lnl.yml
           python3 -m py_compile wujie-lnl/adapt_wujie_efi.py wujie-lnl/claw_acpi.py wujie-lnl/macos_installer.py
           pwsh -NoProfile -Command '
             $bad = 0
@@ -247,7 +248,7 @@ jobs:
           Get-ChildItem "${i}:\" | Format-Table Name, Length | Out-Host
           Get-Content "${i}:\InstallAssistant.txt" | Out-Host
           if ((Get-Item "${i}:\InstallAssistant.pkg.test").Length -ne 60000000) { throw 'installer package prefix not downloaded' }
-          Write-Host 'window test ok: drive made, mode switched to display, report saved, Wi-Fi test applied, offline installer added
+          Write-Host 'window test ok: drive made, mode switched to display, report saved, Wi-Fi test applied, offline installer added'
           "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content "$env:RUNNER_TEMP\dp2.txt"; diskpart /s "$env:RUNNER_TEMP\dp2.txt" | Out-Null
       - name: Screenshots into the log (base64, for reviewers without artifact access)
         if: always()
