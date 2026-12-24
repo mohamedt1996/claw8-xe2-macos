@@ -112,27 +112,14 @@ jobs:
           grep 'iwlwifi-bz-b0-fm-c0' ../eric-strings.txt | sort -u || { echo "::error::no bz-b0-fm firmware"; exit 1; }
           plutil -extract IOKitPersonalities xml1 -o ../eric-pers.xml "$k/Contents/Info.plist"
           grep -qi 0xa8408086 ../eric-pers.xml
-      - name: Eric-AirportItlwm, the same commit for Tahoe 26.0-26.3 (installer images older than 26.4)
-        run: |
-          set -euo pipefail
-          cd eric
-          scripts/build.sh -target AirportItlwm-Tahoe -configuration Release -jobs 3 ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO \
-            'OTHER_CPLUSPLUSFLAGS=$(inherited) -DITL_TAHOE_25D2140' \
-            SYMROOT="$PWD/build26.0/products" OBJROOT="$PWD/build26.0/obj" CODE_SIGNING_ALLOWED=NO build > ../eric-build-26.0.log 2>&1 || {
-              grep -n -A3 -B2 'error:' ../eric-build-26.0.log | head -60 || true; tail -30 ../eric-build-26.0.log; exit 1; }
-          k=build26.0/products/Release/Tahoe/AirportItlwm.kext
-          grep -c ITL_TAHOE_25D2140 ../eric-build-26.0.log || true
-          cmp -s "$k/Contents/MacOS/AirportItlwm" build/products/Release/Tahoe/AirportItlwm.kext/Contents/MacOS/AirportItlwm \
-            && { echo "::error::26.0-26.3 build is identical to the 26.4+ build"; exit 1; }
-          mv "$k" ../AirportItlwm-26.0.kext
       - name: Package
         run: |
           set -eu
           mkdir -p out/x
-          cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext AirportItlwm-26.0.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
+          cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
             clawkeyboard/build/ClawKeyboard.app out/x/
           cp eric/LICENSE out/x/AirportItlwm-LICENSE.txt; cp eric/iwlwifi-firmware-license out/x/iwlwifi-firmware-license.txt
-          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release); AirportItlwm-26.0.kext: same commit with -DITL_TAHOE_25D2140 (Tahoe 26.0-26.3)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
+          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
             "$ERIC_URL" "$ERIC_COMMIT" "$GITHUB_SHA" > out/x/SOURCES.txt
           (cd out/x && zip -qry ../ClawMac-extra-kexts.zip .)
           unzip -l out/ClawMac-extra-kexts.zip | tail -3
@@ -248,7 +235,8 @@ jobs:
           # Apply with the Wi-Fi test ticked: drive updated without erasing, options in every mode
           if ((Get-Content "${c}:\EFI\OC\ClawModes.txt") -notcontains 'extra=itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options not in ClawModes.txt' }
           if ($cfg -notmatch 'clawpadmode=xinput itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options not in boot-args' }
-          if ($cfg -notmatch 'AirportItlwm-26\.0\.kext' -or -not (Test-Path "${c}:\EFI\OC\Kexts\AirportItlwm-26.0.kext")) { throw 'no 26.0-26.3 Wi-Fi build on the drive' }
+          if (-not (Test-Path "${c}:\EFI\OC\Kexts\AirportItlwm.kext\Contents\MacOS\AirportItlwm")) { throw 'Wi-Fi driver gone after the update' }
+          if ((Get-Content -Raw "${c}:\EFI\OC\Kexts\HoRNDIS.kext\Contents\Info.plist") -notmatch 'Network-Root') { throw 'HoRNDIS not marked for the installer' }
           if (-not (Test-Path "${c}:\EFI\BOOT\BOOTx64.efi")) { throw 'boot file gone after the update' }
           foreach ($f in 'install-macos.command', 'wifi-report.command') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
           $ocv = Get-ChildItem "$env:USERPROFILE\ClawMac\efi\Utilities\ocvalidate" -Filter ocvalidate.exe -Recurse | Select-Object -First 1
