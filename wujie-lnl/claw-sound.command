@@ -11,7 +11,7 @@ case "$(basename "$0")" in *back*) dir=back;; *) dir=${CLAW_SOUND_DIR:-next};; e
 extra=$(grep '^extra=' "$M" | tail -1 | tr -d '\r'); extra=${extra#extra=}
 cur=$(printf '%s\n' $extra | sed -n 's/^alcid=//p' | tail -1); cur=${cur:-56}
 running=$(ioreg -lw0 2>/dev/null | sed -n 's/.*"alc-layout-id" = <\(..\).*/\1/p' | head -1)
-n=$(echo $LIST | wc -w); i=1; for l in $LIST; do [ "$l" = "$cur" ] && break; i=$((i + 1)); done
+n=$(echo $LIST | wc -w | tr -d ' '); i=1; for l in $LIST; do [ "$l" = "$cur" ] && break; i=$((i + 1)); done
 [ $i -gt $n ] && i=1
 if [ "$dir" = back ]; then j=$(( (i + n - 2) % n + 1 )); else j=$(( i % n + 1 )); fi
 new=$(echo $LIST | cut -d' ' -f"$j")
