@@ -115,8 +115,9 @@ jobs:
           [ -f /tmp/claw-install.ok ] || { echo "::error::stand-in installer did not start"; exit 1; }
           cmp /Volumes/MACINSTALL/InstallAssistant.pkg "/Volumes/Claw HD/Applications/Install macOS Test.app/Contents/SharedSupport/SharedSupport.dmg"
           diskutil info "/Volumes/Claw HD" | grep -E 'File System Personality'
-          echo "== second run: must reuse Claw HD and the app, not erase or copy again"
-          rm -f /tmp/claw-install.ok
+          echo "== second run, as on his Claw now: Macintosh HD and the app exist, SharedSupport.dmg cut short by the failed step"
+          sudo truncate -s 1000000 "/Volumes/Claw HD/Applications/Install macOS Test.app/Contents/SharedSupport/SharedSupport.dmg"
+          sudo rm -f /tmp/claw-install.ok
           sudo env CLAW_TARGET_NAME="Claw HD" bash -c "$cmd" < /dev/null | tee run2.txt
           grep -q 'App already unpacked' run2.txt && ! grep -q 'Erasing\|Copying' run2.txt && [ -f /tmp/claw-install.ok ]
           echo "== a failure shows the reason and install.log"
