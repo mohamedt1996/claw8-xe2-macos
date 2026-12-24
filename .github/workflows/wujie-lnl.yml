@@ -8,9 +8,9 @@ name: wujie-lnl
 # user's PC from the Claw's own ACPI tables and is not published.
 on:
   push:
-    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
+    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', 'tools/ps-case-check.ps1', '.github/workflows/wujie-lnl.yml']
   pull_request:
-    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', '.github/workflows/wujie-lnl.yml']
+    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', 'tools/ps-case-check.ps1', '.github/workflows/wujie-lnl.yml']
   workflow_dispatch:
 
 permissions:
@@ -48,8 +48,8 @@ jobs:
           set -eu
           bash -n wujie-lnl/claw-wujie-gfx.sh
           bash -n "wujie-lnl/Claw Setup.command"
-          # PowerShell names ignore case: a script-level $model would overwrite $MacModel (SMBIOS); keep that name unused
-          if grep -niE '^\s*\$model\s*=' windows/*.ps1; then echo "::error::\$model assignment"; exit 1; fi
+          # PowerShell names ignore case ($Model/$model, $Make/$make broke ClawMacSetup twice): one spelling per variable
+          pwsh -NoProfile -Command '& ./tools/ps-case-check.ps1 -Files (Get-ChildItem windows/*.ps1).FullName; exit $LASTEXITCODE'
           python3 -m py_compile wujie-lnl/adapt_wujie_efi.py wujie-lnl/claw_acpi.py
           pwsh -NoProfile -Command '
             $bad = 0
@@ -165,26 +165,63 @@ jobs:
           Start-Process -Wait .\ClawMacSetup.exe -ArgumentList '--unpack-only', "$env:RUNNER_TEMP\unpacked.txt"
           $dir = (Get-Content "$env:RUNNER_TEMP\unpacked.txt").Trim()
           Write-Host "unpacked: $dir"
-          $env:CLAWMAC_GUI_TEST = '1'
-          powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\windows\ClawMacGui.ps1"
-          if ($LASTEXITCODE) { throw 'ClawMacGui.ps1' }
-          Remove-Item Env:CLAWMAC_GUI_TEST
+          "CLAWMAC_DIR=$dir" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $env:CLAWMAC_GUI_TEST = 'render'; $env:CLAWMAC_TEST_SHOT = "$pwd\shots\window-150pct.png"
+          powershell -STA -NoProfile -ExecutionPolicy Bypass -File "$dir\windows\ClawMacGui.ps1"
+          if ($LASTEXITCODE) { throw 'ClawMacGui.ps1 (render)' }
+          Remove-Item Env:CLAWMAC_GUI_TEST, Env:CLAWMAC_TEST_SHOT
           $env:CLAWMAC_PYTHON = "$dir\python\python.exe"
-          $acpi = "$env:RUNNER_TEMP\acpi"; $work = "$env:RUNNER_TEMP\cm"
+          $acpi = "$env:RUNNER_TEMP\acpi"; $work = "$env:USERPROFILE\ClawMac"
           powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\windows\Dump-ClawAcpi.ps1" -Out $acpi
           if ($LASTEXITCODE) { throw 'Dump-ClawAcpi' }
-          powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\windows\Make-ClawMacUSB.ps1" -Variant wujie -NoUsb -AcpiDump $acpi -WorkDir $work
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\windows\Make-ClawMacUSB.ps1" -Variant wujie -NoUsb -AcpiDump $acpi
           if ($LASTEXITCODE) { throw 'Make-ClawMacUSB' }
           $u = "$work\usb"
           foreach ($f in 'EFI\OC\config.plist', 'EFI\OC\ClawModes.txt', 'claw-gfx\claw-wujie-gfx.sh', 'Claw Setup.command', 'CLAW-REPORT.txt') {
             if (-not (Test-Path (Join-Path $u $f))) { throw "missing $f" }
           }
-          Get-ChildItem "$u\com.apple.recovery.boot" | Format-Table Name, Length
           if (-not (Get-ChildItem "$u\com.apple.recovery.boot" -Filter *.dmg)) { throw 'no recovery image' }
           $ocv = Get-ChildItem "$work\efi\Utilities\ocvalidate" -Filter ocvalidate.exe -Recurse | Select-Object -First 1
           & $ocv.FullName "$u\EFI\OC\config.plist"
           if ($LASTEXITCODE) { throw 'ocvalidate' }
-          Get-Content "$work\efi\CLAW-REPORT.txt" | Select-Object -First 60
+      - name: Window test (press the real buttons; erase a 64 GB virtual disk, make the drive, switch mode, report)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vhd = "$env:RUNNER_TEMP\claw-test.vhdx"
+          "create vdisk file=`"$vhd`" maximum=65536 type=expandable`nattach vdisk" | Set-Content "$env:RUNNER_TEMP\dp.txt"
+          diskpart /s "$env:RUNNER_TEMP\dp.txt" | Out-Host
+          Start-Sleep 3
+          $disk = Get-Disk | Where-Object Location -like '*claw-test.vhdx' | Select-Object -First 1
+          if (-not $disk) { Get-Disk | Format-Table Number, FriendlyName, BusType, Location | Out-Host; throw 'virtual disk not attached' }
+          Write-Host "test disk $($disk.Number): $($disk.FriendlyName) $($disk.BusType) $([math]::Round($disk.Size / 1GB)) GB"
+          $env:CLAWMAC_PYTHON = "$env:CLAWMAC_DIR\python\python.exe"
+          $env:CLAWMAC_GUI_TEST = 'full'; $env:CLAWMAC_TEST_DISK = "$($disk.Number)"; $env:CLAWMAC_TEST_ACPI = "$env:RUNNER_TEMP\acpi"
+          $env:CLAWMAC_TEST_SHOT = "$pwd\shots\full.png"
+          powershell -STA -NoProfile -ExecutionPolicy Bypass -File "$env:CLAWMAC_DIR\windows\ClawMacGui.ps1" | Out-Host
+          $code = $LASTEXITCODE
+          Get-ChildItem "$env:USERPROFILE\ClawMac\logs" | ForEach-Object { Write-Host "---- $($_.Name)"; Get-Content $_.FullName -Tail 40 | Out-Host }
+          if ($code) { throw "window test failed ($code)" }
+          $parts = @(Get-Partition -DiskNumber $disk.Number | Get-Volume | Where-Object FileSystemLabel)
+          $parts | Format-Table DriveLetter, FileSystemLabel, FileSystem, @{n='GB'; e={[math]::Round($_.Size / 1GB, 1)}} | Out-Host
+          foreach ($l in 'EFI', 'CLAWMAC', 'MACOS') { if (-not ($parts | Where-Object FileSystemLabel -eq $l)) { throw "no $l partition" } }
+          $c = ($parts | Where-Object FileSystemLabel -eq 'CLAWMAC').DriveLetter
+          foreach ($f in 'EFI\BOOT\BOOTx64.efi', 'EFI\OC\config.plist', 'Claw Setup.command', 'claw-gfx\claw-wujie-gfx.sh', 'CLAW-CHECK.txt') {
+            if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" }
+          }
+          if (-not (Get-ChildItem "${c}:\com.apple.recovery.boot" -Filter *.dmg)) { throw 'no recovery image on the test disk' }
+          $cfg = Get-Content -Raw "${c}:\EFI\OC\config.plist"
+          if ($cfg -notmatch '-intelxe_allow_lnl' -or $cfg -notmatch 'clawpadmode=xinput') { throw 'mode switch to display not in config.plist' }
+          if (-not (Test-Path "$env:USERPROFILE\ClawMac\acpi\inventory.txt")) { throw 'hardware report not saved' }
+          Write-Host 'window test ok: drive made on the virtual disk, mode switched to display, report saved'
+          "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content "$env:RUNNER_TEMP\dp2.txt"; diskpart /s "$env:RUNNER_TEMP\dp2.txt" | Out-Null
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-screenshots
+          path: shots/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: ClawMacSetup

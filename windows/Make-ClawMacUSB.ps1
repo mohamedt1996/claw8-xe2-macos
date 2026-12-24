@@ -412,7 +412,9 @@ if ($NoUsb) {
 Step 'Select the drive: USB stick or external SSD (it will be ERASED)'
 if ($Confirmed -and $DiskNumber -lt 0) { throw '-Confirmed needs -DiskNumber' }
 $sysDisks = @(Get-Disk | Where-Object { $_.IsBoot -or $_.IsSystem } | ForEach-Object { $_.Number })
-$disks = @(Get-Disk | Where-Object { $_.BusType -in @('USB', 'NVMe', 'SATA', 'SCSI', 'SD', 'MMC') -and $_.Size -gt 4GB -and
+$busTypes = @('USB', 'NVMe', 'SATA', 'SCSI', 'SD', 'MMC')
+if ($env:CLAWMAC_TEST_DISK) { $busTypes += 'File Backed Virtual' }   # CI: a virtual disk stands in for the stick
+$disks = @(Get-Disk | Where-Object { "$($_.BusType)" -in $busTypes -and $_.Size -gt 4GB -and
                                       $sysDisks -notcontains $_.Number })      # never the disk Windows runs from
 if ($disks.Count -eq 0) { throw 'No external drive >= 4 GB found. Plug in a USB stick or SSD and run again.' }
 $disks | Format-Table Number, FriendlyName, BusType, @{n='Size (GB)'; e={[math]::Round($_.Size / 1GB, 1)}}, PartitionStyle -AutoSize | Out-Host
