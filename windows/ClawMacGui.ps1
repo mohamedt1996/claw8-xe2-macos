@@ -39,6 +39,34 @@ $Oem = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.
     <SolidColorBrush x:Key="Muted" Color="#9C9EAD"/>
     <SolidColorBrush x:Key="Danger" Color="#E5484D"/>
 
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="12"/>
+      <Setter Property="MinWidth" Value="12"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb"><Border CornerRadius="5" Background="#4A4D5C" Margin="2"/></ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="Orientation" Value="Horizontal">
+          <Setter Property="Width" Value="Auto"/>
+          <Setter Property="MinWidth" Value="0"/>
+          <Setter Property="Height" Value="12"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+
     <Style x:Key="Btn" TargetType="Button">
       <Setter Property="Foreground" Value="#ECECF1"/>
       <Setter Property="Background" Value="#2A2C38"/>
@@ -534,6 +562,7 @@ $Win.Add_Loaded({
 
 function Save-Shot([string]$file, [double]$scale) {   # the window's content as it would look at that display scaling
     $root = $Win.Content
+    $root.UpdateLayout()
     $w = [int]($root.ActualWidth * $scale); $h = [int]($root.ActualHeight * $scale)
     $bmp = New-Object Windows.Media.Imaging.RenderTargetBitmap($w, $h, (96 * $scale), (96 * $scale), [Windows.Media.PixelFormats]::Pbgra32)
     $bg = New-Object Windows.Media.DrawingVisual
@@ -562,21 +591,22 @@ if ($TestMode -eq 'full') {       # press the real buttons: make the drive on th
     function Shot([string]$n) { if ($env:CLAWMAC_TEST_SHOT) { Save-Shot ($env:CLAWMAC_TEST_SHOT -replace '\.png$', "-$n.png") 1.5 } }
     $tester.Add_Tick({
         if ($script:job) { return }
+        $disk = [int]$env:CLAWMAC_TEST_DISK
         switch ($script:step) {
-            0 { $d = @($ui.DriveList.ItemsSource) | Where-Object Number -eq ([int]$env:CLAWMAC_TEST_DISK)
-                if (-not $d) { $script:fail = "test disk $env:CLAWMAC_TEST_DISK not listed"; $script:step = 99; break }
+            0 { $d = @($ui.DriveList.ItemsSource) | Where-Object Number -eq $disk
+                if (-not $d) { $script:fail = "test disk $disk not listed"; $script:step = 99; break }
                 if ($ui.MakeDriveButton.IsEnabled) { $script:fail = 'Make button enabled with nothing picked'; $script:step = 99; break }
-                $ui.DriveList.SelectedItem = $d; Shot 'picked'
-                Press $ui.MakeDriveButton
-                if ($ui.Overlay.Visibility -ne 'Visible') { $script:fail = 'no erase confirmation'; $script:step = 99; break }
-                Shot 'confirm'
-                Press $ui.DlgOk; $script:step = 1 }
-            1 { Shot 'made'; if ($ui.Overlay.Visibility -eq 'Visible') { Press $ui.DlgOk }
-                $ui.DriveList.SelectedItem = @($ui.DriveList.ItemsSource) | Where-Object Number -eq ([int]$env:CLAWMAC_TEST_DISK)
-                $ui.ModeDisplay.IsChecked = $true; Press $ui.SwitchModeButton; $script:step = 2 }
-            2 { if ($ui.Overlay.Visibility -eq 'Visible') { $script:fail = "mode switch: $($ui.DlgTitle.Text)"; $script:step = 99; break }
-                Press $ui.ReportButton; $script:step = 3 }
-            3 { Shot 'done'; $script:step = 99 }
+                $ui.DriveList.SelectedItem = $d; $script:step = 1 }
+            1 { Shot 'picked'; Press $ui.MakeDriveButton; $script:step = 2 }
+            2 { if ($ui.Overlay.Visibility -ne 'Visible') { $script:fail = 'no erase confirmation'; $script:step = 99; break }
+                Shot 'confirm'; Press $ui.DlgOk; $script:step = 3 }
+            3 { Shot 'made'; if ($ui.Overlay.Visibility -eq 'Visible') { Press $ui.DlgOk }
+                $ui.DriveList.SelectedItem = @($ui.DriveList.ItemsSource) | Where-Object Number -eq $disk
+                $ui.ModeDisplay.IsChecked = $true; $script:step = 4 }
+            4 { Press $ui.SwitchModeButton; $script:step = 5 }
+            5 { if ($ui.Overlay.Visibility -eq 'Visible') { $script:fail = "mode switch: $($ui.DlgTitle.Text)"; $script:step = 99; break }
+                Press $ui.ReportButton; $script:step = 6 }
+            6 { Shot 'done'; $script:step = 99 }
             99 { $tester.Stop(); $Win.Close() }
         }
     })
