@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CommandString</key>
-	<string>f=$(ls /Volumes/*/claw-fix-install.sh 2&gt;/dev/null | head -1); if [ -n "$f" ]; then tr -d '\r' &lt; "$f" &gt; /tmp/cfi.sh &amp;&amp; sh /tmp/cfi.sh; else echo "claw-fix-install.sh is not on any drive: copy it next to this file on the USB stick"; fi</string>
+	<string>f=$(ls /Volumes/*/claw-fix-install.sh 2&gt;/dev/null | head -1); if [ -n "$f" ]; then sh -c "$(tr -d '\r' &lt; "$f")"; else echo "claw-fix-install.sh is not on any drive: copy it next to this file on the USB stick"; fi</string>
 	<key>ProfileCurrentVersion</key>
 	<real>2.07</real>
 	<key>RunCommandAsShell</key>
