@@ -54,7 +54,8 @@ param(
     [ValidateSet('intelxe', 'clawxe2', 'wujie')][string]$Variant = 'intelxe',
     [ValidateSet('safe', 'display', 'accel', 'keep')][string]$SetMode,
     [string]$WifiArgs,                    # with -SetMode (wujie): boot-args added in every mode, e.g. 'itlbzcore=92'
-    [switch]$UpdateDrive,                 # with -SetMode (wujie): newest Wi-Fi builds and installer tools onto a made drive
+    [switch]$UpdateDrive,
+    [ValidateSet('on', 'off')][string]$UsbMap,   # with -SetMode (wujie): ClawUSBMap.kext (all ports of the USB 2/3 controller)                 # with -SetMode (wujie): newest Wi-Fi builds and installer tools onto a made drive
     [switch]$AddInstaller,                # with -DiskNumber -Confirmed: Apple's full installer on a MACINSTALL part (offline install)
     [string]$Drive,
     [string]$AcpiDump,
@@ -170,6 +171,14 @@ function Set-WujieMode([string]$config, [string]$mode, [string]$extraArgs) {
         $lines = @($lines | Where-Object { $_ -notmatch '^extra=' }) + "extra=$($modes['extra'])"
         Set-Content -Path $file -Value $lines -Encoding ASCII
     }
+    if ($UsbMap) {
+        if (Find-ArrayDict (Get-DictValue (Get-DictValue $root 'Kernel') 'Add') 'BundlePath' 'ClawUSBMap.kext') {
+            $kexts['ClawUSBMap.kext'] = @(if ($UsbMap -eq 'on') { 'safe', 'display', 'accel' })
+            $lines = @($lines | Where-Object { $_ -notlike 'kext.ClawUSBMap.kext=*' }) + "kext.ClawUSBMap.kext=$($kexts['ClawUSBMap.kext'] -join ',')"
+            Set-Content -Path $file -Value $lines -Encoding ASCII
+            Ok "USB map $UsbMap"
+        } else { Warn 'USB map: this drive has no ClawUSBMap.kext yet (the update did not run); nothing changed' }
+    }
     foreach ($k in $kexts.Keys) {
         $d = Find-ArrayDict (Get-DictValue (Get-DictValue $root 'Kernel') 'Add') 'BundlePath' $k
         if (-not $d) { throw "config.plist has no Kernel > Add entry for $k" }
@@ -204,6 +213,7 @@ function Copy-InstallStarters([string]$root) {   # the offline install's script,
     $sc = Join-Path $WujieDir 'install-macos.command'
     Copy-Item $sc, (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'Install macOS.terminal') $root
     Copy-Item $sc (Join-Path $root 'i')                        # short to type; 'Install macOS.terminal' runs it by touch
+    Copy-Item (Join-Path $WujieDir 'usb-report.command'), (Join-Path $WujieDir 'USB report.terminal') $root
     Remove-Item (Join-Path $root 'Install macOS.command') -ErrorAction SilentlyContinue   # an earlier build's; Terminal didn't open it
     Repair-MacScripts $root
 }

@@ -3,6 +3,7 @@
 // API). Needs Accessibility permission (System Settings > Privacy & Security > Accessibility).
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 // MARK: keys
 
@@ -195,12 +196,41 @@ final class App: NSObject, NSApplicationDelegate {
         autoItem = m.addItem(withTitle: "Show automatically in text fields", action: #selector(toggleAuto), keyEquivalent: "")
         autoItem.target = self
         autoItem.state = autoShow ? .on : .off
+        if hotKeyCode >= 0 { m.addItem(withTitle: "Quick-settings button shows or hides it", action: nil, keyEquivalent: "").isEnabled = false }
         m.addItem(.separator())
         m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         status.menu = m
 
+        let hk = registerHotKey()
+        if CommandLine.arguments.contains("--check-hotkey") {     // CI: the hot key registers on this macOS
+            print("hot key \(hotKeyCode): \(hk == noErr ? "registered" : "error \(hk)")"); exit(hk == noErr ? 0 : 1)
+        }
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         if !AXIsProcessTrustedWithOptions(opts) { waitForTrust() } else { startWatching() }
+    }
+
+    // The Claw's quick-settings button: F16 on its built-in PS/2 keyboard (as InputPlumber and hhd read it on
+    // Linux). Pressing it shows or hides the keyboard. Change it with
+    //   defaults write com.claw.keyboard toggleKeyCode -int <virtual key code>   (-1: off; 106 = F16)
+    //   defaults write com.claw.keyboard toggleKeyModifiers -int <Carbon modifiers, e.g. 256 = command>
+    var hotKeyRef: EventHotKeyRef?
+    var hotKeyCode: Int { defaults.object(forKey: "toggleKeyCode") as? Int ?? kVK_F16 }
+    @discardableResult func registerHotKey() -> OSStatus {
+        guard hotKeyCode >= 0 else { return noErr }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        var st = InstallEventHandler(GetApplicationEventTarget(), { _, _, data in
+            let me = Unmanaged<App>.fromOpaque(data!).takeUnretainedValue()
+            DispatchQueue.main.async { me.toggleFromKey() }
+            return noErr
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
+        guard st == noErr else { return st }
+        let mods = UInt32(defaults.object(forKey: "toggleKeyModifiers") as? Int ?? 0)
+        st = RegisterEventHotKey(UInt32(hotKeyCode), mods, EventHotKeyID(signature: OSType(0x436C4B62), id: 1),
+                                 GetApplicationEventTarget(), 0, &hotKeyRef)
+        return st
+    }
+    func toggleFromKey() {
+        if panel.isVisible { hiddenByUser = true; hide() } else { hiddenByUser = false; show() }
     }
 
     func waitForTrust() {

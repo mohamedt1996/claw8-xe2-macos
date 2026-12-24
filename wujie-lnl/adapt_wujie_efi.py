@@ -58,7 +58,8 @@ MODE_ARGS = {
     "display": GFX_COMMON + " -intelxe_noaccel -intelxe_nometal clawpadmode=xinput",
     "accel": GFX_COMMON + " -nmxkeepmetal nmxgamma=1 intelxe_surfvram=2 intelxe_sys_flat_ccs=2 clawpadmode=xinput",
 }
-MODE_KEXTS = {"IntelXe.kext": ("display", "accel")}       # Kernel > Add entries that follow the mode
+MODE_KEXTS = {"IntelXe.kext": ("display", "accel"),       # Kernel > Add entries that follow the mode
+              "ClawUSBMap.kext": ()}                     # off until ClawMacSetup's "USB map" box turns it on
 DROPPED_ARGS = {"intelxefb_hidpi=1": "HiDPI for the Wujie's 2880x1800 panel; 1920x1200 would become 960x600",
                 "intelxefb_psr=2": "panel self refresh tuned for the TL140ADXP26",
                 "itlwm_cc=CN": "China Wi-Fi region",
@@ -347,6 +348,7 @@ def build_efi(a):
                  "firmware) and its A840 DMA patch off")
 
     mark_tethering(kexts, notes)
+    add_usbmap(cfg, kexts, notes)
     vi = os.path.join(kexts, "VoodooI2C.kext", "Contents", "Info.plist")
     vp = load_plist(vi)
     pers = vp["IOKitPersonalities"].get("VoodooI2CPCILunarLakeController")
@@ -553,6 +555,26 @@ def build_gfx(a):
     print("gfx payload:", out)
 
 
+def add_usbmap(cfg, kexts, notes):
+    """ClawUSBMap.kext: every port of the USB 2/3 controller (8086:a87d) through USBToolBox; added switched off."""
+    src = os.path.join(HERE, "kexts", "ClawUSBMap.kext")
+    shutil.rmtree(os.path.join(kexts, "ClawUSBMap.kext"), ignore_errors=True)
+    shutil.copytree(src, os.path.join(kexts, "ClawUSBMap.kext"))
+    add = cfg["Kernel"]["Add"]
+    old = next((e for e in add if e["BundlePath"] == "ClawUSBMap.kext"), None)
+    if old:
+        return
+    i = next((n for n, e in enumerate(add) if e["BundlePath"] == "USBToolBox.kext"), None)
+    if i is None:
+        notes.append("USB map: no USBToolBox.kext in the EFI; ClawUSBMap not added")
+        return
+    add.insert(i + 1, {"Arch": "x86_64", "BundlePath": "ClawUSBMap.kext", "Enabled": False, "ExecutablePath": "",
+                       "MaxKernel": "", "MinKernel": "", "PlistPath": "Contents/Info.plist",
+                       "Comment": "[claw] all ports of the USB 2/3 controller 00:14.0 (built-in controller on HS02); "
+                                  "off unless ClawMacSetup's USB map box is ticked"})
+    notes.append("USB map: ClawUSBMap.kext added, switched off")
+
+
 def mark_tethering(kexts, notes):
     """HoRNDIS (Android USB tethering) without OSBundleRequired may not load in the installer/recovery."""
     hp = os.path.join(kexts, "HoRNDIS.kext", "Contents", "Info.plist")
@@ -608,6 +630,13 @@ def update_drive(a):
         die("no AirportItlwm.kext in " + a.extra_kexts)
     add_wifi(cfg, kexts, a.extra_kexts, notes, warns)
     mark_tethering(kexts, notes)
+    add_usbmap(cfg, kexts, notes)
+    mp = os.path.join(oc, "ClawModes.txt")          # a drive from before the USB map: its line, off
+    if os.path.isfile(mp):
+        text = open(mp, newline="").read()
+        if "kext.ClawUSBMap.kext=" not in text:
+            with open(mp, "a", newline="\n") as f:
+                f.write(("" if text.endswith("\n") else "\n") + "kext.ClawUSBMap.kext=\n")
     shutil.copy2(cp, cp + ".bak-update")
     save_plist(cfg, cp)
     for n in notes:

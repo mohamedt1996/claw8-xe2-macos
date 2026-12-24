@@ -86,6 +86,7 @@ jobs:
           make -C clawkeyboard
           file clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard
           codesign -v clawkeyboard/build/ClawKeyboard.app
+          perl -e 'alarm 60; exec @ARGV' clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard --check-hotkey   # quick-settings button (F16)
       - name: Probe Apple's images (recovery the tool downloads; full installers in Apple's catalog)
         continue-on-error: true
         run: |
@@ -238,8 +239,12 @@ jobs:
           if ($cfg -notmatch 'clawpadmode=xinput itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options not in boot-args' }
           if (-not (Test-Path "${c}:\EFI\OC\Kexts\AirportItlwm.kext\Contents\MacOS\AirportItlwm")) { throw 'Wi-Fi driver gone after the update' }
           if ((Get-Content -Raw "${c}:\EFI\OC\Kexts\HoRNDIS.kext\Contents\Info.plist") -notmatch 'Network-Root') { throw 'HoRNDIS not marked for the installer' }
+          if (-not (Test-Path "${c}:\EFI\OC\Kexts\ClawUSBMap.kext\Contents\Info.plist")) { throw 'no ClawUSBMap.kext on the drive' }
+          if ((Get-Content "${c}:\EFI\OC\ClawModes.txt") -notcontains 'kext.ClawUSBMap.kext=safe,display,accel') { throw 'USB map box not saved in ClawModes.txt' }
+          & $env:CLAWMAC_PYTHON -c "import plistlib,sys; c=plistlib.load(open(sys.argv[1],'rb')); e=[x for x in c['Kernel']['Add'] if x['BundlePath']=='ClawUSBMap.kext']; i=[x['BundlePath'] for x in c['Kernel']['Add']].index('ClawUSBMap.kext'); assert e[0]['Enabled'] and c['Kernel']['Add'][i-1]['BundlePath']=='USBToolBox.kext', e" "${c}:\EFI\OC\config.plist"
+          if ($LASTEXITCODE) { throw 'ClawUSBMap.kext not enabled after USBToolBox in config.plist' }
           if (-not (Test-Path "${c}:\EFI\BOOT\BOOTx64.efi")) { throw 'boot file gone after the update' }
-          foreach ($f in 'install-macos.command', 'i', 'Install macOS.terminal', 'wifi-report.command') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
+          foreach ($f in 'install-macos.command', 'i', 'Install macOS.terminal', 'wifi-report.command', 'usb-report.command', 'USB report.terminal') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
           $ocv = Get-ChildItem "$env:USERPROFILE\ClawMac\efi\Utilities\ocvalidate" -Filter ocvalidate.exe -Recurse | Select-Object -First 1
           & $ocv.FullName "${c}:\EFI\OC\config.plist"; if ($LASTEXITCODE) { throw 'ocvalidate after the update' }
           # offline installer: MACOS recreated smaller (empty), MACINSTALL with Apple's package (a prefix in the test)

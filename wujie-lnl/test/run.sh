@@ -96,5 +96,21 @@ h = os.path.join(oc, "Kexts/HoRNDIS.kext/Contents/Info.plist")
 if os.path.isfile(h): assert plistlib.load(open(h, "rb"))["OSBundleRequired"] == "Network-Root"
 ba = c["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"]
 assert ba.endswith("clawpadmode=xinput itlbzcore=92 itlwm_log=1") and "-intelxefb_off" not in ba, ba
-print("ok    update of a made drive: both Wi-Fi builds by kernel, HoRNDIS in the installer, mode and Wi-Fi options kept")
+u = [e for e in c["Kernel"]["Add"] if e["BundlePath"] == "ClawUSBMap.kext"]
+names = [e["BundlePath"] for e in c["Kernel"]["Add"]]
+assert len(u) == 1 and names[names.index("ClawUSBMap.kext") - 1] == "USBToolBox.kext" and os.path.isdir(os.path.join(oc, "Kexts/ClawUSBMap.kext")), u
+m = plistlib.load(open(os.path.join(oc, "Kexts/ClawUSBMap.kext/Contents/Info.plist"), "rb"))["IOKitPersonalities"]["XHCI-a87d"]
+assert m["IOPCIPrimaryMatch"] == "0xa87d8086" and len(m["IOProviderMergeProperties"]["ports"]) == 10, m
+print("ok    update of a made drive: both Wi-Fi builds by kernel, HoRNDIS in the installer, mode and Wi-Fi options kept, USB map added (off)")
 PY
+# USB map: off on a new drive; the ClawModes line turns it on in every mode
+python3 -I - "$CFG" <<'PY'
+import plistlib, sys
+c = plistlib.load(open(sys.argv[1], "rb"))
+assert [e["Enabled"] for e in c["Kernel"]["Add"] if e["BundlePath"] == "ClawUSBMap.kext"] == [False]
+PY
+sed -i 's/^kext.ClawUSBMap.kext=.*/kext.ClawUSBMap.kext=safe,display,accel/' "$T/out/EFI/OC/ClawModes.txt"
+for m in safe display; do python3 -I "$HERE/../adapt_wujie_efi.py" mode --config "$CFG" $m >/dev/null
+  python3 -I -c "import plistlib,sys; c=plistlib.load(open(sys.argv[1],'rb')); assert [e['Enabled'] for e in c['Kernel']['Add'] if e['BundlePath']=='ClawUSBMap.kext']==[True]" "$CFG"
+  "$OCV" "$CFG" | grep -q "No issues found" || { "$OCV" "$CFG"; exit 1; }; done
+echo "ok    USB map: off by default, on in every mode from ClawModes.txt, ocvalidate clean"
