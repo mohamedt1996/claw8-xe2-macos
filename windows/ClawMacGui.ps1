@@ -651,7 +651,10 @@ if ($TestMode -eq 'full') {       # press the real buttons: make the drive on th
             6 { Shot 'done'; $ui.WifiCheck.IsChecked = $true; Press $ui.SwitchModeButton; $script:step = 7 }
             7 { if (-not $ui.InstallerButton.IsEnabled) { $script:fail = 'offline installer button disabled'; $script:step = 99; break }
                 # as after a start of the macOS installer: it mounts MACOS and leaves its folders there
-                $mv = Get-Partition -DiskNumber $disk | Get-Volume -ErrorAction SilentlyContinue | Where-Object FileSystemLabel -eq 'MACOS' | Select-Object -First 1
+                $mp = Get-Partition -DiskNumber $disk | Where-Object { ($_ | Get-Volume -ErrorAction SilentlyContinue).FileSystemLabel -eq 'MACOS' } | Select-Object -First 1
+                if (-not $mp) { $script:fail = 'no MACOS part on the test disk'; $script:step = 99; break }
+                if (-not $mp.DriveLetter) { $mp | Add-PartitionAccessPath -AssignDriveLetter; $mp = Get-Partition -DiskNumber $disk -PartitionNumber $mp.PartitionNumber }
+                $mv = @{ DriveLetter = $mp.DriveLetter }
                 if ($mv.DriveLetter) { foreach ($n in '.fseventsd', '.Spotlight-V100', '.Trashes', '.TemporaryItems') { New-Item -ItemType Directory -Force "$($mv.DriveLetter):\$n" | Out-Null }
                                        Set-Content "$($mv.DriveLetter):\._x" 'x'; Set-Content "$($mv.DriveLetter):\.DS_Store" 'x'
                                        Set-Content "$($mv.DriveLetter):\notes.txt" 'a real file' }   # must stop it first
