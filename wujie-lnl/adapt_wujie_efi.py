@@ -104,6 +104,8 @@ def modes_text():
              "# enable Kernel > Add entry X. Edited by claw-wujie-gfx.sh mode / Make-ClawMacUSB.ps1 -SetMode.",
              f"base={BASE_ARGS}"]
     lines += [f"{m}={MODE_ARGS[m]}" for m in MODES]
+    lines += ["# extra: boot-args added in every mode (Wi-Fi test options from ClawMacSetup, e.g. itlbzcore=92 itlwm_log=1)",
+              "extra="]
     lines += [f"kext.{k}={','.join(v)}" for k, v in MODE_KEXTS.items()]
     return "\n".join(lines) + "\n"
 
@@ -124,7 +126,7 @@ def parse_modes(text):
 def apply_mode(cfg, modes, mode):
     if mode not in MODES:
         die(f"mode {mode}: one of {', '.join(MODES)}")
-    cfg["NVRAM"]["Add"][APPLE]["boot-args"] = (modes["base"] + " " + modes.get(mode, "")).strip()
+    cfg["NVRAM"]["Add"][APPLE]["boot-args"] = " ".join(x for x in (modes["base"], modes.get(mode, ""), modes.get("extra", "")) if x)
     for e in cfg["Kernel"]["Add"]:
         if e["BundlePath"] in modes["kext"]:
             e["Enabled"] = mode in modes["kext"][e["BundlePath"]]
@@ -340,6 +342,7 @@ def build_efi(a):
     notes.append("kexts: removed " + ", ".join(REMOVED_KEXTS) + "; the Wujie AirportItlwm build off (no BE201 "
                  "firmware) and its A840 DMA patch off")
 
+    mark_tethering(kexts, notes)
     vi = os.path.join(kexts, "VoodooI2C.kext", "Contents", "Info.plist")
     vp = load_plist(vi)
     pers = vp["IOKitPersonalities"].get("VoodooI2CPCILunarLakeController")
@@ -356,20 +359,7 @@ def build_efi(a):
 
     # ---- extra kexts built by this repository's CI (release wujie-lnl-latest): Wi-Fi for the BE201, ClawPad
     extra = a.extra_kexts
-    wifi = os.path.join(extra, "AirportItlwm.kext") if extra else ""
-    if wifi and os.path.isdir(wifi):
-        old = "AirportItlwm-Tahoe-BE200.kext"
-        shutil.rmtree(os.path.join(kexts, old), ignore_errors=True)
-        shutil.copytree(wifi, os.path.join(kexts, "AirportItlwm.kext"))
-        for e in cfg["Kernel"]["Add"]:
-            if e["BundlePath"] == old:
-                e.update({"BundlePath": "AirportItlwm.kext", "Enabled": True, "MinKernel": "25.4.0",
-                          "MaxKernel": "25.99.99", "ExecutablePath": "Contents/MacOS/AirportItlwm",
-                          "Comment": "[claw] Eric-AirportItlwm (BE201 / Killer BE1750 on 8086:a840, bz-b0-fm "
-                                     "firmware), Tahoe 26.4+ build from this repository's CI"})
-        notes.append("Wi-Fi: Eric-AirportItlwm with BE201 support replaces the Wujie build (" + eric_version(wifi) + ")")
-    else:
-        warns.append("Wi-Fi: no AirportItlwm.kext with BE201 support given (--extra-kexts); Wi-Fi stays off")
+    add_wifi(cfg, kexts, extra, notes, warns)
     pad = os.path.join(extra, "ClawPad.kext") if extra else ""
     if pad and os.path.isdir(pad):
         shutil.copytree(pad, os.path.join(kexts, "ClawPad.kext"))
@@ -559,6 +549,71 @@ def build_gfx(a):
     print("gfx payload:", out)
 
 
+def mark_tethering(kexts, notes):
+    """HoRNDIS (Android USB tethering) without OSBundleRequired may not load in the installer/recovery."""
+    hp = os.path.join(kexts, "HoRNDIS.kext", "Contents", "Info.plist")
+    if os.path.isfile(hp):
+        h = load_plist(hp)
+        if h.get("OSBundleRequired") != "Network-Root":
+            h["OSBundleRequired"] = "Network-Root"
+            save_plist(h, hp)
+            notes.append("kexts: HoRNDIS marked OSBundleRequired=Network-Root so Android USB tethering also loads in the installer")
+
+
+def add_wifi(cfg, kexts, extra, notes, warns):
+    """Eric-AirportItlwm from this repository's CI: the 26.4+ build and the 26.0-26.3 build, each bounded by kernel."""
+    cfg["Kernel"]["Add"] = [e for e in cfg["Kernel"]["Add"] if e["BundlePath"] != "AirportItlwm-26.0.kext"]
+    shutil.rmtree(os.path.join(kexts, "AirportItlwm-26.0.kext"), ignore_errors=True)
+    if any(e["BundlePath"] == "AirportItlwm.kext" for e in cfg["Kernel"]["Add"]):   # update of a made drive
+        shutil.rmtree(os.path.join(kexts, "AirportItlwm.kext"), ignore_errors=True)
+        for e in cfg["Kernel"]["Add"]:
+            if e["BundlePath"] == "AirportItlwm.kext":
+                e["BundlePath"] = "AirportItlwm-Tahoe-BE200.kext"
+    wifi = os.path.join(extra, "AirportItlwm.kext") if extra else ""
+    if wifi and os.path.isdir(wifi):
+        old = "AirportItlwm-Tahoe-BE200.kext"
+        shutil.rmtree(os.path.join(kexts, old), ignore_errors=True)
+        shutil.copytree(wifi, os.path.join(kexts, "AirportItlwm.kext"))
+        for e in cfg["Kernel"]["Add"]:
+            if e["BundlePath"] == old:
+                e.update({"BundlePath": "AirportItlwm.kext", "Enabled": True, "MinKernel": "25.4.0",
+                          "MaxKernel": "25.99.99", "ExecutablePath": "Contents/MacOS/AirportItlwm",
+                          "Comment": "[claw] Eric-AirportItlwm (BE201 / Killer BE1750 on 8086:a840, bz-b0-fm "
+                                     "firmware), Tahoe 26.4+ build from this repository's CI"})
+        notes.append("Wi-Fi: Eric-AirportItlwm with BE201 support replaces the Wujie build (" + eric_version(wifi) + ")")
+        early = os.path.join(extra, "AirportItlwm-26.0.kext")     # Apple's Wi-Fi layout before 26.4 (installer images)
+        if os.path.isdir(early):
+            shutil.copytree(early, os.path.join(kexts, "AirportItlwm-26.0.kext"))
+            i = next(n for n, e in enumerate(cfg["Kernel"]["Add"]) if e["BundlePath"] == "AirportItlwm.kext")
+            cfg["Kernel"]["Add"].insert(i + 1, dict(cfg["Kernel"]["Add"][i], BundlePath="AirportItlwm-26.0.kext",
+                MinKernel="25.0.0", MaxKernel="25.3.99",
+                Comment="[claw] Eric-AirportItlwm, the same commit built for macOS 26.0-26.3 (-DITL_TAHOE_25D2140)"))
+            notes.append("Wi-Fi: also the 26.0-26.3 build, for an installer or macOS older than 26.4")
+    else:
+        warns.append("Wi-Fi: no AirportItlwm.kext with BE201 support given (--extra-kexts); Wi-Fi stays off")
+
+
+def update_drive(a):
+    """A made drive: newest Wi-Fi builds from CI and tethering in the installer; keeps SMBIOS, mode and boot-args."""
+    oc = os.path.abspath(a.oc)
+    cp = os.path.join(oc, "config.plist")
+    cfg = load_plist(cp)
+    notes, warns = [], []
+    kexts = os.path.join(oc, "Kexts")
+    if not os.path.isdir(os.path.join(a.extra_kexts, "AirportItlwm.kext")):
+        die("no AirportItlwm.kext in " + a.extra_kexts)
+    add_wifi(cfg, kexts, a.extra_kexts, notes, warns)
+    mark_tethering(kexts, notes)
+    shutil.copy2(cp, cp + ".bak-update")
+    save_plist(cfg, cp)
+    for n in notes:
+        print("  [OK]", n)
+    for w in warns:
+        print("  [!!]", w)
+    if warns:
+        sys.exit(1)
+
+
 def set_mode(a):
     oc = os.path.dirname(os.path.abspath(a.config))
     with open(os.path.join(oc, "ClawModes.txt")) as f:
@@ -590,8 +645,11 @@ def main():
     m = sub.add_parser("mode")
     m.add_argument("--config", required=True)
     m.add_argument("mode", choices=MODES)
+    u = sub.add_parser("update")
+    u.add_argument("--oc", required=True, help="EFI\\OC folder of a made drive")
+    u.add_argument("--extra-kexts", required=True)
     a = ap.parse_args()
-    {"efi": build_efi, "gfx": build_gfx, "mode": set_mode}[a.cmd](a)
+    {"efi": build_efi, "gfx": build_gfx, "mode": set_mode, "update": update_drive}[a.cmd](a)
 
 
 if __name__ == "__main__":

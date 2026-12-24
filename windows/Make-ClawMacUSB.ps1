@@ -52,7 +52,10 @@ param(
     [string]$WorkDir = (Join-Path $env:USERPROFILE 'ClawMac'),
     [switch]$NoUsb,
     [ValidateSet('intelxe', 'clawxe2', 'wujie')][string]$Variant = 'intelxe',
-    [ValidateSet('safe', 'display', 'accel')][string]$SetMode,
+    [ValidateSet('safe', 'display', 'accel', 'keep')][string]$SetMode,
+    [string]$WifiArgs,                    # with -SetMode (wujie): boot-args added in every mode, e.g. 'itlbzcore=92'
+    [switch]$UpdateDrive,                 # with -SetMode (wujie): newest Wi-Fi builds and installer tools onto a made drive
+    [switch]$AddInstaller,                # with -DiskNumber -Confirmed: Apple's full installer on a MACINSTALL part (offline install)
     [string]$Drive,
     [string]$AcpiDump,
     [ValidateSet('ask', 'yes', 'no')][string]$MacPartition = 'ask',   # also put a MACOS partition on the drive (60 GB+)
@@ -139,29 +142,114 @@ function Set-IntelXeMode([string]$config, [string]$mode) {
 }
 
 # wujie-lnl EFI mode: boot-args = base + the mode's line of EFI\OC\ClawModes.txt; kext.X lines enable Kernel > Add X
-function Set-WujieMode([string]$config, [string]$mode) {
+function Set-WujieMode([string]$config, [string]$mode, [string]$extraArgs) {
+    $file = Join-Path (Split-Path $config) 'ClawModes.txt'
     $modes = @{}; $kexts = @{}
-    foreach ($l in Get-Content (Join-Path (Split-Path $config) 'ClawModes.txt')) {
+    $lines = @(Get-Content $file)
+    foreach ($l in $lines) {
         if ($l -match '^\s*#' -or $l -notmatch '=') { continue }
         $k, $v = $l -split '=', 2
         if ($k -like 'kext.*') { $kexts[$k.Substring(5)] = @($v -split ',') } else { $modes[$k] = $v.Trim() }
     }
-    if (-not $modes.ContainsKey($mode)) { throw "ClawModes.txt has no '$mode' line" }
     $doc  = Read-Plist $config
     $root = $doc.SelectSingleNode('/plist/dict')
+    $nv = Get-DictValue (Get-DictValue (Get-DictValue $root 'NVRAM') 'Add') $AppleGuid
+    $ba = Get-DictValue $nv 'boot-args'
+    if ($mode -eq 'keep') {                       # the mode the drive is in now, from its boot-args
+        $mode = if ($ba.InnerText -match '-intelxefb_off') { 'safe' } elseif ($ba.InnerText -match '-nmxkeepmetal') { 'accel' } else { 'display' }
+    }
+    if (-not $modes.ContainsKey($mode)) { throw "ClawModes.txt has no '$mode' line" }
+    if ($PSBoundParameters.ContainsKey('extraArgs')) {
+        $modes['extra'] = ($extraArgs -replace '\s+', ' ').Trim()
+        $lines = @($lines | Where-Object { $_ -notmatch '^extra=' }) + "extra=$($modes['extra'])"
+        Set-Content -Path $file -Value $lines -Encoding ASCII
+    }
     foreach ($k in $kexts.Keys) {
         $d = Find-ArrayDict (Get-DictValue (Get-DictValue $root 'Kernel') 'Add') 'BundlePath' $k
         if (-not $d) { throw "config.plist has no Kernel > Add entry for $k" }
         Set-Enabled $doc $d ($kexts[$k] -contains $mode)
     }
-    $nv = Get-DictValue (Get-DictValue (Get-DictValue $root 'NVRAM') 'Add') $AppleGuid
-    $ba = Get-DictValue $nv 'boot-args'
-    $ba.InnerText = ("$($modes['base']) $($modes[$mode])").Trim()
+    $ba.InnerText = (@($modes['base'], $modes[$mode], $modes['extra']) | Where-Object { $_ }) -join ' '
     Copy-Item $config "$config.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
     Save-Plist $doc $config
     Ok "EFI mode $mode (boot-args: $($ba.InnerText))"
 }
+function Get-ExtraKexts($pins, [string]$zip) {   # rolling release: always fresh; CI passes its own build
+    Remove-Item $zip, "$zip.part" -ErrorAction SilentlyContinue
+    if ($env:CLAWMAC_EXTRA_KEXTS_ZIP) { Copy-Item $env:CLAWMAC_EXTRA_KEXTS_ZIP $zip; Ok "extra kexts from $env:CLAWMAC_EXTRA_KEXTS_ZIP"; return }
+    Get-Download $pins.EXTRA_KEXTS_URL $zip $null
+}
+function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args; only adds/refreshes files
+    $py = Find-Python; $pins = Get-Pins
+    $dl = Join-Path $WorkDir 'downloads'; New-Item -ItemType Directory -Force -Path $dl | Out-Null
+    $zip = Join-Path $dl 'ClawMac-extra-kexts.zip'
+    try { Get-ExtraKexts $pins $zip }
+    catch { Warn "Wi-Fi drivers not updated (no download: $($_.Exception.Message))"; return }
+    $x = Join-Path $WorkDir 'x'
+    if (Test-Path $x) { Remove-Item $x -Recurse -Force }
+    Expand-Archive -Path $zip -DestinationPath $x -Force
+    Invoke-Python $py @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'update', '--oc', (Join-Path $root 'EFI\OC'), '--extra-kexts', $x)
+    Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'install-macos.command') $root
+    Ok 'drive updated: Wi-Fi drivers, wifi-report.command, install-macos.command'
+}
+function Add-OfflineInstaller {
+    if ($DiskNumber -lt 0 -or -not $Confirmed) { throw '-AddInstaller needs -DiskNumber N -Confirmed (the caller confirmed recreating the empty MACOS part)' }
+    Step "Offline macOS installer on disk $DiskNumber"
+    $parts = @(Get-Partition -DiskNumber $DiskNumber | Sort-Object Offset)
+    $label = @{}
+    foreach ($p in $parts) { $v = $p | Get-Volume -ErrorAction SilentlyContinue; $label[$p.PartitionNumber] = if ($v) { $v.FileSystemLabel } else { '' } }
+    $claw = $parts | Where-Object { $label[$_.PartitionNumber] -eq 'CLAWMAC' } | Select-Object -First 1
+    if (-not $claw) { throw "Disk $DiskNumber has no CLAWMAC part: make the macOS drive first." }
+    if (-not $claw.DriveLetter) { $claw | Add-PartitionAccessPath -AssignDriveLetter; $claw = Get-Partition -DiskNumber $DiskNumber -PartitionNumber $claw.PartitionNumber }
+    $root = "$($claw.DriveLetter):\"
+    $py = Find-Python
+    $pa = @((Join-Path $WujieDir 'macos_installer.py'), 'info', '--major', '26')
+    if ((Split-Path $py -Leaf) -eq 'py.exe') { $pa = @('-3') + $pa }
+    $info = (& $py @pa | Select-Object -Last 1) | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or -not $info.size) { throw "Apple's catalog lists no macOS 26 full installer" }
+    Ok "macOS $($info.version) ($($info.build)), $([math]::Round($info.size / 1GB, 1)) GB from Apple"
+    $test = [int64]("0$env:CLAWMAC_TEST_INSTALLER_BYTES")      # CI: a prefix of the package only
+    $need = if ($test) { 2GB } else { [int64]$info.size + 1GB }
+    $inst = $parts | Where-Object { $label[$_.PartitionNumber] -eq 'MACINSTALL' } | Select-Object -First 1
+    if ($inst -and $inst.Size -ge $need) {
+        Ok "MACINSTALL part already there ($([math]::Round($inst.Size / 1GB)) GB); a broken download carries on"
+    } else {
+        $mac = $parts | Where-Object { $_.Offset -gt $claw.Offset -and $label[$_.PartitionNumber] -ne 'MACINSTALL' } | Select-Object -First 1
+        if (-not $mac) { throw "Disk $DiskNumber has no MACOS part after CLAWMAC (it was made without 'Also install macOS on this drive')." }
+        $mv = $mac | Get-Volume -ErrorAction SilentlyContinue
+        if ($mv -and $mv.FileSystem -in 'exFAT', 'FAT32', 'NTFS') {
+            if (-not $mac.DriveLetter) { $mac | Add-PartitionAccessPath -AssignDriveLetter; $mac = Get-Partition -DiskNumber $DiskNumber -PartitionNumber $mac.PartitionNumber }
+            $files = @(Get-ChildItem -Force "$($mac.DriveLetter):\" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'System Volume Information', '$RECYCLE.BIN' })
+            if ($files.Count) { throw "The MACOS part holds files ($(@($files | Select-Object -First 5 | ForEach-Object Name) -join ', ')): nothing changed." }
+            Ok "MACOS part is empty ($($mv.FileSystem), $([math]::Round($mac.Size / 1GB)) GB)"
+        } else {
+            Warn "The MACOS part is not readable from Windows ($(if ($mv) { $mv.FileSystem } else { 'no Windows file system' }); the macOS installer may have erased it as APFS). Recreating it, as confirmed."
+        }
+        $total = [int64]$mac.Size + $(if ($inst) { [int64]$inst.Size } else { 0 })
+        if (-not $test -and $total - $need -lt 45GB) { throw "Not enough room: MACOS is $([math]::Round($total / 1GB)) GB, the installer needs $([math]::Round($need / 1GB)) GB and macOS 45 GB or more." }
+        if ($inst) { Remove-Partition -DiskNumber $DiskNumber -PartitionNumber $inst.PartitionNumber -Confirm:$false }
+        Remove-Partition -DiskNumber $DiskNumber -PartitionNumber $mac.PartitionNumber -Confirm:$false
+        $m = New-Partition -DiskNumber $DiskNumber -Size ($total - $need) -GptType '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
+        Format-Volume -Partition $m -FileSystem exFAT -NewFileSystemLabel 'MACOS' -Confirm:$false | Out-Null
+        $inst = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -AssignDriveLetter -GptType '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
+        Format-Volume -Partition $inst -FileSystem exFAT -NewFileSystemLabel 'MACINSTALL' -Confirm:$false | Out-Null
+        Ok "MACOS $([math]::Round($m.Size / 1GB)) GB (empty, for macOS) and MACINSTALL $([math]::Round($inst.Size / 1GB)) GB; EFI and CLAWMAC unchanged"
+    }
+    $inst = Get-Partition -DiskNumber $DiskNumber -PartitionNumber $inst.PartitionNumber
+    if (-not $inst.DriveLetter) { $inst | Add-PartitionAccessPath -AssignDriveLetter; $inst = Get-Partition -DiskNumber $DiskNumber -PartitionNumber $inst.PartitionNumber }
+    Step "Downloading Apple's full macOS installer to $($inst.DriveLetter): (resumes if stopped)"
+    $da = @((Join-Path $WujieDir 'macos_installer.py'), 'download', '--out', "$($inst.DriveLetter):\", '--version', $info.version)
+    if ($test) { $da += @('--max-bytes', "$test") }
+    Invoke-Python $py $da
+    Copy-Item (Join-Path $WujieDir 'install-macos.command'), (Join-Path $WujieDir 'wifi-report.command') $root
+    Ok "install-macos.command on $root"
+    Write-Host @"
 
+  Next, on the Claw: start from the drive, open Utilities > Terminal in the macOS installer and type
+      sh /Volumes/CLAWMAC/install-macos.command
+  It erases MACOS as APFS (asks first), unpacks the installer and starts it. No internet needed.
+"@
+}
 function Find-Python {
     if ($env:CLAWMAC_PYTHON -and (Test-Path $env:CLAWMAC_PYTHON)) { return $env:CLAWMAC_PYTHON }   # ClawMacSetup.exe's own
     foreach ($c in @('py', 'python', 'python3')) {
@@ -245,10 +333,12 @@ if ($SetMode) {
     $cfg = Join-Path ($Drive.TrimEnd('\') + '\') 'EFI\OC\config.plist'
     if (-not (Test-Path $cfg)) { throw "$cfg not found" }
     if (Test-Path (Join-Path (Split-Path $cfg) 'ClawModes.txt')) {
-        Set-WujieMode $cfg $SetMode
-        if ($SetMode -ne 'safe') { Warn "$SetMode needs the graphics part installed in macOS (claw-gfx\claw-wujie-gfx.sh install)." }
+        if ($UpdateDrive) { Update-WujieDrive (Split-Path (Split-Path (Split-Path $cfg))) }
+        if ($PSBoundParameters.ContainsKey('WifiArgs')) { Set-WujieMode $cfg $SetMode $WifiArgs } else { Set-WujieMode $cfg $SetMode }
+        if ($SetMode -notin 'safe', 'keep') { Warn "$SetMode needs the graphics part installed in macOS (claw-gfx\claw-wujie-gfx.sh install)." }
         return
     }
+    if ($SetMode -eq 'keep' -or $WifiArgs) { throw '-SetMode keep and -WifiArgs are for the wujie EFI only (this stick has no EFI\OC\ClawModes.txt)' }
     if ($SetMode -eq 'display') { throw 'display is a mode of the wujie EFI only (this stick has no EFI\OC\ClawModes.txt)' }
     Set-IntelXeMode $cfg $SetMode
     if ($SetMode -eq 'accel') { Warn 'accel needs IntelXeFB installed in macOS (claw-intelxe.sh install), or the display stays black.' }
@@ -261,6 +351,7 @@ if (-not $NoUsb -and -not ([Security.Principal.WindowsPrincipal]$id).IsInRole([S
     throw 'Run as Administrator (use Make-ClawMacUSB.bat, it elevates automatically).'
 }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+if ($AddInstaller) { Add-OfflineInstaller; return }
 
 # ---------------------------------------------------------------- 1. EFI
 Step 'OpenCore EFI'
@@ -284,8 +375,7 @@ if ($Variant -eq 'wujie') {
     Get-Download $pins.OPENCORE_ZIP_URL (Join-Path $dl (Split-Path $pins.OPENCORE_ZIP_URL -Leaf)) $pins.OPENCORE_ZIP_SHA256
     $extra = $null
     try {
-        Remove-Item (Join-Path $dl 'ClawMac-extra-kexts.zip'), (Join-Path $dl 'ClawMac-extra-kexts.zip.part') -ErrorAction SilentlyContinue   # rolling release: always fresh
-        Get-Download $pins.EXTRA_KEXTS_URL (Join-Path $dl 'ClawMac-extra-kexts.zip') $null
+        Get-ExtraKexts $pins (Join-Path $dl 'ClawMac-extra-kexts.zip')
         $extra = Join-Path $WorkDir 'x'
         if (Test-Path $extra) { Remove-Item $extra -Recurse -Force }
         Expand-Archive -Path (Join-Path $dl 'ClawMac-extra-kexts.zip') -DestinationPath $extra -Force
@@ -403,7 +493,7 @@ if ($NoUsb) {
     if ($ixPkg) { Copy-Item $ixPkg $usbStage }
     if ($gfxDir) {
         Copy-Item $gfxDir $usbStage -Recurse; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt'), (Join-Path $efiRoot 'CLAW-CHECK.txt') $usbStage
-        Copy-Item (Join-Path $WujieDir 'Claw Setup.command') $usbStage
+        Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command') $usbStage
     }
     Ok "Copy the contents of $usbStage to a FAT32 USB stick."
     return
@@ -463,7 +553,7 @@ Copy-Item (Join-Path $WorkDir 'smbios.txt') $usb
 if ($ixPkg) { Copy-Item $ixPkg $usb }
 if ($gfxDir) {
     Copy-Item $gfxDir $usb -Recurse -Force; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt'), (Join-Path $efiRoot 'CLAW-CHECK.txt') $usb
-    Copy-Item (Join-Path $WujieDir 'Claw Setup.command') $usb
+    Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command') $usb
 }
 Ok "EFI, com.apple.recovery.boot, README, smbios.txt$(if ($ixPkg) { ', IntelXe-LNL-macOS.zip' })$(if ($gfxDir) { ', claw-gfx, CLAW-REPORT.txt' })"
 

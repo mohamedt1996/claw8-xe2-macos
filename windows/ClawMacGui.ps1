@@ -271,14 +271,20 @@ $Oem = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.
             <StackPanel>
               <TextBlock Text="Drive tools" FontSize="16" FontWeight="SemiBold"/>
               <TextBlock Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,2,0,10" FontSize="13"
-                         Text="Switch the picked drive's start mode. Safe is the rescue mode for a black screen."/>
+                         Text="For a drive you made: start mode (Safe is the rescue mode for a black screen) and Wi-Fi test options. Apply also brings its Wi-Fi drivers up to date; nothing is erased."/>
               <WrapPanel>
                 <RadioButton x:Name="ModeSafe" Style="{StaticResource Pill}" GroupName="mode" Content="Safe" IsChecked="True"/>
                 <RadioButton x:Name="ModeDisplay" Style="{StaticResource Pill}" GroupName="mode" Content="Display"/>
                 <RadioButton x:Name="ModeAccel" Style="{StaticResource Pill}" GroupName="mode" Content="Accel (Metal)"/>
-                <Button x:Name="SwitchModeButton" Style="{StaticResource Btn}" Content="Switch mode" MinHeight="44" Margin="0,0,8,8"/>
               </WrapPanel>
-              <Button x:Name="ReportButton" Style="{StaticResource Btn}" Content="Save hardware report" Margin="0,4,0,0" HorizontalAlignment="Left"/>
+              <CheckBox x:Name="WifiCheck" Style="{StaticResource Check}" Margin="0,2,0,8">
+                <TextBlock Text="Wi-Fi test: try firmware 92 and log the driver" FontSize="14" TextWrapping="Wrap"/>
+              </CheckBox>
+              <WrapPanel>
+                <Button x:Name="SwitchModeButton" Style="{StaticResource Btn}" Content="Apply to drive" MinHeight="44" Margin="0,0,8,8"/>
+                <Button x:Name="InstallerButton" Style="{StaticResource Btn}" Content="Add offline macOS installer" MinHeight="44" Margin="0,0,8,8"/>
+                <Button x:Name="ReportButton" Style="{StaticResource Btn}" Content="Save hardware report" MinHeight="44" Margin="0,0,8,8"/>
+              </WrapPanel>
             </StackPanel>
           </Border>
         </Grid>
@@ -306,7 +312,7 @@ $Win = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
 $ui = @{}
 foreach ($n in 'SubTitle', 'RefreshButton', 'MacPartCheck', 'MacPartHint', 'MakeDriveButton', 'DriveList', 'NoDrives',
                'StepText', 'StatusText', 'Progress', 'LogsButton', 'LogBox', 'ModeSafe', 'ModeDisplay', 'ModeAccel',
-               'SwitchModeButton', 'ReportButton', 'Overlay', 'DlgTitle', 'DlgBody', 'DlgCancel', 'DlgOk') {
+               'SwitchModeButton', 'InstallerButton', 'WifiCheck', 'ReportButton', 'Overlay', 'DlgTitle', 'DlgBody', 'DlgCancel', 'DlgOk') {
     $ui[$n] = $Win.FindName($n)
     if (-not $ui[$n]) { throw "window element $n missing" }
 }
@@ -332,6 +338,11 @@ $ui.DlgOk.Add_Click({ $cb = $script:dlgOk; Close-Dialog; if ($cb) { & $cb } })
 $BusTypes = @('USB', 'NVMe', 'SATA', 'SCSI', 'SD', 'MMC')
 if ($env:CLAWMAC_TEST_DISK) { $BusTypes += 'File Backed Virtual' }      # CI: a virtual disk stands in for the stick
 
+function Get-ClawVolume($d) {
+    Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue |
+        Where-Object { $_.FileSystemLabel -eq 'CLAWMAC' -and $_.DriveLetter } | Select-Object -First 1
+}
+$script:lastDisk = -1
 function Get-ExternalDrives {
     $sys = @(Get-Disk | Where-Object { $_.IsBoot -or $_.IsSystem } | ForEach-Object { $_.Number })
     @(Get-Disk | Where-Object { "$($_.BusType)" -in $BusTypes -and $_.Size -gt 4GB -and $sys -notcontains $_.Number } |
@@ -367,6 +378,12 @@ function Update-Selection {
     $busy = [bool]$script:job
     $ui.MakeDriveButton.IsEnabled = [bool]$d -and -not $busy
     $ui.SwitchModeButton.IsEnabled = [bool]$d -and -not $busy
+    $ui.InstallerButton.IsEnabled = [bool]$d -and -not $busy -and $d.GB -ge 60
+    if ($d -and $d.Number -ne $script:lastDisk) {      # show the Wi-Fi options the drive has now
+        $script:lastDisk = $d.Number
+        $v = Get-ClawVolume $d
+        $ui.WifiCheck.IsChecked = [bool]($v -and (Select-String -Path "$($v.DriveLetter):\EFI\OC\ClawModes.txt" -Pattern '^extra=.*itlbzcore' -Quiet -ErrorAction SilentlyContinue))
+    }
     if (-not $d) {
         $ui.MacPartCheck.IsEnabled = $false
         $ui.MacPartHint.Text = 'Pick a drive first.'
@@ -383,7 +400,7 @@ function Update-Selection {
 
 # ---------------------------------------------------------------- running a script hidden, output streamed into the window
 $script:job = $null
-function Q([string]$s) { if ($s -match '[\s"]') { '"' + $s + '"' } else { $s } }
+function Q([string]$s) { if ($s -eq '' -or $s -match '[\s"]') { '"' + $s + '"' } else { $s } }
 
 function Start-Work([string]$label, [string]$scriptPath, [string[]]$scriptArgs, [scriptblock]$onDone) {
     $log = Join-Path $LogDir ("{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
@@ -407,7 +424,7 @@ function Start-Work([string]$label, [string]$scriptPath, [string[]]$scriptArgs, 
 }
 
 function Set-Busy([bool]$busy) {
-    foreach ($c in 'RefreshButton', 'DriveList', 'ReportButton', 'ModeSafe', 'ModeDisplay', 'ModeAccel') { $ui[$c].IsEnabled = -not $busy }
+    foreach ($c in 'RefreshButton', 'DriveList', 'ReportButton', 'ModeSafe', 'ModeDisplay', 'ModeAccel', 'WifiCheck') { $ui[$c].IsEnabled = -not $busy }
     Update-Selection
 }
 
@@ -516,14 +533,37 @@ $ui.MakeDriveButton.Add_Click({
 $ui.SwitchModeButton.Add_Click({
     $d = Get-PickedDrive
     if (-not $d) { return }
-    $vol = Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue |
-           Where-Object { $_.FileSystemLabel -eq 'CLAWMAC' -and $_.DriveLetter } | Select-Object -First 1
+    $vol = Get-ClawVolume $d
     if (-not $vol) {
         Show-Dialog 'No macOS boot part on this drive' "$($d.Model) has no CLAWMAC part with a drive letter. Make the macOS drive first, or pick the drive you made." 'OK' '' $false $null
         return
     }
     $m = if ($ui.ModeAccel.IsChecked) { 'accel' } elseif ($ui.ModeDisplay.IsChecked) { 'display' } else { 'safe' }
-    Start-Work "Switching $($vol.DriveLetter): to $m mode" $MakeScript @('-SetMode', $m, '-Drive', "$($vol.DriveLetter):") $null
+    $w = if ($ui.WifiCheck.IsChecked) { 'itlbzcore=92 itlwm_log=1' } else { '' }
+    Start-Work "Applying $m mode$(if ($w) { ' and the Wi-Fi test' }) to $($vol.DriveLetter):" $MakeScript @('-SetMode', $m, '-Drive', "$($vol.DriveLetter):", '-UpdateDrive', '-WifiArgs', $w) $null
+})
+
+$ui.InstallerButton.Add_Click({
+    $d = Get-PickedDrive
+    if (-not $d) { return }
+    if (-not (Get-ClawVolume $d)) {
+        Show-Dialog 'No macOS boot part on this drive' "$($d.Model) has no CLAWMAC part. Make the macOS drive first, with 'Also install macOS on this drive' ticked." 'OK' '' $false $null
+        return
+    }
+    $script:pending = @{ Number = $d.Number }
+    Show-Dialog "Add the offline installer to disk $($d.Number)?" ("$($d.Model), $($d.SizeText)`n`nThis downloads Apple's full macOS installer " +
+        "(about 18 GB) onto the drive, so macOS installs with no internet. The empty MACOS part is made smaller to hold it: " +
+        "its contents are deleted, but it has to be empty anyway. The boot part (CLAWMAC) and its settings stay as they are.`n`n" +
+        "If macOS is already installed on this drive, choose Cancel.") 'Add the installer' 'Cancel' $true {
+        Start-Work 'Adding the offline macOS installer' $MakeScript @('-Variant', 'wujie', '-AddInstaller', '-DiskNumber', "$($script:pending.Number)", '-Confirmed') {
+            param($ok)
+            Update-Drives
+            if ($ok) {
+                Show-Dialog 'The offline installer is on the drive' ("Start the Claw from the drive. In the macOS installer open Utilities > Terminal and type:`n`n" +
+                    "    sh /Volumes/CLAWMAC/install-macos.command`n`nA USB keyboard makes this easier. It asks before it erases MACOS, then starts Apple's installer; no internet needed.") 'OK' '' $false $null
+            }
+        }
+    }
 })
 
 $ui.ReportButton.Add_Click({
@@ -606,7 +646,12 @@ if ($TestMode -eq 'full') {       # press the real buttons: make the drive on th
             4 { Press $ui.SwitchModeButton; $script:step = 5 }
             5 { if ($ui.Overlay.Visibility -eq 'Visible') { $script:fail = "mode switch: $($ui.DlgTitle.Text)"; $script:step = 99; break }
                 Press $ui.ReportButton; $script:step = 6 }
-            6 { Shot 'done'; $script:step = 99 }
+            6 { Shot 'done'; $ui.WifiCheck.IsChecked = $true; Press $ui.SwitchModeButton; $script:step = 7 }
+            7 { if (-not $ui.InstallerButton.IsEnabled) { $script:fail = 'offline installer button disabled'; $script:step = 99; break }
+                Press $ui.InstallerButton; $script:step = 8 }
+            8 { if ($ui.Overlay.Visibility -ne 'Visible') { $script:fail = 'no offline installer confirmation'; $script:step = 99; break }
+                Shot 'installer-confirm'; Press $ui.DlgOk; $script:step = 9 }
+            9 { Shot 'installer-done'; if ($ui.Overlay.Visibility -eq 'Visible') { Press $ui.DlgOk }; $script:step = 99 }
             99 { $tester.Stop(); $Win.Close() }
         }
     })
@@ -614,7 +659,7 @@ if ($TestMode -eq 'full') {       # press the real buttons: make the drive on th
     [void]$Win.ShowDialog()
     $script:results | ForEach-Object { "{0}: {1} (exit {2})" -f $_.Label, $(if ($_.Ok) { 'ok' } else { 'FAILED' }), $_.Code }
     if ($script:fail) { "FAIL: $script:fail"; exit 1 }
-    if (@($script:results).Count -ne 3 -or @($script:results | Where-Object { -not $_.Ok }).Count) { 'FAIL: an action failed'; exit 1 }
+    if (@($script:results).Count -ne 5 -or @($script:results | Where-Object { -not $_.Ok }).Count) { 'FAIL: an action failed'; exit 1 }
     exit 0
 }
 

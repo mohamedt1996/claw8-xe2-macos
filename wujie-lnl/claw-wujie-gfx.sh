@@ -67,7 +67,7 @@ efi_mount() {
 }
 efi_unmount() { [ "$MOUNTED_HERE" = yes ] && diskutil unmount "$MNT" >/dev/null 2>&1; }
 CFG() { printf '%s' "$MNT/EFI/OC/config.plist"; }
-modes_get() { sed -n "s/^$1=//p" "$MNT/EFI/OC/ClawModes.txt" | tr -d '\r' | head -1; }
+modes_get() { sed -n "s/^$1=//p" "$MNT/EFI/OC/ClawModes.txt" | tr -d '\r' | tail -1; }   # last line wins (extra= may be appended)
 find_idx() { # array key value -> index of the first dict in array whose key equals value
 	local i=0 v
 	while v=$($PB -c "Print :$1:$i:$2" "$(CFG)" 2>/dev/null); do
@@ -87,7 +87,7 @@ set_mode() { # safe|display|accel
 	local m=$1 ba line k modes i on
 	case $m in safe|display|accel) ;; *) die "mode safe|display|accel";; esac
 	cp "$(CFG)" "$(CFG).bak-$(date +%Y%m%d-%H%M%S)" && ok "backup $(CFG).bak-*"
-	ba="$(modes_get base) $(modes_get "$m")"; ba=${ba% }
+	ba="$(modes_get base) $(modes_get "$m") $(modes_get extra)"; ba=$(echo $ba)   # echo: one space between words
 	plutil -replace "NVRAM.Add.$APPLE.boot-args" -string "$ba" "$(CFG)" || die "could not set boot-args"
 	while IFS= read -r line; do
 		line=${line%$'\r'}; k=${line%%=*}; k=${k#kext.}; modes=${line#*=}

@@ -73,3 +73,24 @@ modes = [struct.unpack(">IIII", m)[:2] for m in p["scale-resolutions"]]
 assert (2560, 1600) in modes and (2880, 1800) in modes, modes
 print("ok    HiDPI display override (1920x1200 panel -> looks like 1280x800, 1440x900, ...)")
 PY
+# update a made drive: 26.0-26.3 Wi-Fi build added (kernel-bounded), HoRNDIS loads in the installer, mode/extra kept
+cp -R "$T/extra/AirportItlwm.kext" "$T/extra/AirportItlwm-26.0.kext"
+python3 -I "$HERE/../adapt_wujie_efi.py" mode --config "$CFG" safe >/dev/null
+printf 'extra=itlbzcore=92 itlwm_log=1\n' >> "$T/out/EFI/OC/ClawModes.txt"
+python3 -I "$HERE/../adapt_wujie_efi.py" mode --config "$CFG" display >/dev/null
+python3 -I "$HERE/../adapt_wujie_efi.py" update --oc "$T/out/EFI/OC" --extra-kexts "$T/extra" >/dev/null
+python3 -I "$HERE/../adapt_wujie_efi.py" update --oc "$T/out/EFI/OC" --extra-kexts "$T/extra" >/dev/null   # twice: no duplicates
+"$OCV" "$CFG" | grep -q "No issues found" || { "$OCV" "$CFG"; exit 1; }
+python3 -I - "$CFG" "$T/out/EFI/OC" <<'PY'
+import os, plistlib, sys
+c = plistlib.load(open(sys.argv[1], "rb")); oc = sys.argv[2]
+w = [e for e in c["Kernel"]["Add"] if e["BundlePath"].startswith("AirportItlwm")]
+assert [(e["BundlePath"], e["MinKernel"], e["MaxKernel"]) for e in w] == [
+    ("AirportItlwm.kext", "25.4.0", "25.99.99"), ("AirportItlwm-26.0.kext", "25.0.0", "25.3.99")], w
+assert all(os.path.isdir(os.path.join(oc, "Kexts", e["BundlePath"])) for e in w)
+h = os.path.join(oc, "Kexts/HoRNDIS.kext/Contents/Info.plist")
+if os.path.isfile(h): assert plistlib.load(open(h, "rb"))["OSBundleRequired"] == "Network-Root"
+ba = c["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"]
+assert ba.endswith("clawpadmode=xinput itlbzcore=92 itlwm_log=1") and "-intelxefb_off" not in ba, ba
+print("ok    update of a made drive: both Wi-Fi builds by kernel, HoRNDIS in the installer, mode and Wi-Fi options kept")
+PY

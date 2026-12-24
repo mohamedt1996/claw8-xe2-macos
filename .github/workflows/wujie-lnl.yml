@@ -48,9 +48,10 @@ jobs:
           set -eu
           bash -n wujie-lnl/claw-wujie-gfx.sh
           bash -n "wujie-lnl/Claw Setup.command"
+          sh -n wujie-lnl/install-macos.command; sh -n wujie-lnl/wifi-report.command   # recovery has sh, run as sh <file>
           # PowerShell names ignore case ($Model/$model, $Make/$make broke ClawMacSetup twice): one spelling per variable
           pwsh -NoProfile -Command '& ./tools/ps-case-check.ps1 -Files (Get-ChildItem windows/*.ps1).FullName; exit $LASTEXITCODE'
-          python3 -m py_compile wujie-lnl/adapt_wujie_efi.py wujie-lnl/claw_acpi.py
+          python3 -m py_compile wujie-lnl/adapt_wujie_efi.py wujie-lnl/claw_acpi.py wujie-lnl/macos_installer.py
           pwsh -NoProfile -Command '
             $bad = 0
             foreach ($f in "windows/Make-ClawMacUSB.ps1", "windows/Dump-ClawAcpi.ps1", "windows/ClawMacSetup.ps1", "windows/ClawMacGui.ps1") {
@@ -84,6 +85,16 @@ jobs:
           make -C clawkeyboard
           file clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard
           codesign -v clawkeyboard/build/ClawKeyboard.app
+      - name: Probe Apple's images (recovery the tool downloads; full installers in Apple's catalog)
+        continue-on-error: true
+        run: |
+          set -eu
+          curl -fsSL -o oc.zip "$OPENCORE_ZIP_URL"; unzip -q oc.zip -d oc
+          python3 oc/Utilities/macrecovery/macrecovery.py -b Mac-CFF7D910A743CAAF -m 00000000000000000 -os latest download -o rec >/dev/null
+          dev=$(hdiutil attach -nobrowse -readonly rec/BaseSystem.dmg | tail -1 | awk -F'\t' '{print $NF}')
+          echo "recovery: $(plutil -extract ProductVersion raw "$dev/System/Library/CoreServices/SystemVersion.plist") $(plutil -extract ProductBuildVersion raw "$dev/System/Library/CoreServices/SystemVersion.plist")"
+          hdiutil detach "$dev" >/dev/null || true
+          python3 wujie-lnl/macos_installer.py list
       - name: Eric-AirportItlwm (BE201), Tahoe 26.4+ Release
         run: |
           set -euo pipefail
@@ -101,14 +112,27 @@ jobs:
           grep 'iwlwifi-bz-b0-fm-c0' ../eric-strings.txt | sort -u || { echo "::error::no bz-b0-fm firmware"; exit 1; }
           plutil -extract IOKitPersonalities xml1 -o ../eric-pers.xml "$k/Contents/Info.plist"
           grep -qi 0xa8408086 ../eric-pers.xml
+      - name: Eric-AirportItlwm, the same commit for Tahoe 26.0-26.3 (installer images older than 26.4)
+        run: |
+          set -euo pipefail
+          cd eric
+          scripts/build.sh -target AirportItlwm-Tahoe -configuration Release -jobs 3 ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO \
+            'OTHER_CPLUSPLUSFLAGS=$(inherited) -DITL_TAHOE_25D2140' \
+            SYMROOT="$PWD/build26.0/products" OBJROOT="$PWD/build26.0/obj" CODE_SIGNING_ALLOWED=NO build > ../eric-build-26.0.log 2>&1 || {
+              grep -n -A3 -B2 'error:' ../eric-build-26.0.log | head -60 || true; tail -30 ../eric-build-26.0.log; exit 1; }
+          k=build26.0/products/Release/Tahoe/AirportItlwm.kext
+          grep -c ITL_TAHOE_25D2140 ../eric-build-26.0.log || true
+          cmp -s "$k/Contents/MacOS/AirportItlwm" build/products/Release/Tahoe/AirportItlwm.kext/Contents/MacOS/AirportItlwm \
+            && { echo "::error::26.0-26.3 build is identical to the 26.4+ build"; exit 1; }
+          mv "$k" ../AirportItlwm-26.0.kext
       - name: Package
         run: |
           set -eu
           mkdir -p out/x
-          cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
+          cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext AirportItlwm-26.0.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
             clawkeyboard/build/ClawKeyboard.app out/x/
           cp eric/LICENSE out/x/AirportItlwm-LICENSE.txt; cp eric/iwlwifi-firmware-license out/x/iwlwifi-firmware-license.txt
-          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
+          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release); AirportItlwm-26.0.kext: same commit with -DITL_TAHOE_25D2140 (Tahoe 26.0-26.3)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
             "$ERIC_URL" "$ERIC_COMMIT" "$GITHUB_SHA" > out/x/SOURCES.txt
           (cd out/x && zip -qry ../ClawMac-extra-kexts.zip .)
           unzip -l out/ClawMac-extra-kexts.zip | tail -3
@@ -125,9 +149,14 @@ jobs:
 
   exe:
     runs-on: windows-2022
-    timeout-minutes: 60
+    needs: kexts
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4      # this run's own Wi-Fi/controller build, not the published one
+        with:
+          name: ClawMac-extra-kexts
+          path: ${{ runner.temp }}/xk
       - name: Payload (Windows scripts, wujie-lnl, Python)
         shell: pwsh
         run: |
@@ -185,7 +214,7 @@ jobs:
           $ocv = Get-ChildItem "$work\efi\Utilities\ocvalidate" -Filter ocvalidate.exe -Recurse | Select-Object -First 1
           & $ocv.FullName "$u\EFI\OC\config.plist"
           if ($LASTEXITCODE) { throw 'ocvalidate' }
-      - name: Window test (press the real buttons; erase a 64 GB virtual disk, make the drive, switch mode, report)
+      - name: Window test (press the real buttons; erase a 64 GB virtual disk, make the drive, switch mode, report, Wi-Fi test, offline installer)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -199,6 +228,8 @@ jobs:
           $env:CLAWMAC_PYTHON = "$env:CLAWMAC_DIR\python\python.exe"
           $env:CLAWMAC_GUI_TEST = 'full'; $env:CLAWMAC_TEST_DISK = "$($disk.Number)"; $env:CLAWMAC_TEST_ACPI = "$env:RUNNER_TEMP\acpi"
           $env:CLAWMAC_TEST_SHOT = "$pwd\shots\full.png"
+          $env:CLAWMAC_EXTRA_KEXTS_ZIP = "$env:RUNNER_TEMP\xk\ClawMac-extra-kexts.zip"
+          $env:CLAWMAC_TEST_INSTALLER_BYTES = '60000000'     # offline installer: Apple's catalog + a 60 MB prefix of the package
           powershell -STA -NoProfile -ExecutionPolicy Bypass -File "$env:CLAWMAC_DIR\windows\ClawMacGui.ps1" | Out-Host
           $code = $LASTEXITCODE
           Get-ChildItem "$env:USERPROFILE\ClawMac\logs" | ForEach-Object { Write-Host "---- $($_.Name)"; Get-Content $_.FullName -Tail 40 | Out-Host }
@@ -214,7 +245,21 @@ jobs:
           $cfg = Get-Content -Raw "${c}:\EFI\OC\config.plist"
           if ($cfg -notmatch '-intelxe_allow_lnl' -or $cfg -notmatch 'clawpadmode=xinput') { throw 'mode switch to display not in config.plist' }
           if (-not (Test-Path "$env:USERPROFILE\ClawMac\acpi\inventory.txt")) { throw 'hardware report not saved' }
-          Write-Host 'window test ok: drive made on the virtual disk, mode switched to display, report saved'
+          # Apply with the Wi-Fi test ticked: drive updated without erasing, options in every mode
+          if ((Get-Content "${c}:\EFI\OC\ClawModes.txt") -notcontains 'extra=itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options not in ClawModes.txt' }
+          if ($cfg -notmatch 'clawpadmode=xinput itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options not in boot-args' }
+          if ($cfg -notmatch 'AirportItlwm-26\.0\.kext' -or -not (Test-Path "${c}:\EFI\OC\Kexts\AirportItlwm-26.0.kext")) { throw 'no 26.0-26.3 Wi-Fi build on the drive' }
+          if (-not (Test-Path "${c}:\EFI\BOOT\BOOTx64.efi")) { throw 'boot file gone after the update' }
+          foreach ($f in 'install-macos.command', 'wifi-report.command') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
+          $ocv = Get-ChildItem "$env:USERPROFILE\ClawMac\efi\Utilities\ocvalidate" -Filter ocvalidate.exe -Recurse | Select-Object -First 1
+          & $ocv.FullName "${c}:\EFI\OC\config.plist"; if ($LASTEXITCODE) { throw 'ocvalidate after the update' }
+          # offline installer: MACOS recreated smaller (empty), MACINSTALL with Apple's package (a prefix in the test)
+          $i = ($parts | Where-Object FileSystemLabel -eq 'MACINSTALL').DriveLetter
+          if (-not $i) { throw 'no MACINSTALL partition' }
+          Get-ChildItem "${i}:\" | Format-Table Name, Length | Out-Host
+          Get-Content "${i}:\InstallAssistant.txt" | Out-Host
+          if ((Get-Item "${i}:\InstallAssistant.pkg.test").Length -ne 60000000) { throw 'installer package prefix not downloaded' }
+          Write-Host 'window test ok: drive made, mode switched to display, report saved, Wi-Fi test applied, offline installer added
           "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content "$env:RUNNER_TEMP\dp2.txt"; diskpart /s "$env:RUNNER_TEMP\dp2.txt" | Out-Null
       - name: Screenshots into the log (base64, for reviewers without artifact access)
         if: always()
