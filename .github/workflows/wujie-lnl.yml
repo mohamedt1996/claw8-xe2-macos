@@ -216,6 +216,14 @@ jobs:
           if (-not (Test-Path "$env:USERPROFILE\ClawMac\acpi\inventory.txt")) { throw 'hardware report not saved' }
           Write-Host 'window test ok: drive made on the virtual disk, mode switched to display, report saved'
           "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content "$env:RUNNER_TEMP\dp2.txt"; diskpart /s "$env:RUNNER_TEMP\dp2.txt" | Out-Null
+      - name: Screenshots into the log (base64, for reviewers without artifact access)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem shots -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object {
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
+            for ($i = 0; $i -lt $b.Length; $i += 4000) { Write-Host "SHOT:$($_.Name):$($b.Substring($i, [math]::Min(4000, $b.Length - $i)))" }
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
