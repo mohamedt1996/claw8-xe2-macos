@@ -179,6 +179,12 @@ function Get-ExtraKexts($pins, [string]$zip) {   # rolling release: always fresh
     if ($env:CLAWMAC_EXTRA_KEXTS_ZIP) { Copy-Item $env:CLAWMAC_EXTRA_KEXTS_ZIP $zip; Ok "extra kexts from $env:CLAWMAC_EXTRA_KEXTS_ZIP"; return }
     Get-Download $pins.EXTRA_KEXTS_URL $zip $null
 }
+function Copy-InstallStarters([string]$root) {   # the offline install's script, startable by touch in the installer's Terminal
+    $sc = Join-Path $WujieDir 'install-macos.command'
+    Copy-Item $sc, (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'Install macOS.terminal') $root
+    Copy-Item $sc (Join-Path $root 'i')                        # short to type
+    Copy-Item $sc (Join-Path $root 'Install macOS.command')    # Terminal > Shell > Open... runs it
+}
 function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args; only adds/refreshes files
     $py = Find-Python; $pins = Get-Pins
     $dl = Join-Path $WorkDir 'downloads'; New-Item -ItemType Directory -Force -Path $dl | Out-Null
@@ -189,9 +195,9 @@ function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args
     if (Test-Path $x) { Remove-Item $x -Recurse -Force }
     Expand-Archive -Path $zip -DestinationPath $x -Force
     Invoke-Python $py @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'update', '--oc', (Join-Path $root 'EFI\OC'), '--extra-kexts', $x)
-    Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'install-macos.command') $root
-    Copy-Item (Join-Path $WujieDir 'install-macos.command') (Join-Path $root 'i')     # short to type in the installer's Terminal
-    Ok 'drive updated: Wi-Fi drivers, wifi-report.command, install-macos.command'
+    Copy-Item (Join-Path $WujieDir 'Claw Setup.command') $root
+    Copy-InstallStarters $root
+    Ok "drive updated: Wi-Fi drivers, wifi-report.command, 'Install macOS' starters (the MACOS and MACINSTALL parts are not touched)"
 }
 function Add-OfflineInstaller {
     if ($DiskNumber -lt 0 -or -not $Confirmed) { throw '-AddInstaller needs -DiskNumber N -Confirmed (the caller confirmed recreating the empty MACOS part)' }
@@ -242,15 +248,13 @@ function Add-OfflineInstaller {
     $da = @((Join-Path $WujieDir 'macos_installer.py'), 'download', '--out', "$($inst.DriveLetter):\", '--version', $info.version)
     if ($test) { $da += @('--max-bytes', "$test") }
     Invoke-Python $py $da
-    Copy-Item (Join-Path $WujieDir 'install-macos.command'), (Join-Path $WujieDir 'wifi-report.command') $root
-    Copy-Item (Join-Path $WujieDir 'install-macos.command') (Join-Path $root 'i')
-    Ok "install-macos.command (and its short copy i) on $root"
+    Copy-InstallStarters $root
+    Ok "'Install macOS' starters on $root"
     Write-Host @"
 
-  Next, on the Claw: start from the drive, open Utilities > Terminal in the macOS installer and type
-      sh /Volumes/CLAWMAC/i
-  (a USB keyboard for this one line; Tab completes the path). It erases the empty MACOS part as APFS, unpacks
-  Apple's installer and opens its window, which works by touch. No internet needed.
+  Next, on the Claw, all by touch: start from the drive; in the macOS installer tap Utilities > Terminal, then
+  Shell > Open..., pick CLAWMAC and 'Install macOS.terminal', tap Open. (With a keyboard: sh /Volumes/CLAWMAC/i)
+  It erases the empty MACOS part as APFS, unpacks Apple's installer and opens its window. No internet needed.
 "@
 }
 function Find-Python {

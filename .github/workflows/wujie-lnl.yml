@@ -96,6 +96,50 @@ jobs:
           echo "recovery: $(plutil -extract ProductVersion raw "$dev/System/Library/CoreServices/SystemVersion.plist") $(plutil -extract ProductBuildVersion raw "$dev/System/Library/CoreServices/SystemVersion.plist")"
           hdiutil detach "$dev" >/dev/null || true
           python3 wujie-lnl/macos_installer.py list
+      - name: Touch start of the offline install (Terminal opens "Install macOS.terminal" / .command and runs it)
+        continue-on-error: true
+        run: |
+          set -u
+          echo "== recovery image's Terminal: menu items"
+          if [ -f rec/BaseSystem.dmg ]; then
+            dev=$(hdiutil attach -nobrowse -readonly rec/BaseSystem.dmg | tail -1 | awk -F'\t' '{print $NF}')
+            t=$(find "$dev" -maxdepth 6 -name Terminal.app -type d 2>/dev/null | head -1); echo "Terminal: $t"
+            plutil -extract CFBundleShortVersionString raw "$t/Contents/Info.plist" || true
+            for k in Open Import 'New Window'; do
+              n=$(find "$t/Contents/Resources" -path '*MainMenu*' -type f -exec strings {} + 2>/dev/null | grep -c "^$k")
+              echo "menu strings starting '$k': $n"
+            done
+            find "$t/Contents/Resources" -path '*MainMenu*' -type f -exec strings {} + 2>/dev/null | grep -E '^(Open|Import|Shell|New Window)' | sort -u | head -20
+            plutil -p "$t/Contents/Info.plist" | grep -A12 CFBundleDocumentTypes | grep -E 'terminal|command|Extensions' | head
+            hdiutil detach "$dev" >/dev/null || true
+          fi
+          echo "== this Mac's Terminal opens the files (marker files written by the command)"
+          mkdir -p /tmp/fc; rm -f /tmp/claw-*.ok
+          printf '#!/bin/sh\ntouch /tmp/claw-$1.ok\n' > /tmp/fc/i; chmod +x /tmp/fc/i
+          for v in false true; do
+            python3 - "wujie-lnl/Install macOS.terminal" "/tmp/fc/t-$v.terminal" "$v" <<'PY'
+          import plistlib, sys
+          d = plistlib.load(open(sys.argv[1], "rb"))
+          assert d["CommandString"] == "sh /Volumes/CLAWMAC/i", d
+          d["CommandString"] = "sh /tmp/fc/i terminal-" + sys.argv[3]; d["RunCommandAsShell"] = sys.argv[3] == "true"
+          plistlib.dump(d, open(sys.argv[2], "wb"))
+          PY
+            open "/tmp/fc/t-$v.terminal"
+          done
+          printf '#!/bin/sh\nsh /tmp/fc/i command\n' > "/tmp/fc/Install macOS.command"; chmod +x "/tmp/fc/Install macOS.command"
+          open "/tmp/fc/Install macOS.command"
+          sleep 25; ls -la /tmp/claw-*.ok 2>&1
+          for m in terminal-false terminal-true command; do [ -f /tmp/claw-$m.ok ] && echo "RESULT $m: ran" || echo "RESULT $m: did not run"; done
+          echo "== Shell > Open through the menu (UI scripting; needs accessibility, may be refused here)"
+          rm -f /tmp/claw-*.ok
+          timeout 60 osascript -e 'tell application "Terminal" to activate' -e 'delay 1' \
+            -e 'tell application "System Events" to tell process "Terminal" to click menu item "Open…" of menu "Shell" of menu bar 1' \
+            -e 'delay 2' -e 'tell application "System Events" to keystroke "g" using {command down, shift down}' -e 'delay 1' \
+            -e 'tell application "System Events" to keystroke "/tmp/fc/t-false.terminal"' -e 'delay 1' \
+            -e 'tell application "System Events" to key code 36' -e 'delay 1' -e 'tell application "System Events" to key code 36' 2>&1
+          sleep 10; [ -f /tmp/claw-terminal-false.ok ] && echo "RESULT menu Shell > Open: ran" || echo "RESULT menu Shell > Open: did not run"
+          osascript -e 'tell application "System Events" to tell process "Terminal" to get name of every menu item of menu "Shell" of menu bar 1' 2>&1
+          screencapture -x /tmp/term.png 2>/dev/null && echo "SHOT:terminal:$(base64 < /tmp/term.png | tr -d '\n')" | cut -c1-200000 || true
       - name: Eric-AirportItlwm (BE201), Tahoe 26.4+ Release
         run: |
           set -euo pipefail
@@ -239,7 +283,7 @@ jobs:
           if (-not (Test-Path "${c}:\EFI\OC\Kexts\AirportItlwm.kext\Contents\MacOS\AirportItlwm")) { throw 'Wi-Fi driver gone after the update' }
           if ((Get-Content -Raw "${c}:\EFI\OC\Kexts\HoRNDIS.kext\Contents\Info.plist") -notmatch 'Network-Root') { throw 'HoRNDIS not marked for the installer' }
           if (-not (Test-Path "${c}:\EFI\BOOT\BOOTx64.efi")) { throw 'boot file gone after the update' }
-          foreach ($f in 'install-macos.command', 'i', 'wifi-report.command') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
+          foreach ($f in 'install-macos.command', 'i', 'Install macOS.command', 'Install macOS.terminal', 'wifi-report.command') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
           $ocv = Get-ChildItem "$env:USERPROFILE\ClawMac\efi\Utilities\ocvalidate" -Filter ocvalidate.exe -Recurse | Select-Object -First 1
           & $ocv.FullName "${c}:\EFI\OC\config.plist"; if ($LASTEXITCODE) { throw 'ocvalidate after the update' }
           # offline installer: MACOS recreated smaller (empty), MACINSTALL with Apple's package (a prefix in the test)
@@ -247,8 +291,8 @@ jobs:
           if (-not $i) { throw 'no MACINSTALL partition' }
           Get-ChildItem "${i}:\" | Format-Table Name, Length | Out-Host
           Get-Content "${i}:\InstallAssistant.txt" | Out-Host
-          if ((Get-Item "${i}:\InstallAssistant.pkg.test").Length -ne 60000000) { throw 'installer package prefix not downloaded' }
-          Write-Host 'window test ok: drive made, mode switched to display, report saved, Wi-Fi test applied, offline installer added'
+          if ((Get-Item "${i}:\InstallAssistant.pkg.test").Length -ne 60000000) { throw 'installer package prefix not downloaded' }   # checked after the last Apply
+          Write-Host 'window test ok: drive made, mode switched to display, report saved, Wi-Fi test applied, offline installer added, Apply again left it alone'
           "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content "$env:RUNNER_TEMP\dp2.txt"; diskpart /s "$env:RUNNER_TEMP\dp2.txt" | Out-Null
       - name: Screenshots into the log (base64, for reviewers without artifact access)
         if: always()

@@ -559,8 +559,8 @@ $ui.InstallerButton.Add_Click({
             param($ok)
             Update-Drives
             if ($ok) {
-                Show-Dialog 'The offline installer is on the drive' ("Start the Claw from the drive. In the macOS installer open Utilities > Terminal and type:`n`n" +
-                    "    sh /Volumes/CLAWMAC/i`n`nThat one line needs a USB keyboard (Tab completes the path). It erases the empty MACOS part, unpacks Apple's installer and opens its window, which works by touch. No internet needed.") 'OK' '' $false $null
+                Show-Dialog 'The offline installer is on the drive' ("Start the Claw from the drive. In the macOS installer, all by touch:`n`n" +
+                    "1. Utilities > Terminal`n2. Shell > Open...`n3. CLAWMAC > Install macOS.terminal > Open`n`nIt erases the empty MACOS part, unpacks Apple's installer and opens its window. No internet and no keyboard needed.") 'OK' '' $false $null
             }
         }
     }
@@ -651,7 +651,8 @@ if ($TestMode -eq 'full') {       # press the real buttons: make the drive on th
                 Press $ui.InstallerButton; $script:step = 8 }
             8 { if ($ui.Overlay.Visibility -ne 'Visible') { $script:fail = 'no offline installer confirmation'; $script:step = 99; break }
                 Shot 'installer-confirm'; Press $ui.DlgOk; $script:step = 9 }
-            9 { Shot 'installer-done'; if ($ui.Overlay.Visibility -eq 'Visible') { Press $ui.DlgOk }; $script:step = 99 }
+            9 { Shot 'installer-done'; if ($ui.Overlay.Visibility -eq 'Visible') { Press $ui.DlgOk }; $script:step = 10 }
+            10 { Press $ui.SwitchModeButton; $script:step = 99 }    # Apply on a drive that has the installer: leaves it alone
             99 { $tester.Stop(); $Win.Close() }
         }
     })
@@ -659,7 +660,7 @@ if ($TestMode -eq 'full') {       # press the real buttons: make the drive on th
     [void]$Win.ShowDialog()
     $script:results | ForEach-Object { "{0}: {1} (exit {2})" -f $_.Label, $(if ($_.Ok) { 'ok' } else { 'FAILED' }), $_.Code }
     if ($script:fail) { "FAIL: $script:fail"; exit 1 }
-    if (@($script:results).Count -ne 5 -or @($script:results | Where-Object { -not $_.Ok }).Count) { 'FAIL: an action failed'; exit 1 }
+    if (@($script:results).Count -ne 6 -or @($script:results | Where-Object { -not $_.Ok }).Count) { 'FAIL: an action failed'; exit 1 }
     exit 0
 }
 
