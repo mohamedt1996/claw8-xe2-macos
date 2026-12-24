@@ -48,10 +48,12 @@ jobs:
           set -eu
           bash -n wujie-lnl/claw-wujie-gfx.sh
           bash -n "wujie-lnl/Claw Setup.command"
+          # PowerShell names ignore case: a script-level $model would overwrite $MacModel (SMBIOS); keep that name unused
+          if grep -niE '^\s*\$model\s*=' windows/*.ps1; then echo "::error::\$model assignment"; exit 1; fi
           python3 -m py_compile wujie-lnl/adapt_wujie_efi.py wujie-lnl/claw_acpi.py
           pwsh -NoProfile -Command '
             $bad = 0
-            foreach ($f in "windows/Make-ClawMacUSB.ps1", "windows/Dump-ClawAcpi.ps1", "windows/ClawMacSetup.ps1") {
+            foreach ($f in "windows/Make-ClawMacUSB.ps1", "windows/Dump-ClawAcpi.ps1", "windows/ClawMacSetup.ps1", "windows/ClawMacGui.ps1") {
               $e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$e) | Out-Null
               $e | ForEach-Object { Write-Host "$f : $_"; $bad++ }
             }
@@ -151,17 +153,22 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $csc /nologo /target:exe /platform:anycpu /optimize+ /out:ClawMacSetup.exe /win32manifest:windows\launcher\app.manifest `
+          & $csc /nologo /target:winexe /platform:anycpu /optimize+ /out:ClawMacSetup.exe /win32manifest:windows\launcher\app.manifest `
             /resource:payload.zip,payload.zip /resource:build.txt,build.txt `
-            /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll windows\launcher\ClawMacSetup.cs
+            /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll windows\launcher\ClawMacSetup.cs
           if ($LASTEXITCODE) { throw 'csc failed' }
           Get-Item ClawMacSetup.exe | Format-Table Name, Length
       - name: Smoke test (unpack, ACPI dump of this VM, drive contents with -NoUsb, ocvalidate)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $dir = (& .\ClawMacSetup.exe --unpack-only | Select-Object -Last 1).Trim()
+          Start-Process -Wait .\ClawMacSetup.exe -ArgumentList '--unpack-only', "$env:RUNNER_TEMP\unpacked.txt"
+          $dir = (Get-Content "$env:RUNNER_TEMP\unpacked.txt").Trim()
           Write-Host "unpacked: $dir"
+          $env:CLAWMAC_GUI_TEST = '1'
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\windows\ClawMacGui.ps1"
+          if ($LASTEXITCODE) { throw 'ClawMacGui.ps1' }
+          Remove-Item Env:CLAWMAC_GUI_TEST
           $env:CLAWMAC_PYTHON = "$dir\python\python.exe"
           $acpi = "$env:RUNNER_TEMP\acpi"; $work = "$env:RUNNER_TEMP\cm"
           powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\windows\Dump-ClawAcpi.ps1" -Out $acpi

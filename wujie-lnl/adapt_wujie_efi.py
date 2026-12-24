@@ -65,6 +65,9 @@ DROPPED_ARGS = {"intelxefb_hidpi=1": "HiDPI for the Wujie's 2880x1800 panel; 192
                 "-s0ixecwake": "the Wujie EC GPE 6E wake SSDT",
                 "-s0ixpcidump": "debug dump"}
 
+# AppleALC layouts (acidanthera/AppleALC wiki, Supported codecs): first guess, then the others to try with alcid=
+ALC_LAYOUTS = {"10EC0256": (56, (11, 13, 21, 57, 66, 69, 97, 5, 14, 20, 28, 33, 38, 41, 67, 68, 70, 76, 77, 88, 95, 99))}
+
 # ---------------------------------------------------------------- ACPI
 WUJIE_ONLY_SSDTS = {"SSDT-HECR2.aml", "SSDT-LIDW6.aml", "SSDT-ECW4.aml", "APIC-Type0.aml"}
 KEPT_PATCH_COMMENTS = {"GPI0 _STA to XSTA Rename", "_OSI to XOSI rename - requires SSDT-XOSI.aml"}
@@ -153,7 +156,7 @@ def hardware_summary(inv, notes, warns):
         line("Wi-Fi", "wi-fi", "BE201 driver (Eric-AirportItlwm, experimental); boot-arg itlbzcore=92 if it stays off",
              "8086:a840" in pci, "no 8086:a840 Wi-Fi card listed by Windows"),
         line("Bluetooth", "bluetooth", "Intel Bluetooth driver matches this Claw's ID", "8087:" in usb, "no Intel Bluetooth device listed"),
-        line("Controller", "controller", "Xbox 360 controller in macOS (ClawPad), from display mode on",
+        line("Controller", "controller", "Xbox 360 controller in macOS (ClawPad); mouse and keys in the installer",
              "0db0:19" in usb, "no MSI gamepad (0db0:19xx) listed by Windows"),
         line("Audio", "audio", "HDA codec found"),
         "  [ok] Graphics     installer: firmware display; after 'Claw Setup': IntelXeFB, then Metal (accel mode)",
@@ -407,8 +410,17 @@ def build_efi(a):
     codecs = [c.upper() for c in ([codecs] if isinstance(codecs, str) else codecs)]
     if inv.get("soundwire") and not codecs:
         warns.append("audio: the Claw reports SoundWire audio and no HDA codec; macOS has no SoundWire driver")
+    lay = next((ALC_LAYOUTS[c[:8]] for c in codecs if c[:8] in ALC_LAYOUTS), None)
     if any(c.startswith("10EC0235") for c in codecs):
         warns.append("audio: the Claw reports ALC235 too; layout 33 kept, but its pins are the Wujie's (0x1b speaker)")
+    elif lay:
+        first, others = lay
+        hda.pop("alctcsel", None)
+        hda["layout-id"] = struct.pack("<I", first)
+        cfg["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x1F,0x3)"] = hda
+        notes.append(f"audio: codec {codecs[0][:8]} -> AppleALC layout-id {first}")
+        warns.append(f"audio: layout {first} is a first guess for this codec; if there is no sound, try the boot-arg "
+                     f"alcid=<n> with n from {', '.join(map(str, others))}")
     else:
         for k in ("layout-id", "alctcsel"):
             hda.pop(k, None)

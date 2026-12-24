@@ -19,7 +19,7 @@ os.makedirs(os.path.dirname(sys.argv[3]), exist_ok=True); open(sys.argv[3], "wb"
 print("ok    MADT round trip (216-byte x2APIC table <-> 146-byte Local APIC table)")
 PY
 cp "$HERE/SyntheticClaw-DSDT.dsl" "$T/" && (cd "$T" && iasl -ve SyntheticClaw-DSDT.dsl >/dev/null) && mv "$T/SyntheticClaw-DSDT.aml" "$T/dump/DSDT.aml"
-printf '{"hda_codecs":["10EC0287"],"usb":["8087:0037  Intel(R) Wireless Bluetooth(R)","0db0:1901  MSI Claw"],"touch":[{"name":"HID-compliant touch screen","bus":"i2c","device":"ACPI\\\\GXTP7386\\\\1","acpi_path":"ACPI(_SB_)#ACPI(PC00)#ACPI(I2C1)#ACPI(TPL1)","controller":"PCI\\\\VEN_8086&DEV_A851&SUBSYS_00000000&REV_10\\\\3&11583659&0&A9"}]}' > "$T/inv.json"
+printf '{"hda_codecs":["10EC0256"],"usb":["8087:0037  Intel(R) Wireless Bluetooth(R)","0db0:1901  MSI Claw"],"touch":[{"name":"HID-compliant touch screen","bus":"i2c","device":"ACPI\\\\GXTP7386\\\\1","acpi_path":"ACPI(_SB_)#ACPI(PC00)#ACPI(I2C1)#ACPI(TPL1)","controller":"PCI\\\\VEN_8086&DEV_A851&SUBSYS_00000000&REV_10\\\\3&11583659&0&A9"}]}' > "$T/inv.json"
 # stand-ins for the CI-built kexts (release wujie-lnl-latest): only their bundles matter here
 mkdir -p "$T/extra/AirportItlwm.kext/Contents/MacOS" "$T/extra/ClawPad.kext/Contents/MacOS"
 python3 -I -c "import plistlib,sys; plistlib.dump({'CFBundleIdentifier':'com.zxystd.AirportItlwm','CFBundleShortVersionString':'2.4.0','AirportItlwmBuild':'_test'}, open(sys.argv[1],'wb'))" "$T/extra/AirportItlwm.kext/Contents/Info.plist"
@@ -44,7 +44,7 @@ bt = plistlib.load(open(os.path.join(oc, "Kexts/IntelBluetoothFirmware.kext/Cont
 assert bt["IOKitPersonalities"]["IntelBluetoothFirmware_0037"]["idProduct"] == 0x37
 assert not any("Wujie" in b or b in ("UTBMap.kext", "BrightnessKeys.kext") for b in k), k
 assert all(os.path.isdir(os.path.join(oc, "Kexts", b)) for b in k)
-assert "layout-id" not in c["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x1F,0x3)"]
+hda = c["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x1F,0x3)"]; assert hda["layout-id"] == bytes([56, 0, 0, 0]) and "alctcsel" not in hda, hda
 ba = c["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"]
 assert "-intelxefb_off" in ba and "clawpadmode=desktop" in ba and "itlwm_cc" not in ba and "hidpi" not in ba, ba
 v = plistlib.load(open(os.path.join(oc, "Kexts/VoodooI2C.kext/Contents/Info.plist"), "rb"))

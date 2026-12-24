@@ -31,6 +31,8 @@
                         (the Wujie 14 Lunar Lake EFI adapted to the Claw).
 .PARAMETER AcpiDump     wujie: a folder from Dump-ClawAcpi.ps1 (default: dump this PC's tables; it must be the Claw).
 .PARAMETER SetMode      safe | accel (| display for wujie): only edit EFI\OC\config.plist on -Drive (no download, no erase).
+.PARAMETER MacPartition ask (default) | yes | no: also put a MACOS partition (the rest of a 60 GB+ drive) on it.
+.PARAMETER Confirmed    Skip the ERASE prompt (ClawMacSetup's window asks itself). -DiskNumber is still required.
 .PARAMETER Drive        Drive letter of the stick for -SetMode (e.g. E:). Default: the volume labelled CLAWMAC.
 
 .EXAMPLE
@@ -52,7 +54,9 @@ param(
     [ValidateSet('intelxe', 'clawxe2', 'wujie')][string]$Variant = 'intelxe',
     [ValidateSet('safe', 'display', 'accel')][string]$SetMode,
     [string]$Drive,
-    [string]$AcpiDump
+    [string]$AcpiDump,
+    [ValidateSet('ask', 'yes', 'no')][string]$MacPartition = 'ask',   # also put a MACOS partition on the drive (60 GB+)
+    [switch]$Confirmed                                                 # the caller already confirmed erasing -DiskNumber
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster on 5.1
@@ -70,7 +74,7 @@ $Boards   = @{
     tahoe   = @{ Board = 'Mac-CFF7D910A743CAAF'; Extra = @('-os', 'latest') }
     sequoia = @{ Board = 'Mac-7BA5B2D9E42DDD94'; Extra = @() }
 }
-$Model    = 'MacBookPro16,2'
+$MacModel = 'MacBookPro16,2'      # SMBIOS model (not the PC's: see $pcModel)
 
 function Step([string]$m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 function Ok([string]$m)   { Write-Host "    [OK] $m" -ForegroundColor Green }
@@ -267,8 +271,8 @@ if ($Variant -eq 'wujie') {
     $py   = Find-Python
     $pins = Get-Pins
     if (-not $AcpiDump) {
-        $model = (Get-CimInstance Win32_ComputerSystem).Model
-        if ($model -notmatch 'Claw') { throw "This PC is '$model'. Run on the Claw, or pass -AcpiDump with a folder from Dump-ClawAcpi.ps1 run on the Claw." }
+        $pcModel = (Get-CimInstance Win32_ComputerSystem).Model    # NOT $model: PowerShell names ignore case ($MacModel)
+        if ($pcModel -notmatch 'Claw') { throw "This PC is '$pcModel'. Run on the Claw, or pass -AcpiDump with a folder from Dump-ClawAcpi.ps1 run on the Claw." }
         $AcpiDump = Join-Path $WorkDir 'acpi'
         & (Join-Path $PSScriptRoot 'Dump-ClawAcpi.ps1') -Out $AcpiDump
     }
@@ -337,10 +341,11 @@ if ($Variant -eq 'wujie') {
 $config = Join-Path $efiRoot 'EFI\OC\config.plist'
 
 # ---------------------------------------------------------------- 2. SMBIOS
-Step "SMBIOS ($Model)"
+Step "SMBIOS ($MacModel)"
+if ($MacModel -notmatch '^[A-Za-z]+\d+,\d+$') { throw "internal: SMBIOS model '$MacModel' is not a Mac model" }
 $macserial = Get-ChildItem -Path (Join-Path $efiRoot 'Utilities\macserial') -Filter 'macserial.exe' -Recurse | Select-Object -First 1
 if (-not $macserial) { throw 'macserial.exe missing from the EFI zip' }
-$line = (& $macserial.FullName -m $Model -g -n 1 | Where-Object { $_ -match '\|' } | Select-Object -First 1)
+$line = (& $macserial.FullName -m $MacModel -g -n 1 | Where-Object { $_ -match '\|' } | Select-Object -First 1)
 if (-not $line) { throw 'macserial produced no output' }
 $parts  = $line -split '\|' | ForEach-Object { $_.Trim() }
 $serial = $parts[-2]; $mlb = $parts[-1]      # "-m <model> -g" prints "serial | MLB"
@@ -355,10 +360,10 @@ $generic = Get-DictValue (Get-DictValue $root 'PlatformInfo') 'Generic'
 (Get-DictValue $generic 'MLB').InnerText               = $mlb
 (Get-DictValue $generic 'SystemUUID').InnerText        = $uuid
 (Get-DictValue $generic 'ROM').InnerText               = [Convert]::ToBase64String($rom)
-(Get-DictValue $generic 'SystemProductName').InnerText = $Model
+(Get-DictValue $generic 'SystemProductName').InnerText = $MacModel
 Save-Plist $xml $config
 Ok "serial $serial, MLB $mlb, UUID $uuid"
-Set-Content -Path (Join-Path $WorkDir 'smbios.txt') -Value "Model $Model`nSerial $serial`nMLB $mlb`nUUID $uuid`nROM $([BitConverter]::ToString($rom))"
+Set-Content -Path (Join-Path $WorkDir 'smbios.txt') -Value "Model $MacModel`nSerial $serial`nMLB $mlb`nUUID $uuid`nROM $([BitConverter]::ToString($rom))"
 
 # ---------------------------------------------------------------- 3. Recovery
 Step "macOS $MacOS recovery (from Apple)"
@@ -405,24 +410,26 @@ if ($NoUsb) {
 }
 
 Step 'Select the drive: USB stick or external SSD (it will be ERASED)'
+if ($Confirmed -and $DiskNumber -lt 0) { throw '-Confirmed needs -DiskNumber' }
 $sysDisks = @(Get-Disk | Where-Object { $_.IsBoot -or $_.IsSystem } | ForEach-Object { $_.Number })
 $disks = @(Get-Disk | Where-Object { $_.BusType -in @('USB', 'NVMe', 'SATA', 'SCSI', 'SD', 'MMC') -and $_.Size -gt 4GB -and
                                       $sysDisks -notcontains $_.Number })      # never the disk Windows runs from
 if ($disks.Count -eq 0) { throw 'No external drive >= 4 GB found. Plug in a USB stick or SSD and run again.' }
 $disks | Format-Table Number, FriendlyName, BusType, @{n='Size (GB)'; e={[math]::Round($_.Size / 1GB, 1)}}, PartitionStyle -AutoSize | Out-Host
-if ($DiskNumber -lt 0) {
-    if ($disks.Count -eq 1) { $DiskNumber = $disks[0].Number; Write-Host "    only one external drive: disk $DiskNumber" }
-    else { $DiskNumber = [int](Read-Host '    Disk number') }
-}
+if ($DiskNumber -lt 0) { $DiskNumber = [int](Read-Host '    Disk number') }   # never picked for you
 $disk = $disks | Where-Object Number -eq $DiskNumber
 if (-not $disk) { throw "Disk $DiskNumber is not one of the drives listed." }
 $withMac = $false
-if ($disk.Size -ge 60GB) {
+if ($disk.Size -ge 60GB -and $MacPartition -eq 'yes') { $withMac = $true }
+elseif ($disk.Size -ge 60GB -and $MacPartition -eq 'ask') {
     $ans = Read-Host "    Install macOS on this same drive too? It gets a boot part (16 GB) and a MACOS part for the rest [Y/n]"
     $withMac = ($ans -notmatch '^[nN]')
 }
-$confirm = Read-Host "    Type ERASE to wipe '$($disk.FriendlyName)' ($([math]::Round($disk.Size / 1GB, 1)) GB)"
-if ($confirm -cne 'ERASE') { throw 'Cancelled.' }
+if (-not $Confirmed) {
+    $confirm = Read-Host "    Type ERASE to wipe '$($disk.FriendlyName)' ($([math]::Round($disk.Size / 1GB, 1)) GB)"
+    if ($confirm -cne 'ERASE') { throw 'Cancelled.' }
+}
+Write-Host "    erasing disk $DiskNumber : $($disk.FriendlyName), $([math]::Round($disk.Size / 1GB, 1)) GB$(if ($withMac) { ', with a MACOS partition' })"
 
 Step 'Formatting'
 if ($disk.PartitionStyle -ne 'RAW') { Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false }

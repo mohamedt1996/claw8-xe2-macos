@@ -51,7 +51,10 @@ Always on: `-v keepsyms=1 debug=0x100 idlehalt=0 tlbto_us=0 -xcpm_ipi hpmd3npu=1
 1. **Windows, on the Claw.** Download `ClawMacSetup.exe` from release
    [`wujie-lnl-latest`](https://github.com/Mohamedt1996/claw8-xe2-macos/releases/tag/wujie-lnl-latest) and run it
    (Windows SmartScreen: *More info* → *Run anyway*; it asks for administrator rights; it says when a newer build is
-   out). Choose **1**. Downloads resume after a broken connection. It carries its
+   out). In its window, pick the drive in the list (model, connection, size and current volumes are shown; nothing is
+   picked for you), leave *Install macOS on this drive too* ticked for a 60 GB+ drive, press **Make the macOS drive**
+   and confirm the erase. `ClawMacSetup.exe --console` gives the text menu instead. Downloads resume after a broken
+   connection; the log is also saved in `%USERPROFILE%\ClawMac\logs`. It carries its
    own Python and these scripts, saves the Claw's ACPI tables and inventory (`%USERPROFILE%\ClawMac\acpi`), downloads
    the pinned sources (≈210 MB), the Wi-Fi/controller/keyboard build and Tahoe recovery from Apple, builds the EFI,
    fills SMBIOS with `macserial`, prints a hardware check (`CLAW-CHECK.txt`: touchscreen, Wi-Fi, Bluetooth,
@@ -108,6 +111,7 @@ a verbose boot stops.
 | `../clawpad/` | ClawPad.kext and the `clawpad` mode tool |
 | `../clawkeyboard/` | ClawKeyboard.app: on-screen keyboard that opens in focused text fields |
 | `../windows/launcher/` | ClawMacSetup.exe (built by CI with the scripts, `wujie-lnl/` and Python inside) |
+| `../windows/ClawMacGui.ps1` | ClawMacSetup.exe's window: drive list, make the drive, switch modes, hardware report |
 
 ## Licences
 

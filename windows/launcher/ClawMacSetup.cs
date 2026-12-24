@@ -1,11 +1,13 @@
 // ClawMacSetup.exe: unpacks its embedded payload (windows/*.ps1, wujie-lnl/, a private Python) to
-// %USERPROFILE%\ClawMac\app\<build> and runs windows\ClawMacSetup.ps1 with Windows PowerShell. Built by CI
-// (.github/workflows/wujie-lnl.yml) with the .NET Framework 4 compiler; the manifest asks for administrator rights.
+// %USERPROFILE%\ClawMac\app\<build> and runs windows\ClawMacGui.ps1 (the window) with Windows PowerShell, or
+// windows\ClawMacSetup.ps1 (the text menu) with --console. Built by CI (.github/workflows/wujie-lnl.yml) with the
+// .NET Framework 4 compiler as a Windows (not console) app; the manifest asks for administrator rights.
 using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Windows.Forms;
 
 static class ClawMacSetup
 {
@@ -26,18 +28,19 @@ static class ClawMacSetup
             string ok = Path.Combine(dir, ".unpacked");
             if (!File.Exists(ok))
             {
-                Console.WriteLine("Unpacking to " + dir);
                 if (Directory.Exists(dir)) Directory.Delete(dir, true);
                 using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
                 using (ZipArchive z = new ZipArchive(s, ZipArchiveMode.Read))
                     z.ExtractToDirectory(dir);
                 File.WriteAllText(ok, build);
             }
-            if (args.Length > 0 && args[0] == "--unpack-only") { Console.WriteLine(dir); return 0; }   // CI
+            if (args.Length > 1 && args[0] == "--unpack-only") { File.WriteAllText(args[1], dir); return 0; }   // CI
             string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-            string script = Path.Combine(dir, @"windows\ClawMacSetup.ps1");
+            bool console = args.Length > 0 && args[0] == "--console";
+            string script = Path.Combine(dir, console ? @"windows\ClawMacSetup.ps1" : @"windows\ClawMacGui.ps1");
             ProcessStartInfo psi = new ProcessStartInfo(ps, "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\"");
             psi.UseShellExecute = false;
+            psi.CreateNoWindow = !console;          // the window is WinForms; the text menu gets its own console
             psi.WorkingDirectory = dir;
             psi.EnvironmentVariables["CLAWMAC_PYTHON"] = Path.Combine(dir, @"python\python.exe");
             psi.EnvironmentVariables["CLAWMAC_BUILD"] = build;
@@ -49,11 +52,7 @@ static class ClawMacSetup
         }
         catch (Exception e)
         {
-            Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine("ClawMacSetup: " + e.Message);
-            Console.ResetColor();
-            Console.WriteLine("\nPress Enter to close.");
-            Console.ReadLine();
+            MessageBox.Show("ClawMacSetup could not start:\n\n" + e.Message, "ClawMacSetup", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         return code;
     }
