@@ -239,7 +239,7 @@ jobs:
           if (-not (Test-Path "${c}:\EFI\OC\Kexts\AirportItlwm.kext\Contents\MacOS\AirportItlwm")) { throw 'Wi-Fi driver gone after the update' }
           if ((Get-Content -Raw "${c}:\EFI\OC\Kexts\HoRNDIS.kext\Contents\Info.plist") -notmatch 'Network-Root') { throw 'HoRNDIS not marked for the installer' }
           if (-not (Test-Path "${c}:\EFI\BOOT\BOOTx64.efi")) { throw 'boot file gone after the update' }
-          foreach ($f in 'install-macos.command', 'wifi-report.command') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
+          foreach ($f in 'install-macos.command', 'i', 'wifi-report.command') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
           $ocv = Get-ChildItem "$env:USERPROFILE\ClawMac\efi\Utilities\ocvalidate" -Filter ocvalidate.exe -Recurse | Select-Object -First 1
           & $ocv.FullName "${c}:\EFI\OC\config.plist"; if ($LASTEXITCODE) { throw 'ocvalidate after the update' }
           # offline installer: MACOS recreated smaller (empty), MACINSTALL with Apple's package (a prefix in the test)

@@ -190,6 +190,7 @@ function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args
     Expand-Archive -Path $zip -DestinationPath $x -Force
     Invoke-Python $py @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'update', '--oc', (Join-Path $root 'EFI\OC'), '--extra-kexts', $x)
     Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'install-macos.command') $root
+    Copy-Item (Join-Path $WujieDir 'install-macos.command') (Join-Path $root 'i')     # short to type in the installer's Terminal
     Ok 'drive updated: Wi-Fi drivers, wifi-report.command, install-macos.command'
 }
 function Add-OfflineInstaller {
@@ -242,12 +243,14 @@ function Add-OfflineInstaller {
     if ($test) { $da += @('--max-bytes', "$test") }
     Invoke-Python $py $da
     Copy-Item (Join-Path $WujieDir 'install-macos.command'), (Join-Path $WujieDir 'wifi-report.command') $root
-    Ok "install-macos.command on $root"
+    Copy-Item (Join-Path $WujieDir 'install-macos.command') (Join-Path $root 'i')
+    Ok "install-macos.command (and its short copy i) on $root"
     Write-Host @"
 
   Next, on the Claw: start from the drive, open Utilities > Terminal in the macOS installer and type
-      sh /Volumes/CLAWMAC/install-macos.command
-  It erases MACOS as APFS (asks first), unpacks the installer and starts it. No internet needed.
+      sh /Volumes/CLAWMAC/i
+  (a USB keyboard for this one line; Tab completes the path). It erases the empty MACOS part as APFS, unpacks
+  Apple's installer and opens its window, which works by touch. No internet needed.
 "@
 }
 function Find-Python {
@@ -493,7 +496,7 @@ if ($NoUsb) {
     if ($ixPkg) { Copy-Item $ixPkg $usbStage }
     if ($gfxDir) {
         Copy-Item $gfxDir $usbStage -Recurse; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt'), (Join-Path $efiRoot 'CLAW-CHECK.txt') $usbStage
-        Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command') $usbStage
+        Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'install-macos.command') $usbStage
     }
     Ok "Copy the contents of $usbStage to a FAT32 USB stick."
     return
@@ -553,7 +556,7 @@ Copy-Item (Join-Path $WorkDir 'smbios.txt') $usb
 if ($ixPkg) { Copy-Item $ixPkg $usb }
 if ($gfxDir) {
     Copy-Item $gfxDir $usb -Recurse -Force; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt'), (Join-Path $efiRoot 'CLAW-CHECK.txt') $usb
-    Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command') $usb
+    Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'install-macos.command') $usb
 }
 Ok "EFI, com.apple.recovery.boot, README, smbios.txt$(if ($ixPkg) { ', IntelXe-LNL-macOS.zip' })$(if ($gfxDir) { ', claw-gfx, CLAW-REPORT.txt' })"
 

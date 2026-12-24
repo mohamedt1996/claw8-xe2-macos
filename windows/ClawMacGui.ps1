@@ -560,7 +560,7 @@ $ui.InstallerButton.Add_Click({
             Update-Drives
             if ($ok) {
                 Show-Dialog 'The offline installer is on the drive' ("Start the Claw from the drive. In the macOS installer open Utilities > Terminal and type:`n`n" +
-                    "    sh /Volumes/CLAWMAC/install-macos.command`n`nA USB keyboard makes this easier. It asks before it erases MACOS, then starts Apple's installer; no internet needed.") 'OK' '' $false $null
+                    "    sh /Volumes/CLAWMAC/i`n`nThat one line needs a USB keyboard (Tab completes the path). It erases the empty MACOS part, unpacks Apple's installer and opens its window, which works by touch. No internet needed.") 'OK' '' $false $null
             }
         }
     }
