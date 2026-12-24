@@ -119,11 +119,11 @@ jobs:
           sudo truncate -s 1000000 "/Volumes/Claw HD/Applications/Install macOS Test.app/Contents/SharedSupport/SharedSupport.dmg"
           sudo rm -f /tmp/claw-install.ok
           sudo env CLAW_TARGET_NAME="Claw HD" bash -c "$cmd" < /dev/null | tee run2.txt
-          grep -q 'App already unpacked' run2.txt && ! grep -q 'Erasing' run2.txt && grep -q 'Copying' run2.txt && [ -f /tmp/claw-install.ok ]
+          if grep -q 'Erasing' run2.txt; then exit 1; fi; grep -q 'App already unpacked' run2.txt && grep -q 'Copying' run2.txt && [ -f /tmp/claw-install.ok ]
           cmp /Volumes/MACINSTALL/InstallAssistant.pkg "/Volumes/Claw HD/Applications/Install macOS Test.app/Contents/SharedSupport/SharedSupport.dmg"
           echo "== third run: everything in place, nothing erased or copied"
           sudo env CLAW_TARGET_NAME="Claw HD" bash -c "$cmd" < /dev/null | tee run3.txt
-          ! grep -q -E 'Erasing|Copying' run3.txt
+          if grep -q -E 'Erasing|Copying' run3.txt; then echo '::error::third run changed something'; exit 1; fi
           echo "== a failure shows the reason and install.log"
           sudo env CLAW_TARGET_NAME="Claw HD" CLAW_PKG=/nonexistent bash -c "$cmd" < /dev/null || true
           echo "RESULT: erase of the empty MACOS, unpack, SharedSupport copy (identical bytes), start, rerun: all ran on macOS, no typing"
