@@ -149,6 +149,10 @@ function Set-IntelXeMode([string]$config, [string]$mode) {
 }
 
 # wujie-lnl EFI mode: boot-args = base + the mode's line of EFI\OC\ClawModes.txt; kext.X lines enable Kernel > Add X
+function Merge-WifiArgs([string]$current, [string]$wifi) {   # replace only the Wi-Fi options in the extra boot-args
+    $keep = @("$current" -split '\s+' | Where-Object { $_ -and $_ -notmatch '^(itlbzcore|itlwm_log)=' -and $_ -notin '-itlawdl', '-itlawdlcoex' })
+    (@($keep) + @("$wifi" -split '\s+' | Where-Object { $_ })) -join ' '
+}
 function Set-WujieMode([string]$config, [string]$mode, [string]$extraArgs) {
     $file = Join-Path (Split-Path $config) 'ClawModes.txt'
     $modes = @{}; $kexts = @{}
@@ -167,7 +171,7 @@ function Set-WujieMode([string]$config, [string]$mode, [string]$extraArgs) {
     }
     if (-not $modes.ContainsKey($mode)) { throw "ClawModes.txt has no '$mode' line" }
     if ($PSBoundParameters.ContainsKey('extraArgs')) {
-        $modes['extra'] = ($extraArgs -replace '\s+', ' ').Trim()
+        $modes['extra'] = Merge-WifiArgs $modes['extra'] $extraArgs     # other extras (alcid=, from Claw Sound) stay
         $lines = @($lines | Where-Object { $_ -notmatch '^extra=' }) + "extra=$($modes['extra'])"
         Set-Content -Path $file -Value $lines -Encoding ASCII
     }
@@ -214,6 +218,8 @@ function Copy-InstallStarters([string]$root) {   # the offline install's script,
     Copy-Item $sc, (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'Install macOS.terminal') $root
     Copy-Item $sc (Join-Path $root 'i')                        # short to type; 'Install macOS.terminal' runs it by touch
     Copy-Item (Join-Path $WujieDir 'usb-report.command'), (Join-Path $WujieDir 'USB report.terminal') $root
+    Copy-Item (Join-Path $WujieDir 'claw-sound.command') (Join-Path $root 'Claw Sound.command')       # next AppleALC layout
+    Copy-Item (Join-Path $WujieDir 'claw-sound.command') (Join-Path $root 'Claw Sound back.command')  # previous one
     Remove-Item (Join-Path $root 'Install macOS.command') -ErrorAction SilentlyContinue   # an earlier build's; Terminal didn't open it
     Repair-MacScripts $root
 }
@@ -596,6 +602,7 @@ if ($gfxDir) {
     Copy-Item $gfxDir $usb -Recurse -Force; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt'), (Join-Path $efiRoot 'CLAW-CHECK.txt') $usb
     Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'install-macos.command') $usb
 }
+if ($gfxDir) { Copy-InstallStarters $usb }
 Repair-MacScripts $usb
 Ok "EFI, com.apple.recovery.boot, README, smbios.txt$(if ($ixPkg) { ', IntelXe-LNL-macOS.zip' })$(if ($gfxDir) { ', claw-gfx, CLAW-REPORT.txt' })"
 

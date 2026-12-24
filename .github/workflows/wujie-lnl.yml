@@ -235,8 +235,8 @@ jobs:
           if ($cfg -notmatch '-intelxe_allow_lnl' -or $cfg -notmatch 'clawpadmode=xinput') { throw 'mode switch to display not in config.plist' }
           if (-not (Test-Path "$env:USERPROFILE\ClawMac\acpi\inventory.txt")) { throw 'hardware report not saved' }
           # Apply with the Wi-Fi test ticked: drive updated without erasing, options in every mode
-          if ((Get-Content "${c}:\EFI\OC\ClawModes.txt") -notcontains 'extra=itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options not in ClawModes.txt' }
-          if ($cfg -notmatch 'clawpadmode=xinput itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options not in boot-args' }
+          if ((Get-Content "${c}:\EFI\OC\ClawModes.txt") -notcontains 'extra=alcid=13 itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options (and the sound layout) not in ClawModes.txt' }
+          if ($cfg -notmatch 'clawpadmode=xinput alcid=13 itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options (and the sound layout) not in boot-args' }
           if (-not (Test-Path "${c}:\EFI\OC\Kexts\AirportItlwm.kext\Contents\MacOS\AirportItlwm")) { throw 'Wi-Fi driver gone after the update' }
           if ((Get-Content -Raw "${c}:\EFI\OC\Kexts\HoRNDIS.kext\Contents\Info.plist") -notmatch 'Network-Root') { throw 'HoRNDIS not marked for the installer' }
           if (-not (Test-Path "${c}:\EFI\OC\Kexts\ClawUSBMap.kext\Contents\Info.plist")) { throw 'no ClawUSBMap.kext on the drive' }
@@ -244,7 +244,7 @@ jobs:
           & $env:CLAWMAC_PYTHON -c "import plistlib,sys; c=plistlib.load(open(sys.argv[1],'rb')); e=[x for x in c['Kernel']['Add'] if x['BundlePath']=='ClawUSBMap.kext']; i=[x['BundlePath'] for x in c['Kernel']['Add']].index('ClawUSBMap.kext'); assert e[0]['Enabled'] and c['Kernel']['Add'][i-1]['BundlePath']=='USBToolBox.kext', e" "${c}:\EFI\OC\config.plist"
           if ($LASTEXITCODE) { throw 'ClawUSBMap.kext not enabled after USBToolBox in config.plist' }
           if (-not (Test-Path "${c}:\EFI\BOOT\BOOTx64.efi")) { throw 'boot file gone after the update' }
-          foreach ($f in 'install-macos.command', 'i', 'Install macOS.terminal', 'wifi-report.command', 'usb-report.command', 'USB report.terminal') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
+          foreach ($f in 'install-macos.command', 'i', 'Install macOS.terminal', 'wifi-report.command', 'usb-report.command', 'USB report.terminal', 'Claw Sound.command', 'Claw Sound back.command') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
           $ocv = Get-ChildItem "$env:USERPROFILE\ClawMac\efi\Utilities\ocvalidate" -Filter ocvalidate.exe -Recurse | Select-Object -First 1
           & $ocv.FullName "${c}:\EFI\OC\config.plist"; if ($LASTEXITCODE) { throw 'ocvalidate after the update' }
           # offline installer: MACOS recreated smaller (empty), MACINSTALL with Apple's package (a prefix in the test)

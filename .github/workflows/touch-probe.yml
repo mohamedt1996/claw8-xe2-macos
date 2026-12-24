@@ -4,7 +4,7 @@ name: touch-probe
 on:
   push:
     branches: [wujie-lnl, wujie-lnl-next]
-    paths: ['wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
+    paths: ['wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -132,3 +132,17 @@ jobs:
           echo "== a failure shows the reason and install.log"
           sudo env CLAW_TARGET_NAME="Claw HD" CLAW_PKG=/nonexistent bash -c "$cmd" < /dev/null || true
           echo "RESULT: erase of the empty MACOS, unpack, SharedSupport copy (identical bytes), start, rerun: all ran on macOS, no typing"
+      - name: Claw Sound steps through the layouts (next, next, back) and keeps the other boot-args
+        run: |
+          set -eu
+          oc=$(mktemp -d)
+          printf 'base=-v\nsafe=-intelxefb_off\nextra=itlbzcore=92\nkext.IntelXe.kext=display,accel\n' > "$oc/ClawModes.txt"
+          python3 -c "import plistlib,sys; plistlib.dump({'NVRAM':{'Add':{'7C436110-AB2A-4BBB-A880-FE41995C9F82':{'boot-args':'-v -intelxefb_off itlbzcore=92'}}}}, open(sys.argv[1],'wb'))" "$oc/config.plist"
+          cp wujie-lnl/claw-sound.command "$oc/Claw Sound.command"; cp wujie-lnl/claw-sound.command "$oc/Claw Sound back.command"
+          CLAW_OC=$oc sh "$oc/Claw Sound.command"; CLAW_OC=$oc sh "$oc/Claw Sound.command"; CLAW_OC=$oc sh "$oc/Claw Sound back.command"
+          grep '^extra=' "$oc/ClawModes.txt"; plutil -extract "NVRAM.Add.7C436110-AB2A-4BBB-A880-FE41995C9F82.boot-args" raw "$oc/config.plist"
+          [ "$(grep '^extra=' "$oc/ClawModes.txt")" = "extra=itlbzcore=92 alcid=11" ]
+          [ "$(plutil -extract "NVRAM.Add.7C436110-AB2A-4BBB-A880-FE41995C9F82.boot-args" raw "$oc/config.plist")" = "-v -intelxefb_off itlbzcore=92 alcid=11" ]
+          echo "RESULT: Claw Sound 56 -> 11 -> 13 -> back to 11, other boot-args kept"
+      - name: USB report runs (summary on screen)
+        run: sh wujie-lnl/usb-report.command | tail -40

@@ -77,7 +77,7 @@
 					<key>HS05</key>
 					<dict>
 						<key>UsbConnector</key>
-						<integer>3</integer>
+						<integer>255</integer>
 						<key>port</key>
 						<data>
 						BQAAAA==
@@ -86,7 +86,7 @@
 					<key>HS06</key>
 					<dict>
 						<key>UsbConnector</key>
-						<integer>3</integer>
+						<integer>255</integer>
 						<key>port</key>
 						<data>
 						BgAAAA==
@@ -131,7 +131,7 @@
 				</dict>
 			</dict>
 			<key>_comment</key>
-			<string>MSI Claw 8 AI+: every port of Lunar Lake's USB 2/3 controller (00:14.0, 8086:a87d), as the Wujie 14's USBToolBox map lists them for the same chip. HS02 is the built-in controller (Linux: usb-0000:00:14.0-2). The Thunderbolt controller (TXHC) that the drive uses is not mapped.</string>
+			<string>MSI Claw 8 AI+: every port of Lunar Lake's USB 2/3 controller (00:14.0, 8086:a87d), as the Wujie 14's USBToolBox map lists them for the same chip. HS02 is the built-in controller (Linux: usb-0000:00:14.0-2). The Thunderbolt controller (TXHC) that the drive uses is not mapped. HS05/HS06 internal as in the Wujie map (camera, Bluetooth: Eric-BlueToolFixup wants Bluetooth on an internal port).</string>
 		</dict>
 	</dict>
 	<key>OSBundleLibraries</key>
