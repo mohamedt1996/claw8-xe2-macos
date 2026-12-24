@@ -277,9 +277,14 @@ $Oem = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.
                 <RadioButton x:Name="ModeDisplay" Style="{StaticResource Pill}" GroupName="mode" Content="Display"/>
                 <RadioButton x:Name="ModeAccel" Style="{StaticResource Pill}" GroupName="mode" Content="Accel (Metal)"/>
               </WrapPanel>
-              <CheckBox x:Name="WifiCheck" Style="{StaticResource Check}" Margin="0,2,0,8">
-                <TextBlock Text="Wi-Fi test: try firmware 92 and log the driver" FontSize="14" TextWrapping="Wrap"/>
-              </CheckBox>
+              <WrapPanel Margin="0,2,0,8">
+                <CheckBox x:Name="WifiCheck" Style="{StaticResource Check}" IsChecked="True" Margin="0,0,16,0">
+                  <TextBlock Text="Wi-Fi firmware 92 (worked on a Claw)" FontSize="14" TextWrapping="Wrap"/>
+                </CheckBox>
+                <CheckBox x:Name="WifiLogCheck" Style="{StaticResource Check}">
+                  <TextBlock Text="Log the Wi-Fi driver" FontSize="14" TextWrapping="Wrap"/>
+                </CheckBox>
+              </WrapPanel>
               <WrapPanel>
                 <Button x:Name="SwitchModeButton" Style="{StaticResource Btn}" Content="Apply to drive" MinHeight="44" Margin="0,0,8,8"/>
                 <Button x:Name="InstallerButton" Style="{StaticResource Btn}" Content="Add offline macOS installer" MinHeight="44" Margin="0,0,8,8"/>
@@ -312,7 +317,7 @@ $Win = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
 $ui = @{}
 foreach ($n in 'SubTitle', 'RefreshButton', 'MacPartCheck', 'MacPartHint', 'MakeDriveButton', 'DriveList', 'NoDrives',
                'StepText', 'StatusText', 'Progress', 'LogsButton', 'LogBox', 'ModeSafe', 'ModeDisplay', 'ModeAccel',
-               'SwitchModeButton', 'InstallerButton', 'WifiCheck', 'ReportButton', 'Overlay', 'DlgTitle', 'DlgBody', 'DlgCancel', 'DlgOk') {
+               'SwitchModeButton', 'InstallerButton', 'WifiCheck', 'WifiLogCheck', 'ReportButton', 'Overlay', 'DlgTitle', 'DlgBody', 'DlgCancel', 'DlgOk') {
     $ui[$n] = $Win.FindName($n)
     if (-not $ui[$n]) { throw "window element $n missing" }
 }
@@ -382,7 +387,9 @@ function Update-Selection {
     if ($d -and $d.Number -ne $script:lastDisk) {      # show the Wi-Fi options the drive has now
         $script:lastDisk = $d.Number
         $v = Get-ClawVolume $d
-        $ui.WifiCheck.IsChecked = [bool]($v -and (Select-String -Path "$($v.DriveLetter):\EFI\OC\ClawModes.txt" -Pattern '^extra=.*itlbzcore' -Quiet -ErrorAction SilentlyContinue))
+        $ex = if ($v) { Get-Content "$($v.DriveLetter):\EFI\OC\ClawModes.txt" -ErrorAction SilentlyContinue | Where-Object { $_ -like 'extra=*' } | Select-Object -Last 1 }
+        $ui.WifiCheck.IsChecked = (-not $ex) -or $ex -match 'itlbzcore=92'     # a drive from before the option: the default (on)
+        $ui.WifiLogCheck.IsChecked = [bool]($ex -match 'itlwm_log=1')
     }
     if (-not $d) {
         $ui.MacPartCheck.IsEnabled = $false
@@ -424,7 +431,7 @@ function Start-Work([string]$label, [string]$scriptPath, [string[]]$scriptArgs, 
 }
 
 function Set-Busy([bool]$busy) {
-    foreach ($c in 'RefreshButton', 'DriveList', 'ReportButton', 'ModeSafe', 'ModeDisplay', 'ModeAccel', 'WifiCheck') { $ui[$c].IsEnabled = -not $busy }
+    foreach ($c in 'RefreshButton', 'DriveList', 'ReportButton', 'ModeSafe', 'ModeDisplay', 'ModeAccel', 'WifiCheck', 'WifiLogCheck') { $ui[$c].IsEnabled = -not $busy }
     Update-Selection
 }
 
@@ -541,8 +548,8 @@ $ui.SwitchModeButton.Add_Click({
         return
     }
     $m = if ($ui.ModeAccel.IsChecked) { 'accel' } elseif ($ui.ModeDisplay.IsChecked) { 'display' } else { 'safe' }
-    $w = if ($ui.WifiCheck.IsChecked) { 'itlbzcore=92 itlwm_log=1' } else { '' }
-    Start-Work "Applying $m mode$(if ($w) { ' and the Wi-Fi test' }) to $($vol.DriveLetter):" $MakeScript @('-SetMode', $m, '-Drive', "$($vol.DriveLetter):", '-UpdateDrive', '-WifiArgs', $w) $null
+    $w = (@($(if ($ui.WifiCheck.IsChecked) { 'itlbzcore=92' }), $(if ($ui.WifiLogCheck.IsChecked) { 'itlwm_log=1' })) | Where-Object { $_ }) -join ' '
+    Start-Work "Applying $m mode$(if ($w) { " ($w)" }) to $($vol.DriveLetter):" $MakeScript @('-SetMode', $m, '-Drive', "$($vol.DriveLetter):", '-UpdateDrive', '-WifiArgs', $w) $null
 })
 
 $ui.InstallerButton.Add_Click({
@@ -648,7 +655,9 @@ if ($TestMode -eq 'full') {       # press the real buttons: make the drive on th
             4 { Press $ui.SwitchModeButton; $script:step = 5 }
             5 { if ($ui.Overlay.Visibility -eq 'Visible') { $script:fail = "mode switch: $($ui.DlgTitle.Text)"; $script:step = 99; break }
                 Press $ui.ReportButton; $script:step = 6 }
-            6 { Shot 'done'; $ui.WifiCheck.IsChecked = $true; Press $ui.SwitchModeButton; $script:step = 7 }
+            6 { Shot 'done'
+                if (-not $ui.WifiCheck.IsChecked -or $ui.WifiLogCheck.IsChecked) { $script:fail = "new drive's Wi-Fi boxes: firmware 92 $($ui.WifiCheck.IsChecked), log $($ui.WifiLogCheck.IsChecked)"; $script:step = 99; break }
+                $ui.WifiLogCheck.IsChecked = $true; Press $ui.SwitchModeButton; $script:step = 7 }
             7 { if (-not $ui.InstallerButton.IsEnabled) { $script:fail = 'offline installer button disabled'; $script:step = 99; break }
                 # as after a start of the macOS installer: it mounts MACOS and leaves its folders there
                 $mp = Get-Partition -DiskNumber $disk | Where-Object { ($_ | Get-Volume -ErrorAction SilentlyContinue).FileSystemLabel -eq 'MACOS' } | Select-Object -First 1

@@ -17,7 +17,8 @@ the kexts, the Metal plugin, the macOS package and an OpenCore EFI, and publishe
 [`wujie-lnl/`](wujie-lnl/README.md) adapts [Mechrevo-Wujie14-LunarLake-Hackintosh](https://github.com/EndStarry/Mechrevo-Wujie14-LunarLake-Hackintosh)
 (macOS Tahoe with Metal 3 on the same Arc 140V) to the Claw: the MADT and processor renames are rebuilt from the
 Claw's own ACPI tables, the laptop's EC/lid/backlight/USB-map parts are swapped out, Wi-Fi uses a CI build of
-Eric-AirportItlwm with BE201 support, the controller works as an Xbox 360 controller ([`clawpad/`](clawpad/README.md)),
+Eric-AirportItlwm with BE201 support and firmware 92 (worked in the macOS installer on a real Claw; joining and
+stability not confirmed yet), the controller works as an Xbox 360 controller ([`clawpad/`](clawpad/README.md)),
 and the EFI has three modes (`safe`, `display`, `accel`). On the Claw, in Windows: run `ClawMacSetup.exe` from release
 `wujie-lnl-latest` (or `windows\Make-ClawMacUSB.bat -Variant wujie`).
 Untested on hardware.

@@ -131,7 +131,7 @@ devices_check() {   # the Claw's other parts, as macOS sees them this boot
 	elif grep -q VoodooI2CHIDDevice <<<"$io"; then warn "touch: an I2C HID device is attached, but not as a touchscreen"
 	else warn "touchscreen: no I2C HID device attached (send CLAW-REPORT.txt and: ioreg -lw0 -c VoodooI2CController)"; fi
 	if kextstat 2>/dev/null | grep -q AirportItlwm; then ok "Wi-Fi driver loaded (AirportItlwm)"
-	else warn "Wi-Fi driver not loaded (try boot-arg itlbzcore=92)"; fi
+	else warn "Wi-Fi driver not loaded (ClawMacSetup: tick Wi-Fi firmware 92, Apply to drive)"; fi
 	if grep -q '"Product" = "Xbox 360 Wired Controller (MSI Claw)"' <<<"$io"; then ok "controller (ClawPad, Xbox 360)"
 	else warn "controller: ClawPad not attached (try: clawpad xinput)"; fi
 	if pgrep -qx ClawKeyboard; then ok "on-screen keyboard running"

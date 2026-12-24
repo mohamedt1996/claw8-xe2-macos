@@ -47,6 +47,7 @@ assert all(os.path.isdir(os.path.join(oc, "Kexts", b)) for b in k)
 hda = c["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x1F,0x3)"]; assert hda["layout-id"] == bytes([56, 0, 0, 0]) and "alctcsel" not in hda, hda
 ba = c["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"]
 assert "-intelxefb_off" in ba and "clawpadmode=desktop" in ba and "itlwm_cc" not in ba and "hidpi" not in ba, ba
+assert ba.split()[-1] == "itlbzcore=92" and "itlwm_log" not in ba, ba   # BE201 firmware 92 by default, no verbose log
 v = plistlib.load(open(os.path.join(oc, "Kexts/VoodooI2C.kext/Contents/Info.plist"), "rb"))
 assert "0xa8508086" in v["IOKitPersonalities"]["VoodooI2CPCILunarLakeController"]["IOPCIMatch"]
 print("ok    adapted config: ACPI, kexts, Wi-Fi, ClawPad, Bluetooth ID, audio, boot-args")
@@ -74,6 +75,9 @@ assert (2560, 1600) in modes and (2880, 1800) in modes, modes
 print("ok    HiDPI display override (1920x1200 panel -> looks like 1280x800, 1440x900, ...)")
 PY
 # update a made drive: 26.0-26.3 Wi-Fi build added (kernel-bounded), HoRNDIS loads in the installer, mode/extra kept
+for m in safe display accel; do python3 -I "$HERE/../adapt_wujie_efi.py" mode --config "$CFG" $m >/dev/null
+  python3 -I -c "import plistlib,sys; b=plistlib.load(open(sys.argv[1],'rb'))['NVRAM']['Add']['7C436110-AB2A-4BBB-A880-FE41995C9F82']['boot-args']; assert b.endswith(' itlbzcore=92'), b" "$CFG"; done
+echo "ok    firmware 92 kept through every mode switch"
 cp -R "$T/extra/AirportItlwm.kext" "$T/extra/AirportItlwm-26.0.kext"
 python3 -I "$HERE/../adapt_wujie_efi.py" mode --config "$CFG" safe >/dev/null
 printf 'extra=itlbzcore=92 itlwm_log=1\n' >> "$T/out/EFI/OC/ClawModes.txt"

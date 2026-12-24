@@ -23,7 +23,7 @@ them at the commits pinned in [`UPSTREAM`](UPSTREAM) on your PC and builds the E
 | Graphics | IntelXe (EFI) + IntelXeFB BL3 / NMXAccel / NMXAGDC (`/Library`) | IntelXe kept (identical binary in the H3C EFI); `/Library` part from the **H3C MegaBook** build: rotation support, no Wujie backlight patch (BL3 forces a 16-bit right-aligned AUX level that the Wujie notes may misbehave on other panels) |
 | Display args | `intelxefb_hidpi=1`, `intelxefb_psr=2` for its 2880×1800 panel | dropped; the driver adopts the GOP mode of the 1920×1200 panel |
 | Audio | ALC235, layout 33 (its speaker pins) | AppleALC (LNL 0xA828 controller patch) + SimpleHDA kept; **layout-id removed** unless the Claw reports ALC235. Codec: see `inventory.txt` |
-| Wi-Fi | AX211 CNVi on Lunar Lake (8086:a840), Eric-AirportItlwm FIX build | **[Eric-AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm) after its BE201 bring-up** (Killer BE1750 = BE201 on the same 8086:a840, `bz-b0-fm-c0` firmware c107/c106/92). No release has it yet, so this repository's CI builds it at a pinned commit (Tahoe 26.4+). Upstream calls BE201 experimental; if it doesn't start, try the boot-arg `itlbzcore=92`. USB Ethernet or Android tethering (`HoRNDIS`) as fallback |
+| Wi-Fi | AX211 CNVi on Lunar Lake (8086:a840), Eric-AirportItlwm FIX build | **[Eric-AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm) after its BE201 bring-up** (Killer BE1750 = BE201 on the same 8086:a840, `bz-b0-fm-c0` firmware c107/c106/92). No release has it yet, so this repository's CI builds it at a pinned commit (Tahoe 26.4+). Firmware 92 (`itlbzcore=92`) is on by default: on a real Claw (Dec 24, 2026) the driver didn't come up in the macOS 26.6.2 installer without it and worked with it (his report; whether it joined a network and how fast and steady it is aren't confirmed yet). ClawMacSetup's "Wi-Fi firmware 92" box turns it off, "Log the Wi-Fi driver" adds `itlwm_log=1`; `wifi-report.command` on CLAWMAC saves the driver's state. Android tethering (`HoRNDIS`) is marked to load in the installer, untested |
 | Bluetooth | 8087:0033 | kexts kept; the Claw's Intel Bluetooth USB ID from `inventory.txt` is added to IntelBluetoothFirmware if it isn't listed (untested on BE201) |
 | Input | PS/2 keyboard, I²C touchpad on I2C1 (8086:a879) | `VoodooPS2Keyboard` kept for the volume buttons (Linux has an i8042 quirk for "Claw 8 AI+ A2VM"); VoodooI2C now matches all six LNL I²C controllers for the touchscreen (polling, as the Wujie) |
 | Gamepad | none | **[ClawPad.kext](../clawpad/README.md)**: the controller stays in XInput mode as on Windows and appears as an Xbox 360 controller (SDL, Steam, emulators; rumble). `clawpad desktop` / `clawpad xinput` switch to mouse-and-keyboard mode and back |
@@ -93,8 +93,9 @@ a verbose boot stops.
   most of these.
 - `libLLVM.dylib` comes from the upstream 0.1.4 release (LLVM 21.1.8, the version the H3C translator loads); the
   H3C/Wujie builds were made with the same runtime, but the pairing is not tested.
-- Wi-Fi: Eric-AirportItlwm's BE201 path has reached firmware selection in replays, not a scan and join on a real
-  BE201; ClawPad has not run on a Claw.
+- Wi-Fi: on a real Claw's BE201 the driver started with firmware 92 in the macOS 26.6.2 installer (user report,
+  Dec 24, 2026); not yet confirmed: joining a network, speed, sleep/wake, and the installed macOS. ClawPad has not
+  run on a Claw.
 - Long-term stability: the Wujie itself lists WindowServer crashes and Wi-Fi drops as open.
 
 ## Files

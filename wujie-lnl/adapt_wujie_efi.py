@@ -99,13 +99,17 @@ def save_plist(obj, p):
 
 # ---------------------------------------------------------------- modes (also implemented in claw-wujie-gfx.sh and
 # Make-ClawMacUSB.ps1 -SetMode; all three read EFI/OC/ClawModes.txt)
+WIFI_DEFAULT_ARGS = "itlbzcore=92"   # BE201 firmware 92: Wi-Fi started with it on a real Claw (user report, 2026-12-24)
+
+
 def modes_text():
     lines = ["# EFI modes for the Claw (wujie-lnl). boot-args = base + the mode's line; kext.X lists the modes that",
              "# enable Kernel > Add entry X. Edited by claw-wujie-gfx.sh mode / Make-ClawMacUSB.ps1 -SetMode.",
              f"base={BASE_ARGS}"]
     lines += [f"{m}={MODE_ARGS[m]}" for m in MODES]
-    lines += ["# extra: boot-args added in every mode (Wi-Fi test options from ClawMacSetup, e.g. itlbzcore=92 itlwm_log=1)",
-              "extra="]
+    lines += ["# extra: boot-args added in every mode (ClawMacSetup's Wi-Fi options). itlbzcore=92: BE201 firmware 92, which",
+              "# started Wi-Fi on a real Claw in the macOS 26.6.2 installer (2026-12-24); itlwm_log=1: verbose driver log",
+              f"extra={WIFI_DEFAULT_ARGS}"]
     lines += [f"kext.{k}={','.join(v)}" for k, v in MODE_KEXTS.items()]
     return "\n".join(lines) + "\n"
 
@@ -155,7 +159,7 @@ def hardware_summary(inv, notes, warns):
         return f"  [ok] {part:<12} {ok_text}"
     return [
         line("Touchscreen", "touchscreen", "I2C touchscreen on a controller VoodooI2C drives (VoodooI2CHID touchscreen driver)"),
-        line("Wi-Fi", "wi-fi", "BE201 driver (Eric-AirportItlwm, experimental); boot-arg itlbzcore=92 if it stays off",
+        line("Wi-Fi", "wi-fi", "BE201 driver (Eric-AirportItlwm, experimental) with firmware 92 (itlbzcore=92), which started Wi-Fi on a real Claw",
              "8086:a840" in pci, "no 8086:a840 Wi-Fi card listed by Windows"),
         line("Bluetooth", "bluetooth", "Intel Bluetooth driver matches this Claw's ID", "8087:" in usb, "no Intel Bluetooth device listed"),
         line("Controller", "controller", "Xbox 360 controller in macOS (ClawPad); mouse and keys in the installer",
