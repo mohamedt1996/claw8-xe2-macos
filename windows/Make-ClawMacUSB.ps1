@@ -182,8 +182,8 @@ function Get-ExtraKexts($pins, [string]$zip) {   # rolling release: always fresh
 function Copy-InstallStarters([string]$root) {   # the offline install's script, startable by touch in the installer's Terminal
     $sc = Join-Path $WujieDir 'install-macos.command'
     Copy-Item $sc, (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'Install macOS.terminal') $root
-    Copy-Item $sc (Join-Path $root 'i')                        # short to type
-    Copy-Item $sc (Join-Path $root 'Install macOS.command')    # Terminal > Shell > Open... runs it
+    Copy-Item $sc (Join-Path $root 'i')                        # short to type; 'Install macOS.terminal' runs it by touch
+    Remove-Item (Join-Path $root 'Install macOS.command') -ErrorAction SilentlyContinue   # an earlier build's; Terminal didn't open it
 }
 function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args; only adds/refreshes files
     $py = Find-Python; $pins = Get-Pins
