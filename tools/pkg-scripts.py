@@ -27,3 +27,6 @@ for f in ET.fromstring(toc).iter("file"):
 size = int(urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=60).headers["Content-Length"])
 tail = rng(size - 512, size - 1)
 print("size", size, "tail starts with koly (a disk image trailer):", tail[:4] == b"koly")
+sig, kver, khs, kfl, rfp, dfo, dfl = struct.unpack(">4sIIIQQQ", tail[:40])
+print("koly version", kver, "DataForkOffset", dfo, "DataForkLength", dfl)
+print("xar heap starts at", heap)

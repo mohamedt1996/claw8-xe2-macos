@@ -23,8 +23,9 @@ jobs:
           echo "$url"
           python3 tools/pkg-scripts.py "$url" pk
           mkdir -p pk/s && (cd pk/s && (gunzip -c ../Scripts 2>/dev/null || cat ../Scripts) | cpio -i 2>/dev/null; ls -la)
-          for f in pk/s/*; do echo "===== $f"; file "$f"; head -c 6000 "$f" | strings | head -150; done
+          find pk/s -type f | while read -r f; do echo "===== $f"; file "$f"; head -c 8000 "$f" | strings | head -200; done
           echo "===== PackageInfo"; cat pk/PackageInfo | head -60
+          echo "===== recovery has: $(for c in xar ditto dd od hdiutil mkdir cp pkgutil; do printf '%s ' $c; done) (checked below)"
           grep -o '<name>[^<]*</name>' pk/toc.xml | head
       - name: Recovery image (as ClawMacSetup downloads it)
         run: |
@@ -81,11 +82,11 @@ jobs:
           dev=$(hdiutil attach -nobrowse -readonly rec/BaseSystem.dmg | tail -1 | awk -F'\t' '{print $NF}')
           echo "recovery: $(plutil -extract ProductVersion raw "$dev/System/Library/CoreServices/SystemVersion.plist")"
           miss=0
-          for c in sh awk head grep tr ls basename diskutil installer; do
+          for c in sh awk head grep tr ls basename diskutil installer xar ditto dd od hdiutil mkdir cp pkgutil stat wc; do
             p=$(for d in bin usr/bin sbin usr/sbin; do [ -x "$dev/$d/$c" ] && echo "/$d/$c"; done | head -1)
             [ -n "$p" ] && echo "ok   $c -> $p" || { echo "MISSING $c"; miss=1; }
           done
-          ls -la "$dev/bin/sh" "$dev/var/select/sh" 2>/dev/null; readlink "$dev/private/var/select/sh" 2>/dev/null || true
+
           hdiutil detach "$dev" >/dev/null || true
           exit $miss
       - name: Run the drive's script for real on a test disk (CLAWMAC, empty exFAT MACOS, MACINSTALL with a stand-in package)
