@@ -4,7 +4,7 @@ name: touch-probe
 on:
   push:
     branches: [wujie-lnl]
-    paths: ['wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', '.github/workflows/touch-probe.yml']
+    paths: ['wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,6 +16,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Pins
         run: grep -E '^[A-Z0-9_]+=' wujie-lnl/UPSTREAM >> "$GITHUB_ENV"
+      - name: What Apple's InstallAssistant.pkg scripts do (TOC and Scripts only, by HTTP Range)
+        run: |
+          set -eu
+          url=$(python3 wujie-lnl/macos_installer.py info --major 26 | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])')
+          echo "$url"
+          python3 tools/pkg-scripts.py "$url" pk
+          mkdir -p pk/s && (cd pk/s && (gunzip -c ../Scripts 2>/dev/null || cat ../Scripts) | cpio -i 2>/dev/null; ls -la)
+          for f in pk/s/*; do echo "===== $f"; file "$f"; head -c 6000 "$f" | strings | head -150; done
+          echo "===== PackageInfo"; cat pk/PackageInfo | head -60
+          grep -o '<name>[^<]*</name>' pk/toc.xml | head
       - name: Recovery image (as ClawMacSetup downloads it)
         run: |
           curl -fsSL -o oc.zip "$OPENCORE_ZIP_URL"; unzip -q oc.zip -d oc
