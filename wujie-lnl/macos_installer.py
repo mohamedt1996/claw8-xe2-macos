@@ -102,9 +102,17 @@ def download(item, outdir, max_bytes=0):
     if max_bytes:
         dst += ".test"
         part = dst + ".part"
+    src = part + ".src"                       # which package a partial download belongs to
+    if os.path.exists(part) and os.path.exists(src) and open(src).read().strip() != item["url"]:
+        print("  the partial download is of another macOS version; starting again")
+        os.remove(part)
+    with open(src, "w") as f:
+        f.write(item["url"] + "\n")
     if os.path.exists(dst) and os.path.getsize(dst) == total:
         print(f"  have {dst}")
     else:
+        if os.path.exists(part):
+            print(f"  carrying on from {os.path.getsize(part) / 1e6:.1f} MB already downloaded")
         for attempt in range(8):
             have = os.path.getsize(part) if os.path.exists(part) else 0
             rng = f"bytes={have}-{total - 1}" if max_bytes else f"bytes={have}-"
@@ -132,11 +140,17 @@ def download(item, outdir, max_bytes=0):
         if os.path.getsize(part) != total:
             sys.exit(f"download incomplete: {os.path.getsize(part)} of {total} bytes")
         os.replace(part, dst)
+    if os.path.exists(src):
+        os.remove(src)
     if item["integrity"]:
         cnk = fetch(item["integrity"])
         if cnk[:4] == b"CNKL":
             print("  checking against Apple's chunklist ...")
-            ok, count = verify_chunklist(dst, cnk, partial=bool(max_bytes))
+            try:
+                ok, count = verify_chunklist(dst, cnk, partial=bool(max_bytes))
+            except ValueError as e:
+                os.remove(dst)                    # a broken copy must not be kept or resumed
+                sys.exit(f"The download does not match Apple's checksums ({e}); it was deleted. Press the button again to download it fresh.")
             print(f"  [OK] {ok} of {count} chunks match Apple's chunklist" + (" (test: a prefix only)" if max_bytes else ""))
         else:
             print(f"  Apple's integrity file is not a chunklist ({cnk[:4]!r}); macOS's installer checks the package's own signature")

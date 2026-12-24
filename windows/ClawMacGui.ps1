@@ -476,7 +476,9 @@ $timer.Add_Tick({
         $script:job = $null
         $ui.Progress.IsIndeterminate = $false; $ui.Progress.Value = if ($ok) { 100 } else { 0 }
         $ui.StepText.Text = if ($ok) { "$($j.Label): done" } else { "$($j.Label): stopped" }
-        $ui.StatusText.Text = if ($ok) { 'Finished.' } else { "It stopped with an error (code $($j.Proc.ExitCode)). The last lines of the details say why; the full log is in the logs folder." }
+        $why = if (-not $ok) { Get-Content $j.Log -ErrorAction SilentlyContinue | Where-Object { $_ -like 'ERROR: *' } | Select-Object -Last 1 }
+        $ui.StatusText.Text = if ($ok) { 'Finished.' } elseif ($why) { $why.Substring(7) + ' (The full log is in the logs folder.)' }
+                              else { "It stopped with an error (code $($j.Proc.ExitCode)). The last lines of the details say why; the full log is in the logs folder." }
         Set-Busy $false
         if ($j.Done) { & $j.Done $ok }
     }
@@ -648,7 +650,19 @@ if ($TestMode -eq 'full') {       # press the real buttons: make the drive on th
                 Press $ui.ReportButton; $script:step = 6 }
             6 { Shot 'done'; $ui.WifiCheck.IsChecked = $true; Press $ui.SwitchModeButton; $script:step = 7 }
             7 { if (-not $ui.InstallerButton.IsEnabled) { $script:fail = 'offline installer button disabled'; $script:step = 99; break }
-                Press $ui.InstallerButton; $script:step = 8 }
+                # as after a start of the macOS installer: it mounts MACOS and leaves its folders there
+                $mv = Get-Partition -DiskNumber $disk | Get-Volume -ErrorAction SilentlyContinue | Where-Object FileSystemLabel -eq 'MACOS' | Select-Object -First 1
+                if ($mv.DriveLetter) { foreach ($n in '.fseventsd', '.Spotlight-V100', '.Trashes', '.TemporaryItems') { New-Item -ItemType Directory -Force "$($mv.DriveLetter):\$n" | Out-Null }
+                                       Set-Content "$($mv.DriveLetter):\._x" 'x'; Set-Content "$($mv.DriveLetter):\.DS_Store" 'x'
+                                       Set-Content "$($mv.DriveLetter):\notes.txt" 'a real file' }   # must stop it first
+                $script:macDrive = "$($mv.DriveLetter):"
+                Press $ui.InstallerButton; $script:step = 20 }
+            20 { if ($ui.Overlay.Visibility -ne 'Visible') { $script:fail = 'no offline installer confirmation'; $script:step = 99; break }
+                 Press $ui.DlgOk; $script:step = 21 }
+            21 { Shot 'installer-refused'
+                 if ($ui.StatusText.Text -notlike 'The MACOS part holds files (notes.txt)*' -or $ui.StatusText.Text -like '*code 1*') {
+                     $script:fail = "a real file on MACOS: window said '$($ui.StatusText.Text)'"; $script:step = 99; break }
+                 Remove-Item "$script:macDrive\notes.txt"; Press $ui.InstallerButton; $script:step = 8 }
             8 { if ($ui.Overlay.Visibility -ne 'Visible') { $script:fail = 'no offline installer confirmation'; $script:step = 99; break }
                 Shot 'installer-confirm'; Press $ui.DlgOk; $script:step = 9 }
             9 { Shot 'installer-done'; if ($ui.Overlay.Visibility -eq 'Visible') { Press $ui.DlgOk }; $script:step = 10 }
@@ -660,7 +674,8 @@ if ($TestMode -eq 'full') {       # press the real buttons: make the drive on th
     [void]$Win.ShowDialog()
     $script:results | ForEach-Object { "{0}: {1} (exit {2})" -f $_.Label, $(if ($_.Ok) { 'ok' } else { 'FAILED' }), $_.Code }
     if ($script:fail) { "FAIL: $script:fail"; exit 1 }
-    if (@($script:results).Count -ne 6 -or @($script:results | Where-Object { -not $_.Ok }).Count) { 'FAIL: an action failed'; exit 1 }
+    $bad = @($script:results | Where-Object { -not $_.Ok })      # one refusal is expected: a real file on MACOS
+    if (@($script:results).Count -ne 7 -or $bad.Count -ne 1 -or $bad[0].Label -ne 'Adding the offline macOS installer') { 'FAIL: an action failed'; exit 1 }
     exit 0
 }
 

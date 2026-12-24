@@ -62,6 +62,12 @@ param(
     [switch]$Confirmed                                                 # the caller already confirmed erasing -DiskNumber
 )
 $ErrorActionPreference = 'Stop'
+trap {   # one plain sentence for the window (ClawMacSetup shows the last ERROR: line), then where it came from
+    Write-Host ''
+    Write-Host "ERROR: $($_.Exception.Message)"
+    Write-Host "  (at $(Split-Path -Leaf "$($_.InvocationInfo.ScriptName)"):$($_.InvocationInfo.ScriptLineNumber))"
+    exit 1
+}
 $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster on 5.1
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -218,7 +224,7 @@ function Add-OfflineInstaller {
     $test = [int64]("0$env:CLAWMAC_TEST_INSTALLER_BYTES")      # CI: a prefix of the package only
     $need = if ($test) { 2GB } else { [int64]$info.size + 1GB }
     $inst = $parts | Where-Object { $label[$_.PartitionNumber] -eq 'MACINSTALL' } | Select-Object -First 1
-    if ($inst -and $inst.Size -ge $need) {
+    if ($inst -and $inst.Size -ge $need - 512MB) {     # an earlier build's part and its partial download are kept
         Ok "MACINSTALL part already there ($([math]::Round($inst.Size / 1GB)) GB); a broken download carries on"
     } else {
         $mac = $parts | Where-Object { $_.Offset -gt $claw.Offset -and $label[$_.PartitionNumber] -ne 'MACINSTALL' } | Select-Object -First 1
@@ -226,7 +232,9 @@ function Add-OfflineInstaller {
         $mv = $mac | Get-Volume -ErrorAction SilentlyContinue
         if ($mv -and $mv.FileSystem -in 'exFAT', 'FAT32', 'NTFS') {
             if (-not $mac.DriveLetter) { $mac | Add-PartitionAccessPath -AssignDriveLetter; $mac = Get-Partition -DiskNumber $DiskNumber -PartitionNumber $mac.PartitionNumber }
-            $files = @(Get-ChildItem -Force "$($mac.DriveLetter):\" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'System Volume Information', '$RECYCLE.BIN' })
+            # what Windows and a macOS start leave on an empty part (the installer mounts it): not files of his
+            $sys = 'System Volume Information', '$RECYCLE.BIN', '.fseventsd', '.Spotlight-V100', '.Trashes', '.TemporaryItems', '.DS_Store', '.DocumentRevisions-V100', '.VolumeIcon.icns', '.apdisk'
+            $files = @(Get-ChildItem -Force "$($mac.DriveLetter):\" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $sys -and $_.Name -notlike '._*' })
             if ($files.Count) { throw "The MACOS part holds files ($(@($files | Select-Object -First 5 | ForEach-Object Name) -join ', ')): nothing changed." }
             Ok "MACOS part is empty ($($mv.FileSystem), $([math]::Round($mac.Size / 1GB)) GB)"
         } else {
