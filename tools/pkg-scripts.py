@@ -12,19 +12,18 @@ assert magic == b"xar!", magic
 toc = zlib.decompress(rng(hs, hs + tc - 1)).decode()
 open(os.path.join(out, "toc.xml"), "w").write(toc)
 heap = hs + tc
-for name in ("Scripts", "PackageInfo", "Bom"):
-    m = re.search(r"<file id=\"\d+\">\s*<data>(.*?)</data>.*?<name>" + name + r"</name>", toc, re.S) or \
-        re.search(r"<name>" + name + r"</name>.*?<data>(.*?)</data>", toc, re.S)
-    if not m:
-        print("no", name); continue
-    d = m.group(1)
-    off = int(re.search(r"<offset>(\d+)</offset>", d).group(1)); ln = int(re.search(r"<length>(\d+)</length>", d).group(1))
-    enc = re.search(r'<encoding style="([^"]+)"', d).group(1)
-    print(name, off, ln, enc)
-    data = rng(heap + off, heap + off + ln - 1)
-    if "x-gzip" in enc: data = zlib.decompress(data)
-    open(os.path.join(out, name), "wb").write(data)
-for m in re.finditer(r"<name>([^<]+)</name>", toc): print("toc:", m.group(1))
+import xml.etree.ElementTree as ET
+for f in ET.fromstring(toc).iter("file"):
+    name = f.findtext("name"); d = f.find("data")
+    if d is None:
+        print("toc:", name, "(dir)"); continue
+    off, ln, sz = int(d.findtext("offset")), int(d.findtext("length")), int(d.findtext("size"))
+    enc = d.find("encoding").get("style")
+    print("toc:", name, "offset", off, "length", ln, "size", sz, enc)
+    if name in ("Scripts", "PackageInfo", "Bom", "Distribution") and ln < 50_000_000:
+        data = rng(heap + off, heap + off + ln - 1)
+        if "x-gzip" in enc: data = zlib.decompress(data)
+        open(os.path.join(out, name), "wb").write(data)
 size = int(urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=60).headers["Content-Length"])
 tail = rng(size - 512, size - 1)
 print("size", size, "tail starts with koly (a disk image trailer):", tail[:4] == b"koly")
