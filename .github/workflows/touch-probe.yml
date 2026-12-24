@@ -92,9 +92,9 @@ jobs:
       - name: Run the install script for real on a test disk (Apple's last step fails, as in the installer on the Claw)
         run: |
           set -eu
-          hdiutil create -size 7g -layout NONE -type UDIF claw.dmg >/dev/null
+          hdiutil create -size 10g -layout NONE -type UDIF claw.dmg >/dev/null
           disk=$(hdiutil attach -nomount claw.dmg | head -1 | awk '{print $1}')
-          diskutil partitionDisk "$disk" GPT "MS-DOS FAT32" CLAWMAC 300M ExFAT MACOS 4G ExFAT MACINSTALL R
+          diskutil partitionDisk "$disk" GPT "MS-DOS FAT32" CLAWMAC 300M ExFAT MACOS 6G ExFAT MACINSTALL R
           mkdir -p "/Volumes/MACOS/.fseventsd"; touch /Volumes/MACOS/._x      # as the installer leaves them
           # stand-in for Apple's package: the app in the payload, a postinstall that fails (as on the Claw), ~200 MB
           root=$(mktemp -d); app="$root/Applications/Install macOS Test.app/Contents/MacOS"; mkdir -p "$app" "$root/Applications/Install macOS Test.app/Contents/Resources"
