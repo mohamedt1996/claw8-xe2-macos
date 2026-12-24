@@ -326,7 +326,7 @@ function Get-ExternalDrives {
 
 function Update-Drives {
     $keep = if ($ui.DriveList.SelectedItem) { $ui.DriveList.SelectedItem.Number } else { -1 }
-    $drives = Get-ExternalDrives
+    $drives = [object[]]@(Get-ExternalDrives)          # @(): one drive must still be a list for ItemsSource
     $ui.DriveList.ItemsSource = $drives
     $ui.NoDrives.Visibility = if ($drives.Count) { 'Collapsed' } else { 'Visible' }
     $again = $drives | Where-Object Number -eq $keep | Select-Object -First 1   # same disk number only; nothing picked otherwise
