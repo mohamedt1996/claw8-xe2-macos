@@ -4,7 +4,7 @@ name: touch-probe
 on:
   push:
     branches: [wujie-lnl, wujie-lnl-next]
-    paths: ['wujie-lnl/new-serial.command', 'wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
+    paths: ['wujie-lnl/finish-setup.command', 'wujie-lnl/Finish setup.terminal', 'wujie-lnl/new-serial.command', 'wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -165,3 +165,16 @@ jobs:
           [ "$rom" = "$(printf 123456 | base64)" ]
           grep -q 'serial C02OLD000000 MLB C02OLDMLB0000000' "$r/smbios-old.txt"
           echo "RESULT: New serial C02OLD000000 -> $s, ROM kept"
+      - name: Finish setup refuses with no account and marks setup done with one (starter opens in Terminal)
+        run: |
+          set -eu
+          d=$(mktemp -d); u="$d/private/var/db/dslocal/nodes/Default/users"; mkdir -p "$u" "$d/Users/Shared"
+          python3 -c "import plistlib,sys; plistlib.dump({'name':['root'],'uid':['0']}, open(sys.argv[1],'wb'))" "$u/root.plist"
+          if CLAW_DATA=$d sh wujie-lnl/finish-setup.command; then echo "ran with no account"; exit 1; fi
+          [ ! -e "$d/private/var/db/.AppleSetupDone" ]
+          python3 -c "import plistlib,sys; plistlib.dump({'name':['mohamed'],'uid':['501']}, open(sys.argv[1],'wb'))" "$u/mohamed.plist"
+          CLAW_DATA=$d sh wujie-lnl/finish-setup.command
+          [ -e "$d/private/var/db/.AppleSetupDone" ]
+          plutil -lint "wujie-lnl/Finish setup.terminal"
+          plutil -extract CommandString raw "wujie-lnl/Finish setup.terminal" | grep -q '/Volumes/CLAWMAC/finish-setup.command'
+          echo "RESULT: Finish setup refused with no account, marked setup done with account mohamed (uid 501)"
