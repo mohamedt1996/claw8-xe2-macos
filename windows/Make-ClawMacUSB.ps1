@@ -56,6 +56,7 @@ param(
     [string]$WifiArgs,                    # with -SetMode (wujie): boot-args added in every mode, e.g. 'itlbzcore=92'
     [switch]$UpdateDrive,
     [ValidateSet('on', 'off')][string]$UsbMap,   # with -SetMode (wujie): ClawUSBMap.kext (all ports of the USB 2/3 controller)                 # with -SetMode (wujie): newest Wi-Fi builds and installer tools onto a made drive
+    [switch]$NewSerial,                   # with -SetMode (wujie): fresh SMBIOS serial, MLB and UUID on a made drive
     [switch]$AddInstaller,                # with -DiskNumber -Confirmed: Apple's full installer on a MACINSTALL part (offline install)
     [string]$Drive,
     [string]$AcpiDump,
@@ -218,10 +219,41 @@ function Copy-InstallStarters([string]$root) {   # the offline install's script,
     Copy-Item $sc, (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'Install macOS.terminal') $root
     Copy-Item $sc (Join-Path $root 'i')                        # short to type; 'Install macOS.terminal' runs it by touch
     Copy-Item (Join-Path $WujieDir 'usb-report.command'), (Join-Path $WujieDir 'USB report.terminal') $root
+    Copy-Item (Join-Path $WujieDir 'new-serial.command') (Join-Path $root 'New serial.command')        # fresh SMBIOS serial from macOS
     Copy-Item (Join-Path $WujieDir 'claw-sound.command') (Join-Path $root 'Claw Sound.command')       # next AppleALC layout
     Copy-Item (Join-Path $WujieDir 'claw-sound.command') (Join-Path $root 'Claw Sound back.command')  # previous one
     Remove-Item (Join-Path $root 'Install macOS.command') -ErrorAction SilentlyContinue   # an earlier build's; Terminal didn't open it
     Repair-MacScripts $root
+}
+function Get-MacserialDir {   # OpenCore's macserial (Windows and macOS builds) from the pinned OpenCore zip
+    $u = Join-Path $WorkDir 'efi\Utilities\macserial'
+    if (Test-Path (Join-Path $u 'macserial.exe')) { return $u }
+    $pins = Get-Pins
+    $dl = Join-Path $WorkDir 'downloads'; New-Item -ItemType Directory -Force -Path $dl | Out-Null
+    $z = Join-Path $dl (Split-Path $pins.OPENCORE_ZIP_URL -Leaf)
+    Get-Download $pins.OPENCORE_ZIP_URL $z $pins.OPENCORE_ZIP_SHA256
+    $o = Join-Path $WorkDir 's\opencore'
+    if (Test-Path $o) { Remove-Item $o -Recurse -Force }
+    Expand-Archive -Path $z -DestinationPath $o -Force
+    Join-Path $o 'Utilities\macserial'
+}
+function Set-NewSerial([string]$cfg) {   # new serial | MLB | UUID; ROM and model kept; the old values saved beside it
+    $exe = Join-Path (Get-MacserialDir) 'macserial.exe'
+    $xml = Read-Plist $cfg
+    $generic = Get-DictValue (Get-DictValue $xml.SelectSingleNode('/plist/dict') 'PlatformInfo') 'Generic'
+    $model = (Get-DictValue $generic 'SystemProductName').InnerText
+    $old = (Get-DictValue $generic 'SystemSerialNumber').InnerText
+    $line = (& $exe -m $model -g -n 1 | Where-Object { $_ -match '\|' } | Select-Object -First 1)
+    if (-not $line) { throw 'macserial produced no output' }
+    $p = $line -split '\|' | ForEach-Object { $_.Trim() }
+    if ($p[-2] -eq $old) { throw 'macserial gave the same serial again' }
+    $root = Split-Path (Split-Path (Split-Path $cfg))
+    Add-Content (Join-Path $root 'smbios-old.txt') "$(Get-Date -Format s) $model serial $old MLB $((Get-DictValue $generic 'MLB').InnerText) UUID $((Get-DictValue $generic 'SystemUUID').InnerText)"
+    (Get-DictValue $generic 'SystemSerialNumber').InnerText = $p[-2]
+    (Get-DictValue $generic 'MLB').InnerText = $p[-1]
+    (Get-DictValue $generic 'SystemUUID').InnerText = [guid]::NewGuid().ToString().ToUpper()
+    Save-Plist $xml $cfg
+    Ok "new serial $($p[-2]) (was $old; old values in smbios-old.txt). Restart macOS from the drive to use it."
 }
 function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args; only adds/refreshes files
     $py = Find-Python; $pins = Get-Pins
@@ -235,6 +267,9 @@ function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args
     Invoke-Python $py @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'update', '--oc', (Join-Path $root 'EFI\OC'), '--extra-kexts', $x)
     Copy-Item (Join-Path $WujieDir 'Claw Setup.command') $root
     Copy-InstallStarters $root
+    try { New-Item -ItemType Directory -Force (Join-Path $root 'tools') | Out-Null
+          Copy-Item (Join-Path (Get-MacserialDir) 'macserial') (Join-Path $root 'tools\macserial') }   # for 'New serial.command'
+    catch { Warn "macserial for macOS not copied ($($_.Exception.Message))" }
     Ok "drive updated: Wi-Fi drivers, wifi-report.command, 'Install macOS' starters (the MACOS and MACINSTALL parts are not touched)"
 }
 function Add-OfflineInstaller {
@@ -382,6 +417,7 @@ if ($SetMode) {
     if (Test-Path (Join-Path (Split-Path $cfg) 'ClawModes.txt')) {
         if ($UpdateDrive) { Update-WujieDrive (Split-Path (Split-Path (Split-Path $cfg))) }
         if ($PSBoundParameters.ContainsKey('WifiArgs')) { Set-WujieMode $cfg $SetMode $WifiArgs } else { Set-WujieMode $cfg $SetMode }
+        if ($NewSerial) { Set-NewSerial $cfg }
         if ($SetMode -notin 'safe', 'keep') { Warn "$SetMode needs the graphics part installed in macOS (claw-gfx\claw-wujie-gfx.sh install)." }
         return
     }
@@ -602,7 +638,9 @@ if ($gfxDir) {
     Copy-Item $gfxDir $usb -Recurse -Force; Copy-Item (Join-Path $efiRoot '*.md'), (Join-Path $efiRoot 'CLAW-REPORT.txt'), (Join-Path $efiRoot 'CLAW-CHECK.txt') $usb
     Copy-Item (Join-Path $WujieDir 'Claw Setup.command'), (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'install-macos.command') $usb
 }
-if ($gfxDir) { Copy-InstallStarters $usb }
+if ($gfxDir) { Copy-InstallStarters $usb
+               New-Item -ItemType Directory -Force (Join-Path $usb 'tools') | Out-Null
+               Copy-Item (Join-Path $efiRoot 'Utilities\macserial\macserial') (Join-Path $usb 'tools\macserial') -ErrorAction SilentlyContinue }
 Repair-MacScripts $usb
 Ok "EFI, com.apple.recovery.boot, README, smbios.txt$(if ($ixPkg) { ', IntelXe-LNL-macOS.zip' })$(if ($gfxDir) { ', claw-gfx, CLAW-REPORT.txt' })"
 

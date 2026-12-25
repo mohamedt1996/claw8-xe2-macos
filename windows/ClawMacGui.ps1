@@ -294,6 +294,7 @@ $Oem = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.
               <WrapPanel>
                 <Button x:Name="SwitchModeButton" Style="{StaticResource Btn}" Content="Apply to drive" MinHeight="44" Margin="0,0,8,8"/>
                 <Button x:Name="InstallerButton" Style="{StaticResource Btn}" Content="Add offline macOS installer" MinHeight="44" Margin="0,0,8,8"/>
+                <Button x:Name="SerialButton" Style="{StaticResource Btn}" Content="New serial" MinHeight="44" Margin="0,0,8,8"/>
                 <Button x:Name="ReportButton" Style="{StaticResource Btn}" Content="Save hardware report" MinHeight="44" Margin="0,0,8,8"/>
               </WrapPanel>
             </StackPanel>
@@ -323,7 +324,7 @@ $Win = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
 $ui = @{}
 foreach ($n in 'SubTitle', 'RefreshButton', 'MacPartCheck', 'MacPartHint', 'MakeDriveButton', 'DriveList', 'NoDrives',
                'StepText', 'StatusText', 'Progress', 'LogsButton', 'LogBox', 'ModeSafe', 'ModeDisplay', 'ModeAccel',
-               'SwitchModeButton', 'InstallerButton', 'WifiCheck', 'WifiLogCheck', 'AirDropCheck', 'UsbMapCheck', 'ReportButton', 'Overlay', 'DlgTitle', 'DlgBody', 'DlgCancel', 'DlgOk') {
+               'SwitchModeButton', 'InstallerButton', 'WifiCheck', 'WifiLogCheck', 'AirDropCheck', 'UsbMapCheck', 'SerialButton', 'ReportButton', 'Overlay', 'DlgTitle', 'DlgBody', 'DlgCancel', 'DlgOk') {
     $ui[$n] = $Win.FindName($n)
     if (-not $ui[$n]) { throw "window element $n missing" }
 }
@@ -389,6 +390,7 @@ function Update-Selection {
     $busy = [bool]$script:job
     $ui.MakeDriveButton.IsEnabled = [bool]$d -and -not $busy
     $ui.SwitchModeButton.IsEnabled = [bool]$d -and -not $busy
+    $ui.SerialButton.IsEnabled = [bool]$d -and -not $busy
     $ui.InstallerButton.IsEnabled = [bool]$d -and -not $busy -and $d.GB -ge 60
     if ($d -and $d.Number -ne $script:lastDisk) {      # show the Wi-Fi options the drive has now
         $script:lastDisk = $d.Number
@@ -585,6 +587,22 @@ $ui.InstallerButton.Add_Click({
     }
 })
 
+$ui.SerialButton.Add_Click({
+    $d = Get-PickedDrive
+    if (-not $d) { return }
+    $vol = Get-ClawVolume $d
+    if (-not $vol) {
+        Show-Dialog 'No macOS boot part on this drive' "$($d.Model) has no CLAWMAC part with a drive letter. Pick the drive you made." 'OK' '' $false $null
+        return
+    }
+    $script:pending = @{ Letter = $vol.DriveLetter }
+    Show-Dialog 'Give this drive a new serial number?' ("macOS on this drive gets a new made-up serial number, board serial and UUID. " +
+        "Use it when macOS setup shows 'Device Management' or Apple services refuse the Claw. Your files, macOS and the drive's settings stay. " +
+        "The old numbers are kept in smbios-old.txt on CLAWMAC.`n`nIf you already signed in to your Apple ID on this drive, it will see a new Mac.") 'New serial' 'Cancel' $true {
+        Start-Work 'Giving the drive a new serial' $MakeScript @('-SetMode', 'keep', '-Drive', "$($script:pending.Letter):", '-NewSerial') $null
+    }
+})
+
 $ui.ReportButton.Add_Click({
     Start-Work 'Saving the hardware report' $DumpScript @('-Out', $ReportDir) {
         param($ok) if ($ok -and $TestMode -ne 'full') { Start-Process explorer.exe $ReportDir }
@@ -690,7 +708,11 @@ if ($TestMode -eq 'full') {       # press the real buttons: make the drive on th
             8 { if ($ui.Overlay.Visibility -ne 'Visible') { $script:fail = 'no offline installer confirmation'; $script:step = 99; break }
                 Shot 'installer-confirm'; Press $ui.DlgOk; $script:step = 9 }
             9 { Shot 'installer-done'; if ($ui.Overlay.Visibility -eq 'Visible') { Press $ui.DlgOk }; $script:step = 10 }
-            10 { Press $ui.SwitchModeButton; $script:step = 99 }    # Apply on a drive that has the installer: leaves it alone
+            10 { Press $ui.SwitchModeButton; $script:step = 11 }    # Apply on a drive that has the installer: leaves it alone
+            11 { if (-not $ui.SerialButton.IsEnabled) { $script:fail = 'New serial button disabled'; $script:step = 99; break }
+                 Press $ui.SerialButton; $script:step = 12 }
+            12 { if ($ui.Overlay.Visibility -ne 'Visible') { $script:fail = 'no New serial confirmation'; $script:step = 99; break }
+                 Shot 'serial-confirm'; Press $ui.DlgOk; $script:step = 99 }
             99 { $tester.Stop(); $Win.Close() }
         }
     })
@@ -699,7 +721,7 @@ if ($TestMode -eq 'full') {       # press the real buttons: make the drive on th
     $script:results | ForEach-Object { "{0}: {1} (exit {2})" -f $_.Label, $(if ($_.Ok) { 'ok' } else { 'FAILED' }), $_.Code }
     if ($script:fail) { "FAIL: $script:fail"; exit 1 }
     $bad = @($script:results | Where-Object { -not $_.Ok })      # one refusal is expected: a real file on MACOS
-    if (@($script:results).Count -ne 7 -or $bad.Count -ne 1 -or $bad[0].Label -ne 'Adding the offline macOS installer') { 'FAIL: an action failed'; exit 1 }
+    if (@($script:results).Count -ne 8 -or $bad.Count -ne 1 -or $bad[0].Label -ne 'Adding the offline macOS installer') { 'FAIL: an action failed'; exit 1 }
     exit 0
 }
 

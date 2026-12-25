@@ -4,7 +4,7 @@ name: touch-probe
 on:
   push:
     branches: [wujie-lnl, wujie-lnl-next]
-    paths: ['wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
+    paths: ['wujie-lnl/new-serial.command', 'wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -146,3 +146,22 @@ jobs:
           echo "RESULT: Claw Sound 56 -> 11 -> 13 -> back to 11, other boot-args kept"
       - name: USB report runs (summary on screen)
         run: sh wujie-lnl/usb-report.command | tail -40
+      - name: New serial changes serial, MLB and UUID and keeps the old ones
+        run: |
+          set -eu
+          r=$(mktemp -d); mkdir -p "$r/EFI/OC" "$r/tools"
+          u=$(sed -n 's/^OPENCORE_ZIP_URL=//p' wujie-lnl/UPSTREAM); curl -sSLo /tmp/oc.zip "$u"
+          unzip -q -o -j /tmp/oc.zip 'Utilities/macserial/macserial' -d "$r/tools"
+          python3 -c "import plistlib,sys; plistlib.dump({'PlatformInfo':{'Generic':{'SystemProductName':'MacBookPro16,2','SystemSerialNumber':'C02OLD000000','MLB':'C02OLDMLB0000000','SystemUUID':'11111111-2222-3333-4444-555555555555','ROM':b'123456'}}}, open(sys.argv[1],'wb'))" "$r/EFI/OC/config.plist"
+          chmod -x "$r/tools/macserial"      # as on the FAT32 drive written from Windows: the script must cope
+          cp wujie-lnl/new-serial.command "$r/New serial.command"
+          CLAW_ROOT=$r sh "$r/New serial.command"
+          s=$(plutil -extract PlatformInfo.Generic.SystemSerialNumber raw "$r/EFI/OC/config.plist")
+          m=$(plutil -extract PlatformInfo.Generic.MLB raw "$r/EFI/OC/config.plist")
+          id=$(plutil -extract PlatformInfo.Generic.SystemUUID raw "$r/EFI/OC/config.plist")
+          rom=$(plutil -extract PlatformInfo.Generic.ROM raw "$r/EFI/OC/config.plist")
+          echo "$s $m $id $rom"; cat "$r/smbios-old.txt"
+          [ "$s" != C02OLD000000 ] && [ ${#s} -eq 12 ] && [ "$m" != C02OLDMLB0000000 ] && [ "$id" != 11111111-2222-3333-4444-555555555555 ]
+          [ "$rom" = "$(printf 123456 | base64)" ]
+          grep -q 'serial C02OLD000000 MLB C02OLDMLB0000000' "$r/smbios-old.txt"
+          echo "RESULT: New serial C02OLD000000 -> $s, ROM kept"
