@@ -293,8 +293,8 @@ $Oem = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.
               </WrapPanel>
               <WrapPanel>
                 <Button x:Name="SwitchModeButton" Style="{StaticResource Btn}" Content="Apply to drive" MinHeight="44" Margin="0,0,8,8"/>
+                <Button x:Name="SerialButton" Style="{StaticResource Btn}" Content="New serial number" MinHeight="44" Margin="0,0,8,8"/>
                 <Button x:Name="InstallerButton" Style="{StaticResource Btn}" Content="Add offline macOS installer" MinHeight="44" Margin="0,0,8,8"/>
-                <Button x:Name="SerialButton" Style="{StaticResource Btn}" Content="New serial" MinHeight="44" Margin="0,0,8,8"/>
                 <Button x:Name="ReportButton" Style="{StaticResource Btn}" Content="Save hardware report" MinHeight="44" Margin="0,0,8,8"/>
               </WrapPanel>
             </StackPanel>

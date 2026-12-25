@@ -319,5 +319,8 @@ jobs:
           notes="Built from ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: AirportItlwm with BE201 support (Eric-AirportItlwm), ClawPad.kext, clawpad and ClawKeyboard.app for the MSI Claw 8 AI+, and ClawMacSetup.exe (run it on the Claw in Windows: it builds the macOS USB stick or SSD). Untested on hardware."
           gh release view wujie-lnl-latest >/dev/null 2>&1 || \
             gh release create wujie-lnl-latest --prerelease --title "Claw Wi-Fi and controller kexts (wujie-lnl, latest build)" --notes "$notes"
-          gh release upload wujie-lnl-latest ClawMac-extra-kexts.zip ClawMacSetup.exe --clobber
-          gh release edit wujie-lnl-latest --notes "$notes"
+          b=${GITHUB_SHA::7}; cp ClawMacSetup.exe "ClawMacSetup-$b.exe"     # a name per build: no mix-up with an older download
+          gh release upload wujie-lnl-latest ClawMac-extra-kexts.zip ClawMacSetup.exe "ClawMacSetup-$b.exe" --clobber
+          for a in $(gh release view wujie-lnl-latest --json assets --jq '.assets[].name' | grep '^ClawMacSetup-.*\.exe$' | grep -v "^ClawMacSetup-$b.exe$"); do
+            gh release delete-asset wujie-lnl-latest "$a" -y; done
+          gh release edit wujie-lnl-latest --notes "$notes" --title "ClawMacSetup build $b ($(date -u '+%b %-d %H:%M') UTC)"
