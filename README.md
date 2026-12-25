@@ -34,14 +34,14 @@ a Lunar Lake laptop with the same GPU. Details: [`wujie-lnl/README.md`](wujie-ln
 
 | Part | Notes |
 |---|---|
-| Metal (`accel` mode) | the desktop restarts in a loop; a Claw build of the display driver is in progress. Use `display` |
+| Metal (`accel` mode) | the desktop restarts in a loop with the Wujie's settings. Claw Setup offers an Accel test that tries several settings over restarts by itself and keeps one that works, or goes back to `display` |
 | USB tethering | iPhone and Android tethering didn't connect |
 | Touch ID | not supported on non-Apple fingerprint readers |
 | Apple-silicon-only apps | macOS sees an Intel Mac (SMBIOS MacBookPro16,2); Tahoe is the last macOS for Intel Macs |
 
 ## Quick start
 
-1. In Windows on the Claw, download `ClawMacSetup.exe` from release
+1. In Windows on the Claw, download `ClawMacSetup.exe` (the same file is also there with the build in its name) from release
    [`wujie-lnl-latest`](https://github.com/Mohamedt1996/claw8-xe2-macos/releases/tag/wujie-lnl-latest) and run it.
 2. Pick the USB drive (60 GB or more) and press **Make the macOS drive**; it erases only that drive, after you confirm.
    Then **Add offline macOS installer** puts the Tahoe installer on it.
@@ -51,6 +51,7 @@ a Lunar Lake laptop with the same GPU. Details: [`wujie-lnl/README.md`](wujie-ln
 5. Black screen: in Windows, choose **Safe** in ClawMacSetup and press **Apply to drive**.
 
 Modes (`EFI/OC/ClawModes.txt`): `safe` (installer, no graphics driver), `display` (recommended), `accel` (Metal, not working yet).
+The Accel test (`claw-wujie-gfx.sh ladder start`) writes what each setting did to `CLAWMAC/reports/accel-ladder.txt`.
 
 ## What's in this repository
 
@@ -60,7 +61,7 @@ Modes (`EFI/OC/ClawModes.txt`): `safe` (installer, no graphics driver), `display
 | [`windows/`](windows/) | ClawMacSetup (window, drive maker, ACPI dump, hardware report) |
 | [`clawpad/`](clawpad/README.md) | ClawPad.kext (controller as an Xbox 360 controller) and the `clawpad` mode tool |
 | [`clawkeyboard/`](clawkeyboard/) | ClawKeyboard.app, the on-screen keyboard |
-| [`intelxe-lnl/`](intelxe-lnl/README.md) | an earlier hand port of the IntelXe Metal stack to Lunar Lake (release `intelxe-latest`, untested) |
+| [`intelxe-lnl/`](intelxe-lnl/README.md) | an earlier hand port of the IntelXe Metal stack to Lunar Lake (untested, not used by ClawMacSetup) |
 | `kext/`, `tools/` | ClawXe2.kext, a from-scratch research driver for the Arc 140V (GuC boot; no display or Metal): [`docs/CLAWXE2.md`](docs/CLAWXE2.md) |
 
 ## Credits and licences

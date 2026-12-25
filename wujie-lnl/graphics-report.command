@@ -26,6 +26,12 @@ O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/nu
     echo "$j" | grep -o '"faultingThread" *: *[0-9]*' | head -1
     echo "$j" | grep -o '"symbol" *: *"[^"]*"' | head -40 | sed 's/"symbol" *: *//' | tr '\n' ' '; echo
   done
+  echo "== Accel test (ladder)"; cat "$(dirname "$O")/accel-ladder.txt" 2>/dev/null | tail -40
+  echo "== accelerator (IOAccelerator, NMXAccel)"; ioreg -lw0 -r -c IOAccelerator 2>/dev/null | grep -i -e '"IOClass"' -e nmx -e NVAccel -e '"PerformanceStatistics"' -e Metal | cut -c1-400 | head -60
+  echo "== display pipe and framebuffer state"; ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null | grep -e IntelXeFB -e IOFBCurrentPixel -e IOFBScalerInfo | cut -c1-300 | head -40
+  up=$(( $(date +%s) - ${bt:-$(date +%s)} )); mins=$(( up / 60 + 1 )); [ $mins -gt 30 ] && mins=30
+  echo "== WindowServer and display services, this start (first ${mins} min)"
+  log show --last ${mins}m --style compact --predicate '(process == "WindowServer" AND (eventMessage CONTAINS[c] "display" OR eventMessage CONTAINS[c] "Presentment" OR eventMessage CONTAINS[c] "Metal" OR eventMessage CONTAINS[c] "framebuffer" OR eventMessage CONTAINS[c] "crash" OR eventMessage CONTAINS[c] "assert")) OR subsystem == "com.apple.iopresentment" OR subsystem == "com.apple.CoreDisplay"' 2>/dev/null | head -300
   echo "== WindowServer / Metal errors, last 24 h"
   log show --last 24h --style compact --predicate '(process == "WindowServer" OR eventMessage CONTAINS[c] "MTL") AND messageType == error' 2>/dev/null | tail -150
 } > "$O" 2>&1

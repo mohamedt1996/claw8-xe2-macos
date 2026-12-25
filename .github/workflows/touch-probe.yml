@@ -4,7 +4,7 @@ name: touch-probe
 on:
   push:
     branches: [wujie-lnl, wujie-lnl-next]
-    paths: ['wujie-lnl/claw-wujie-gfx.sh', 'wujie-lnl/Claw Setup.command', 'wujie-lnl/graphics-report.command', 'wujie-lnl/controller-mouse.command', 'wujie-lnl/controller-gamepad.command', 'wujie-lnl/login-keyboard.command', 'wujie-lnl/Login keyboard.terminal', 'wujie-lnl/finish-setup.command', 'wujie-lnl/Finish setup.terminal', 'wujie-lnl/new-serial.command', 'wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
+    paths: ['wujie-lnl/claw-wujie-gfx.sh', 'wujie-lnl/Claw Setup.command', 'wujie-lnl/graphics-report.command', 'wujie-lnl/adapt_wujie_efi.py', 'wujie-lnl/controller-mouse.command', 'wujie-lnl/controller-gamepad.command', 'wujie-lnl/login-keyboard.command', 'wujie-lnl/Login keyboard.terminal', 'wujie-lnl/finish-setup.command', 'wujie-lnl/Finish setup.terminal', 'wujie-lnl/new-serial.command', 'wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -205,6 +205,41 @@ jobs:
           sh wujie-lnl/controller-gamepad.command && [ "$(cat /tmp/clawpad-arg)" = xinput ]
           sudo rm /usr/local/bin/clawpad
           echo "RESULT: Controller mouse -> clawpad desktop, Controller gamepad -> clawpad xinput"
+      - name: Accel test (ladder) steps through settings, keeps a healthy one, ends in display when none works
+        run: |
+          set -eu
+          G=wujie-lnl/claw-wujie-gfx.sh; t=$(mktemp -d); d=$t/efi; mkdir -p "$d/EFI/OC"
+          python3 - "$d/EFI/OC" <<'PY'
+          import sys, plistlib, os
+          sys.path.insert(0, "wujie-lnl"); import adapt_wujie_efi as a
+          oc = sys.argv[1]
+          open(os.path.join(oc, "ClawModes.txt"), "w").write(a.modes_text())
+          cfg = {"NVRAM": {"Add": {a.APPLE: {"boot-args": "x"}}}, "Kernel": {"Add": [
+              {"BundlePath": "IntelXe.kext", "Enabled": False}, {"BundlePath": "ClawUSBMap.kext", "Enabled": False}]}}
+          plistlib.dump(cfg, open(os.path.join(oc, "config.plist"), "wb"))
+          PY
+          E="sudo env CLAW_EFI_DIR=$d CLAW_LADDER_LOG=$t/ladder.txt CLAW_NO_REBOOT=1"
+          ba() { /usr/libexec/PlistBuddy -c "Print :NVRAM:Add:7C436110-AB2A-4BBB-A880-FE41995C9F82:boot-args" "$d/EFI/OC/config.plist"; }
+          acc() { sed -n 's/^accel=//p' "$d/EFI/OC/ClawModes.txt" | tail -1; }
+          lad() { sed -n 's/^ladder=//p' "$d/EFI/OC/ClawModes.txt" | tail -1; }
+          base=$(acc)
+          $E bash $G ladder start
+          [ "$(lad)" = running:1 ]; ba | grep -q 'clawladder=1'; ba | grep -q -- '-intelxefb_noscale'; ba | grep -q -- '-nmxkeepmetal'
+          $E CLAW_LADDER_STEP=1 CLAW_LADDER_HEALTH=failed bash $G ladder check
+          [ "$(lad)" = running:2 ]; ba | grep -q 'clawladder=2'; ba | grep -q 'nmxflip=0'
+          $E CLAW_LADDER_STEP=2 CLAW_LADDER_HEALTH=healthy bash $G ladder check
+          [ "$(lad)" = done:2 ]; acc | grep -q 'nmxflip=0'; ba | grep -q 'nmxflip=0'
+          if acc | grep -q -e clawladder -e nvaccelverbose; then echo "marker left in the accel line"; exit 1; fi
+          $E CLAW_LADDER_STEP=3 CLAW_LADDER_HEALTH=failed bash $G ladder check | grep -q "nothing done"   # stale step: ignored
+          sudo env CLAW_EFI_DIR=$d bash $G ladder state | grep -q 'done:2'
+          # all steps fail: back to display, accel line restored
+          printf 'ladder=\n' >> "$d/EFI/OC/ClawModes.txt"
+          $E bash $G ladder start
+          for n in 1 2 3 4 5 6; do $E CLAW_LADDER_STEP=$n CLAW_LADDER_HEALTH=failed bash $G ladder check >/dev/null; done
+          [ "$(lad)" = failed ]; [ "$(acc)" = "$base" ]; ba | grep -q -- '-intelxe_noaccel'
+          if ba | grep -q clawladder; then echo "ladder marker left in boot-args"; exit 1; fi
+          cat "$t/ladder.txt"
+          echo "RESULT: ladder step 1 -> 2 on failure, kept step 2 when healthy, ignored a stale step, all-fail ends in display with the accel line restored"
       - name: Graphics report runs (no driver here, so empty sections)
         run: sh wujie-lnl/graphics-report.command | tail -20 && plutil -lint "wujie-lnl/Graphics report.terminal"
       - name: Reports job installs (LaunchDaemon) and its reports run into a folder

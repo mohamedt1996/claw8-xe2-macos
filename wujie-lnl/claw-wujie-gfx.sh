@@ -13,6 +13,7 @@
 #   sudo ./claw-wujie-gfx.sh install --accel   the same, EFI -> "accel" straight away
 #   sudo ./claw-wujie-gfx.sh install --keep-mode   the same, EFI mode left as it is (unless it is safe)
 #   sudo ./claw-wujie-gfx.sh mode safe|display|accel
+#   sudo ./claw-wujie-gfx.sh ladder start      the Accel test: tries several Accel settings over restarts by itself
 #   ./claw-wujie-gfx.sh gfx-current           exit 0 when the installed graphics part is the stick's
 #   sudo ./claw-wujie-gfx.sh tools             newer clawpad and ClawKeyboard from the stick (nothing if up to date)
 #   sudo ./claw-wujie-gfx.sh reports           a boot job that saves the USB and graphics reports to CLAWMAC/reports
@@ -32,6 +33,7 @@ EFIARG=""; ACCEL=no; KEEP=no
 CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
+MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
@@ -61,6 +63,7 @@ efi_dev() {
 }
 MNT=""; MOUNTED_HERE=no
 efi_mount() {
+	if [ -n "${CLAW_EFI_DIR:-}" ]; then MNT=$CLAW_EFI_DIR; [ -f "$MNT/EFI/OC/ClawModes.txt" ] || die "$MNT: no EFI/OC/ClawModes.txt"; return 0; fi   # tests
 	local d; d=$(efi_dev) || die "cannot tell which partition OpenCore booted from: pass --efi diskXsY (diskutil list)"
 	MNT=$(diskutil info "$d" 2>/dev/null | awk -F': *' '/Mount Point/{print $2; exit}')
 	if [ -z "$MNT" ]; then diskutil mount "$d" >/dev/null || die "diskutil mount $d failed"; MOUNTED_HERE=yes
@@ -100,7 +103,7 @@ set_mode() { # safe|display|accel
 		plutil -replace "Kernel.Add.$i.Enabled" -bool "$on" "$(CFG)" || die "could not set $k Enabled"
 		ok "$k Enabled=$on"
 	done < <(grep '^kext\.' "$MNT/EFI/OC/ClawModes.txt")
-	nvram boot-args="$ba" 2>/dev/null || true   # OpenCore writes the config's value again at the next boot
+	[ -n "${CLAW_EFI_DIR:-}" ] || nvram boot-args="$ba" 2>/dev/null || true   # OpenCore writes the config's value again at the next boot
 	ok "EFI mode $m (boot-args: $ba)"
 }
 
@@ -253,13 +256,19 @@ install_reports() {   # a boot-time job that saves the USB and graphics reports 
 D=/usr/local/share/claw
 for pass in 1 2; do
 	i=0; while [ ! -d /Volumes/CLAWMAC ] && [ $i -lt 120 ]; do sleep 5; i=$((i + 1)); done
-	[ $pass = 1 ] && sleep 90 || sleep 300
+	if [ $pass = 1 ]; then
+		bt=$(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/'); now=$(date +%s)
+		w=$((bt + 180 - now)); [ $w -lt 90 ] && w=90; sleep $w
+	else sleep 300; fi
 	R=/Volumes/CLAWMAC/reports; mkdir -p "$R" 2>/dev/null || R=/var/tmp/claw-reports; mkdir -p "$R"
 	for f in usb graphics; do
 		[ -f "$R/$f-report.txt" ] && mv -f "$R/$f-report.txt" "$R/$f-report-previous.txt"
 		CLAW_REPORT_DIR=$R sh "$D/$f-report.command" > /dev/null 2>&1
 	done
 	date > "$R/saved-at.txt"
+	if [ $pass = 1 ] && sysctl -n kern.bootargs | grep -q 'clawladder=' && [ -f /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh ]; then
+		bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh ladder check >> "$R/accel-ladder-run.txt" 2>&1
+	fi
 done
 JOB
 	chmod 755 "$D/claw-reports.sh"
@@ -331,6 +340,86 @@ uninstall_lib() {
 	ok "removed the /Library graphics part"
 }
 
+# ---- Accel ladder: one Accel build that tries several settings over successive starts. `ladder start` sets step 1
+# (the accel line plus that step's boot-args and clawladder=1) and restarts. At every start the report job runs
+# `ladder check` about 3 minutes in: a healthy accelerated desktop keeps that step and ends the ladder; a failed one
+# moves to the next step and restarts; after the last step the drive goes back to display mode. The IntelXeFB boot
+# guard still works underneath: a step that hangs before macOS is up is held by it after a few starts, and the held
+# start counts as a failure here. ClawMacSetup in Windows (Display, Apply to drive) ends it at any time.
+LADDER=(
+	""
+	"-intelxefb_noscale -intelxefb_norates"
+	"-intelxefb_noscale -intelxefb_norates nmxflip=0"
+	"-intelxefb_noscale -intelxefb_norates nmxasync=0"
+	"-intelxefb_noscale -intelxefb_norates nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr"
+	"intelxefb_hidpi=1"
+	"intelxefb_hidpi=1 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr"
+)
+LADDER_TOKENS=" -intelxefb_noscale -intelxefb_norates nmxflip=0 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr intelxefb_hidpi=1 -nvaccelverbose "
+LADDER_LOG=${CLAW_LADDER_LOG:-/Volumes/CLAWMAC/reports/accel-ladder.txt}
+modes_set() {   # key value: the key's line replaced (all of them), or added
+	local f="$MNT/EFI/OC/ClawModes.txt" t; t=$(mktemp)
+	tr -d '\r' < "$f" | grep -v "^$1=" > "$t"; printf '%s=%s\n' "$1" "$2" >> "$t"
+	cat "$t" > "$f"; rm -f "$t"
+}
+ladder_base() {   # the accel line without any ladder setting or marker
+	local b w out=""; b=$(modes_get accelbase); [ -n "$b" ] || b=$(modes_get accel)
+	for w in $b; do case "$LADDER_TOKENS" in *" $w "*) continue;; esac; case $w in clawladder=*) continue;; esac; out="$out $w"; done
+	echo $out
+}
+ladder_note() { mkdir -p "$(dirname "$LADDER_LOG")" 2>/dev/null; echo "$(date '+%Y-%m-%d %H:%M:%S') $*" | tee -a "$LADDER_LOG"; }
+ladder_guard_reset() { [ -n "${CLAW_EFI_DIR:-}" ] && return 0; nvram intelxe-guard=ok >/dev/null 2>&1; nvram intelxe-accel-off=ok >/dev/null 2>&1; true; }
+ladder_reboot() { if [ -n "${CLAW_NO_REBOOT:-}" ]; then echo "(restart skipped: CLAW_NO_REBOOT)"; else sync; shutdown -r now >/dev/null 2>&1 || reboot; fi; }
+ladder_step() {   # n: the EFI to accel with step n
+	local n=$1 base; base=$(ladder_base)
+	modes_set accelbase "$base"
+	modes_set accel "$base ${LADDER[$n]} -nvaccelverbose clawladder=$n"
+	modes_set ladder "running:$n"
+	set_mode accel >/dev/null
+	ladder_guard_reset
+	ladder_note "step $n of $((${#LADDER[@]} - 1)): ${LADDER[$n]}"
+}
+secs() { local t=$1 d=0 h=0 m=0 s=0; case $t in *-*) d=${t%%-*}; t=${t#*-};; esac   # ps etime -> seconds
+	IFS=: read -r a b c <<<"$t"; if [ -n "$c" ]; then h=$a; m=$b; s=$c; else m=$a; s=$b; fi
+	echo $(( 10#$d * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#${s:-0} )); }
+ladder_health() {   # prints "healthy|failed|unsure <details>"
+	if [ -n "${CLAW_LADDER_HEALTH:-}" ]; then echo "$CLAW_LADDER_HEALTH (test)"; return; fi
+	local bt crashes=0 f pid up=0 metal=no held="" fb
+	bt=$(sysctl -n kern.boottime 2>/dev/null | sed 's/.*sec = \([0-9]*\).*/\1/')
+	for f in /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips; do
+		[ -f "$f" ] && [ "$(stat -f %m "$f")" -ge "${bt:-0}" ] && crashes=$((crashes + 1)); done
+	pid=$(pgrep -x WindowServer | head -1); [ -n "$pid" ] && up=$(secs "$(ps -o etime= -p "$pid" | tr -d ' ')")
+	system_profiler SPDisplaysDataType 2>/dev/null | grep -Eqi 'Metal( Support| Family)?: *(Metal|Supported)' && metal=yes
+	fb=$(ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null)
+	grep -q '"IntelXeFBGuard" = "cleared: healthy"' <<<"$fb" && grep -q '"IntelXeFBAccelAllowed" = Yes' <<<"$fb" && metal=yes   # the driver's own check: 120 accelerated frames, a minute steady
+	grep -q '"IntelXeFBAccelHeld"' <<<"$fb" && held=$(sed -n 's/.*"IntelXeFBAccelHeld" = "\(.*\)"/\1/p' <<<"$fb" | head -1)
+	local d="WindowServer crashes this start $crashes, up ${up}s, Metal $metal${held:+, acceleration held: $held}"
+	if [ -n "$held" ] || [ "$crashes" -ge 1 ] || [ -z "$pid" ]; then echo "failed $d"
+	elif [ "$up" -ge 60 ] && [ $metal = yes ]; then echo "healthy $d"
+	else echo "unsure $d"; fi
+}
+ladder_check() {   # at every start (report job); nothing unless this start is a ladder step
+	local n h last=$((${#LADDER[@]} - 1))
+	n=$(sysctl -n kern.bootargs 2>/dev/null | tr ' ' '\n' | sed -n 's/^clawladder=\([0-9]*\)$/\1/p' | tail -1)
+	[ -n "${CLAW_LADDER_STEP:-}" ] && n=$CLAW_LADDER_STEP   # tests
+	[ -n "$n" ] || return 0
+	efi_mount
+	[ "$(modes_get ladder)" = "running:$n" ] || { ladder_note "start with step $n but the drive says '$(modes_get ladder)': nothing done"; efi_unmount; return 0; }
+	h=$(ladder_health)
+	if [ "${h%% *}" = unsure ]; then [ -n "${CLAW_LADDER_HEALTH:-}" ] || sleep 120; h=$(ladder_health); [ "${h%% *}" = unsure ] && h="failed ${h#* } (not steady after 5 min)"; fi
+	ladder_note "step $n: ${h%% *} (${h#* })"
+	local R; R=$(dirname "$LADDER_LOG"); [ -f "$R/graphics-report.txt" ] && cp -f "$R/graphics-report.txt" "$R/graphics-report-step$n.txt" 2>/dev/null
+	if [ "${h%% *}" = healthy ]; then
+		modes_set accel "$(ladder_base) ${LADDER[$n]}"; modes_set ladder "done:$n"; set_mode accel >/dev/null
+		ladder_note "Accel works with step $n: kept (${LADDER[$n]:-no extra settings})"
+		efi_unmount; return 0
+	fi
+	if [ "$n" -lt "$last" ]; then ladder_step $((n + 1)); efi_unmount; ladder_reboot; return 0; fi
+	modes_set accel "$(ladder_base)"; modes_set ladder "failed"; set_mode display >/dev/null; ladder_guard_reset
+	ladder_note "no step gave a steady accelerated desktop: back to display mode"
+	efi_unmount; ladder_reboot
+}
+
 case $CMD in
 status) status;;
 install)
@@ -353,6 +442,12 @@ mode)
 	;;
 reports) need_root; install_reports;;
 tools) need_root; install_tools;;
+ladder) need_root; case ${MODE_ARG:-start} in
+	start) efi_mount; [ -n "$(modes_get accel)" ] || die "no accel line in ClawModes.txt"; ladder_step 1; efi_unmount
+	       echo "Accel test set up: the Claw restarts by itself a few times (each start takes about 4 minutes) and ends on a working setting or back in display mode.";;
+	check) ladder_check;;
+	state) efi_mount; echo "ladder: $(modes_get ladder)"; efi_unmount;;
+	*) die "ladder start|check|state";; esac;;
 gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
 *) sed -n '2,18p' "$0"; exit 2;;
