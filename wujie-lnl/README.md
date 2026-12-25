@@ -5,7 +5,7 @@ boots macOS Tahoe 26.7.3 on a Lunar Lake laptop (Core Ultra 7 256V) with **Metal
 as the Claw. Its graphics stack is the NullMoth / IntelXe 0.1.7 line that `intelxe-lnl/` ports by hand, already running
 on Lunar Lake. This folder turns that EFI into one for the Claw (Core Ultra 7 258V) and adds a USB test kit.
 
-**Status: untested on a Claw.** The adapter is checked in CI against a synthetic Claw ACPI dump and `ocvalidate`.
+**Status on a real Claw: see the [top-level README](../README.md).** The adapter is also checked in CI against a synthetic Claw ACPI dump and `ocvalidate`.
 
 Nothing from the Wujie or H3C repositories is committed here. `windows\Make-ClawMacUSB.bat -Variant wujie` downloads
 them at the commits pinned in [`UPSTREAM`](UPSTREAM) on your PC and builds the EFI from **your Claw's own ACPI tables**.

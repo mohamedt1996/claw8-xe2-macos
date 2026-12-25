@@ -1,88 +1,80 @@
 # claw8-xe2-macos
 
-Native macOS driver for the **Intel Arc 140V (Xe2_LPG, Lunar Lake)** in the **MSI Claw 8 AI+**, bare metal. Early research stage.
+macOS Tahoe on the **MSI Claw 8 AI+** (Core Ultra 7 258V, Intel Arc 140V), booted from a USB drive with OpenCore.
+A Windows app, **ClawMacSetup**, builds the drive on the Claw itself from the Claw's own ACPI tables.
 
-> **Status: Milestone 3 of 8.** No acceleration, no Metal, no driver-owned display yet. The kext identifies the GPU, understands its memory (stolen memory, GGTT) and can boot Intel's GuC scheduler firmware. Compiles against MacKernelSDK; never run on hardware.
+The EFI is an adaptation of [Mechrevo-Wujie14-LunarLake-Hackintosh](https://github.com/EndStarry/Mechrevo-Wujie14-LunarLake-Hackintosh),
+a Lunar Lake laptop with the same GPU. Details: [`wujie-lnl/README.md`](wujie-lnl/README.md).
 
-## IntelXe: Metal on the Claw (Lunar Lake port)
+## Status on a real Claw 8 AI+ (macOS 26.7.5)
 
-[`intelxe-lnl/`](intelxe-lnl/README.md) ports the IntelXe Metal driver stack (yusufklncc/intel-gpu-macos-driver, B580)
-to the Arc 140V: integrated memory path, Xe2_LPG workarounds, LNL GuC, the eDP panel. CI (`intelxe-lnl.yml`) builds
-the kexts, the Metal plugin, the macOS package and an OpenCore EFI, and publishes release `intelxe-latest`.
-`windows\Make-ClawMacUSB.bat` now makes the IntelXe USB by default (`-Variant clawxe2` for the old one;
-`-SetMode safe|accel` to switch the stick's EFI). Untested on hardware.
+### Works
 
-## wujie-lnl: the Wujie 14 Lunar Lake EFI on the Claw
-
-[`wujie-lnl/`](wujie-lnl/README.md) adapts [Mechrevo-Wujie14-LunarLake-Hackintosh](https://github.com/EndStarry/Mechrevo-Wujie14-LunarLake-Hackintosh)
-(macOS Tahoe with Metal 3 on the same Arc 140V) to the Claw: the MADT and processor renames are rebuilt from the
-Claw's own ACPI tables, the laptop's EC/lid/backlight/USB-map parts are swapped out, Wi-Fi uses a CI build of
-Eric-AirportItlwm with BE201 support and firmware 92 (worked in the macOS installer on a real Claw; joining and
-stability not confirmed yet), the controller works as an Xbox 360 controller ([`clawpad/`](clawpad/README.md)),
-and the EFI has three modes (`safe`, `display`, `accel`). On the Claw, in Windows: run `ClawMacSetup.exe` from release
-`wujie-lnl-latest` (or `windows\Make-ClawMacUSB.bat -Variant wujie`).
-Untested on hardware.
-
-## What ClawXe2.kext does today (M1)
-- Matches `8086:6420 / 64A0 / 64B0` (Linux `INTEL_LNL_IDS`).
-- Maps BAR0, reads `GMD_ID` for graphics and media IP → expects **Xe2_LPG 20.04** / Xe2_LPM 20.00.
-- With `clawxe2fw=1`: GT + render forcewake handshake, reads DSS fuses → **8 Xe-cores = Arc 140V**.
-- Publishes everything as `xe2-*` IORegistry properties. Read-only unless `clawxe2fw=1`.
-
-## Milestone 2 (stolen memory + GGTT)
-- Reads stolen-memory layout (`GGC`, `STOLEN_RESERVED`, `DSMBASE`), applies Wa_14019821291.
-- Locates the GGTT page table at BAR0 + 8 MiB (4 GiB GGTT, starts after the 8 MiB WOPCM).
-- Decodes the firmware's active display plane: `PLANE_SURF` → GGTT PTE → CPU physical address, checks every page is mapped contiguously.
-- `clawxe2fb=1`: draws a 256×256 magenta/green checkerboard into that framebuffer. **If it appears top-left on the Claw's screen, GGTT decoding is correct.**
-- `clawxe2ggtt=1`: writes a test PTE into a free GGTT slot, reads it back, restores it.
-
-## Milestone 3 (GuC firmware)
-- Programs the Xe2 PAT table, partitions WOPCM, resets and boots the **GuC** (`xe/lnl_guc_70.bin`, embedded at build time).
-- Reads the GPU's **hwconfig** table from the GuC (published as `xe2-guc-hwconfig`), which also proves the GuC can write system memory through our GGTT.
-- Registers and enables the **CT** (command transport) channel used for all later submission work.
-- Opt-in: `clawxe2guc=1`. Loading the GuC locks WOPCM until the next reboot.
-
-## Build
-On macOS with Xcode CLT:
-```sh
-git clone https://github.com/acidanthera/MacKernelSDK
-tools/fetch-firmware.sh    # GuC firmware + licence (without it M3 reports no-firmware-embedded)
-make SDK=MacKernelSDK      # → build/ClawXe2.kext
-```
-Or download the `ClawXe2` artifact from GitHub Actions.
-
-## Make the installer USB (Windows)
-1. Wait for the GitHub Actions **build** to pass; it publishes release **efi-latest** with:
-   - `ClawMac-EFI.iso` — UEFI-bootable OpenCore EFI (ClawXe2 included), validated with `ocvalidate`
-   - `ClawMac-EFI.zip` — same EFI plus `macserial` / `macrecovery` for the USB maker
-2. On any Windows PC: download this repo, double-click **`windows/Make-ClawMacUSB.bat`**. It:
-   - downloads the EFI, generates your own SMBIOS serials,
-   - downloads macOS Tahoe recovery **from Apple** (needs Python 3; offers to install it),
-   - erases the USB stick you pick (types `ERASE` to confirm) and writes EFI + recovery.
-3. The ISO has no macOS inside (Apple's licence forbids redistributing it); it's for VMs or writing the EFI alone with Rufus. For the Claw use the USB from step 2.
-
-`-NoUsb` builds the USB contents into `%USERPROFILE%\ClawMac\usb` without touching any disk.
-
-## Test on the Claw
-1. Get macOS booting: [`docs/OPENCORE.md`](docs/OPENCORE.md).
-2. Add `ClawXe2.kext` to OpenCore after Lilu; boot-args `-v -clawxe2dbg clawxe2fw=1 clawxe2fb=1 clawxe2ggtt=1 clawxe2guc=1`.
-3. Pick a test stage with `sudo tools/clawxe2-stage.sh 1|2|3|4`, reboot, then run `sudo tools/clawxe2-report.sh` and open an issue with the output.
-
-On Windows, `tools/Get-ClawGpuIds.ps1` confirms the device ID first.
-
-## Boot-args
-| Arg | Effect |
+| Part | Notes |
 |---|---|
-| `-clawxe2off` | Don't attach |
-| `-clawxe2dbg` | Verbose log |
-| `clawxe2fw=1` | Enable forcewake + topology probe (writes registers) |
-| `-clawxe2nom2` | Skip milestone 2 |
-| `clawxe2fb=1` | M2: draw test pattern via GGTT-resolved framebuffer |
-| `clawxe2ggtt=1` | M2: GGTT PTE write/read-back self-test |
-| `clawxe2guc=1` | M3: load GuC, read hwconfig, enable CT |
+| Boot and install | macOS Tahoe 26.7.5 installed from an offline installer on the same USB drive; boots from the OpenCore picker |
+| Touchscreen | in the installer and in macOS (VoodooI2C, polling). After a warm restart from Windows touch can be dead: power off fully first |
+| Wi-Fi | Intel BE201 (Killer BE1750) with a CI build of Eric-AirportItlwm and firmware 92 (`itlbzcore=92`, the default) |
+| Sound | built-in speakers, AppleALC layout 56 (ALC256) |
+| Display | `display` mode: IntelXeFB drives the internal 1920×1200 panel at 120 Hz. No Metal yet, so no wallpaper and no acceleration |
+| USB | `ClawUSBMap.kext` (USB map box in ClawMacSetup): macOS sees the built-in controller, Bluetooth and the fingerprint reader |
+| Setup helpers | "New serial number" in ClawMacSetup (fresh SMBIOS serial), "Login keyboard" (Apple's on-screen keyboard at the login screen), automatic USB and graphics reports |
 
-## Plan
-[`ROADMAP.md`](ROADMAP.md): GGTT → GuC/HuC/GSC firmware → PPGTT + submission → compute → Xe2LPD display → Mesa ANV → Metal. Each step is mapped to the Linux `xe` source it ports.
+### Built, not yet confirmed on a Claw
 
-## License
-Driver: GPL-2.0-only (derived from Linux `drivers/gpu/drm/xe`). Embedded GuC firmware: Intel, redistributable in binary form under `LICENSE.xe` from linux-firmware.
+| Part | Notes |
+|---|---|
+| Controller | appears as an Xbox 360 controller ([`clawpad/`](clawpad/README.md)); use in games not tested. Mouse/gamepad switch in the ClawKeyboard menu (⌨) or with `Controller mouse` / `Controller gamepad` on CLAWMAC |
+| Shut down | `SSDT-PTSWAK` clears the USB controller's wake enable before power-off (without it the Claw stays on) |
+| On-screen keyboard | ClawKeyboard.app opens in focused text fields; the quick-settings button shows or hides it |
+| Bluetooth | detected; pairing not tested |
+| Sleep, battery level, brightness | not tested |
+
+### Doesn't work yet
+
+| Part | Notes |
+|---|---|
+| Metal (`accel` mode) | the desktop restarts in a loop; a Claw build of the display driver is in progress. Use `display` |
+| USB tethering | iPhone and Android tethering didn't connect |
+| Touch ID | not supported on non-Apple fingerprint readers |
+| Apple-silicon-only apps | macOS sees an Intel Mac (SMBIOS MacBookPro16,2); Tahoe is the last macOS for Intel Macs |
+
+## Quick start
+
+1. In Windows on the Claw, download `ClawMacSetup.exe` from release
+   [`wujie-lnl-latest`](https://github.com/Mohamedt1996/claw8-xe2-macos/releases/tag/wujie-lnl-latest) and run it.
+2. Pick the USB drive (60 GB or more) and press **Make the macOS drive**; it erases only that drive, after you confirm.
+   Then **Add offline macOS installer** puts the Tahoe installer on it.
+3. BIOS: Secure Boot off. Boot the drive and install macOS on the `MACOS` partition.
+4. In macOS, double-click **Claw Setup** on the CLAWMAC drive (graphics driver, controller tool, on-screen keyboard),
+   then restart. Later builds: **Apply to drive** in ClawMacSetup, then one more double-click of Claw Setup.
+5. Black screen: in Windows, choose **Safe** in ClawMacSetup and press **Apply to drive**.
+
+Modes (`EFI/OC/ClawModes.txt`): `safe` (installer, no graphics driver), `display` (recommended), `accel` (Metal, not working yet).
+
+## What's in this repository
+
+| Folder | Contents |
+|---|---|
+| [`wujie-lnl/`](wujie-lnl/README.md) | the EFI adapter, the macOS graphics installer and the CLAWMAC helper scripts |
+| [`windows/`](windows/) | ClawMacSetup (window, drive maker, ACPI dump, hardware report) |
+| [`clawpad/`](clawpad/README.md) | ClawPad.kext (controller as an Xbox 360 controller) and the `clawpad` mode tool |
+| [`clawkeyboard/`](clawkeyboard/) | ClawKeyboard.app, the on-screen keyboard |
+| [`intelxe-lnl/`](intelxe-lnl/README.md) | an earlier hand port of the IntelXe Metal stack to Lunar Lake (release `intelxe-latest`, untested) |
+| `kext/`, `tools/` | ClawXe2.kext, a from-scratch research driver for the Arc 140V (GuC boot; no display or Metal): [`docs/CLAWXE2.md`](docs/CLAWXE2.md) |
+
+## Credits and licences
+
+- [EndStarry/Mechrevo-Wujie14-LunarLake-Hackintosh](https://github.com/EndStarry/Mechrevo-Wujie14-LunarLake-Hackintosh) and
+  [yuanshuai2017/H3C-MegaBook-Hackintosh](https://github.com/yuanshuai2017/H3C-MegaBook-Hackintosh): the Lunar Lake EFI and graphics builds,
+  downloaded at pinned commits (not committed here).
+- Graphics: IntelXe / IntelXeFB by Yusuf İhsan Kılınç ([intel-gpu-macos-driver](https://github.com/yusufklncc/intel-gpu-macos-driver)) and
+  [yuanshuai2017](https://github.com/yuanshuai2017/intel-gpu-macos-driver), on [NullMoth Systems](https://github.com/nullmoth/nvidia-macos-driver)' NMXAccel.
+  IntelXeFB, NMXAccel, NMXAGDC and the Metal plugin are **PolyForm Noncommercial 1.0.0**: noncommercial use only.
+  Required Notice: Copyright (c) 2026 NullMoth Systems (https://nullmothsystems.com).
+- [Acidanthera](https://github.com/acidanthera) (OpenCore, Lilu, AppleALC, VirtualSMC), [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C),
+  [OpenIntelWireless](https://github.com/OpenIntelWireless), [Ersiter/Eric-AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm) and USBToolBox.
+- Downloaded components keep their own licences (copied into `claw-gfx/LICENSES` on the drive).
+  ClawXe2.kext: GPL-2.0-only (derived from Linux `drivers/gpu/drm/xe`). ClawPad: GPL-2.0-or-later. Other code here: MIT.
+
+macOS is Apple's. ClawMacSetup downloads the installer from Apple; nothing of macOS is redistributed here.
