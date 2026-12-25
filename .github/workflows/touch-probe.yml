@@ -4,7 +4,7 @@ name: touch-probe
 on:
   push:
     branches: [wujie-lnl, wujie-lnl-next]
-    paths: ['wujie-lnl/finish-setup.command', 'wujie-lnl/Finish setup.terminal', 'wujie-lnl/new-serial.command', 'wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
+    paths: ['wujie-lnl/login-keyboard.command', 'wujie-lnl/Login keyboard.terminal', 'wujie-lnl/finish-setup.command', 'wujie-lnl/Finish setup.terminal', 'wujie-lnl/new-serial.command', 'wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -87,6 +87,7 @@ jobs:
             [ -n "$p" ] && echo "ok   $c -> $p" || { echo "MISSING $c"; miss=1; }
           done
 
+          for c in usr/libexec/PlistBuddy usr/bin/plutil; do [ -x "$dev/$c" ] && echo "ok   $c (Login keyboard)" || echo "absent $c (Login keyboard falls back)"; done
           hdiutil detach "$dev" >/dev/null || true
           exit $miss
       - name: Run the install script for real on a test disk (Apple's last step fails, as in the installer on the Claw)
@@ -178,3 +179,19 @@ jobs:
           plutil -lint "wujie-lnl/Finish setup.terminal"
           plutil -extract CommandString raw "wujie-lnl/Finish setup.terminal" | grep -q '/Volumes/CLAWMAC/finish-setup.command'
           echo "RESULT: Finish setup refused with no account, marked setup done with account mohamed (uid 501)"
+      - name: Login keyboard sets loginwindow accessibilitySettings (new file, and an existing binary plist kept)
+        run: |
+          set -eu
+          d=$(mktemp -d); mkdir -p "$d/Library" "$d/private/var"
+          CLAW_DATA=$d sh wujie-lnl/login-keyboard.command
+          plutil -p "$d/Library/Preferences/com.apple.loginwindow.plist"
+          [ "$(plutil -extract accessibilitySettings.virtualKeyboardOnOff raw "$d/Library/Preferences/com.apple.loginwindow.plist")" = true ]
+          [ "$(plutil -extract accessibilitySettings.AssistiveControlType raw "$d/Library/Preferences/com.apple.loginwindow.plist")" = 2 ]
+          e=$(mktemp -d); mkdir -p "$e/Library/Preferences" "$e/private/var"
+          defaults write "$e/Library/Preferences/com.apple.loginwindow" lastUserName mohamed
+          CLAW_DATA=$e sh wujie-lnl/login-keyboard.command
+          plutil -p "$e/Library/Preferences/com.apple.loginwindow.plist"
+          [ "$(plutil -extract lastUserName raw "$e/Library/Preferences/com.apple.loginwindow.plist")" = mohamed ]
+          [ "$(plutil -extract accessibilitySettings.virtualKeyboardOnOff raw "$e/Library/Preferences/com.apple.loginwindow.plist")" = true ]
+          plutil -lint "wujie-lnl/Login keyboard.terminal"
+          echo "RESULT: Login keyboard set accessibilitySettings in a new and in an existing loginwindow plist"

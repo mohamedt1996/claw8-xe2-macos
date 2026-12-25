@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CommandString</key>
+	<string>sh -c "$(tr -d '\r' &lt; /Volumes/CLAWMAC/login-keyboard.command)"</string>
+	<key>ProfileCurrentVersion</key>
+	<real>2.07</real>
+	<key>RunCommandAsShell</key>
+	<false/>
+	<key>columnCount</key>
+	<integer>110</integer>
+	<key>name</key>
+	<string>Login keyboard</string>
+	<key>rowCount</key>
+	<integer>40</integer>
+	<key>shellExitAction</key>
+	<integer>2</integer>
+	<key>type</key>
+	<string>Window Settings</string>
+	<key>warnOnShellCloseAction</key>
+	<integer>0</integer>
+</dict>
+</plist>
