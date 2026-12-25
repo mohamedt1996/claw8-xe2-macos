@@ -550,8 +550,9 @@ def build_gfx(a):
         for dp, _, fs in os.walk(lib):
             for fn in sorted(fs):
                 p = os.path.join(dp, fn)
-                if "/MacOS/" in p or p.endswith(".dylib"):
-                    f.write(f"{sha256(p)}  {os.path.relpath(p, out)}\n")
+                rel = os.path.relpath(p, out).replace(os.sep, "/")      # macOS paths, also when built on Windows
+                if "/MacOS/" in "/" + rel or rel.endswith(".dylib"):
+                    f.write(f"{sha256(p)}  {rel}\n")
     print("gfx payload:", out)
 
 

@@ -245,6 +245,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'ClawUSBMap.kext not enabled after USBToolBox in config.plist' }
           if (-not (Test-Path "${c}:\EFI\BOOT\BOOTx64.efi")) { throw 'boot file gone after the update' }
           foreach ($f in 'install-macos.command', 'i', 'Install macOS.terminal', 'wifi-report.command', 'usb-report.command', 'USB report.terminal', 'Claw Sound.command', 'Claw Sound back.command', 'New serial.command', 'tools\macserial', 'finish-setup.command', 'Finish setup.terminal', 'login-keyboard.command', 'Login keyboard.terminal') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
+          if ((Get-Content -Raw "${c}:\claw-gfx\SOURCES.txt") -match '\\') { throw 'claw-gfx\SOURCES.txt has Windows paths (macOS shasum cannot read them)' }
+          if (-not (Select-String -Path "${c}:\claw-gfx\SOURCES.txt" -Pattern '^[0-9a-f]{64}  Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/' -Quiet)) { throw 'SOURCES.txt lists no MacOS executables' }
           # New serial: the drive's serial differs from the one made, and the old one is saved
           $made = ((Get-Content "$env:USERPROFILE\ClawMac\smbios.txt") -match '^Serial ' -replace '^Serial ', '').Trim()
           $now = & $env:CLAWMAC_PYTHON -c "import plistlib,sys; print(plistlib.load(open(sys.argv[1],'rb'))['PlatformInfo']['Generic']['SystemSerialNumber'])" "${c}:\EFI\OC\config.plist"

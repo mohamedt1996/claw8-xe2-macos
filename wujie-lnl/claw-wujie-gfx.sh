@@ -221,7 +221,7 @@ install_lib() {
 	[ -d "$L/Extensions/IntelXeFB.kext" ] && [ -d "$L/GPUBundles/NVMTLDriverLib.bundle" ] || die "$L incomplete: run this from the stick's claw-gfx folder"
 	[ -f "$L/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/air-runtime/libLLVM.dylib" ] || die "libLLVM.dylib missing from the payload"
 	if [ -f "$HERE/SOURCES.txt" ]; then
-		(cd "$HERE" && grep -E '^[0-9a-f]{64}  ' SOURCES.txt | shasum -a 256 -c --quiet) || die "payload checksums (SOURCES.txt) do not match"
+		(cd "$HERE" && grep -E '^[0-9a-f]{64}  ' SOURCES.txt | tr '\\' '/' | shasum -a 256 -c --quiet) || die "payload checksums (SOURCES.txt) do not match"
 		ok "payload checksums"
 	fi
 	echo "== /Library/Extensions"

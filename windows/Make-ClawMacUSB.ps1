@@ -268,6 +268,12 @@ function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args
     Expand-Archive -Path $zip -DestinationPath $x -Force
     Invoke-Python $py @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'update', '--oc', (Join-Path $root 'EFI\OC'), '--extra-kexts', $x)
     Copy-Item (Join-Path $WujieDir 'Claw Setup.command') $root
+    $g = Join-Path $root 'claw-gfx'
+    if (Test-Path (Join-Path $g 'claw-wujie-gfx.sh')) {      # newer graphics installer; checksum list with macOS paths
+        Copy-Item (Join-Path $WujieDir 'claw-wujie-gfx.sh') $g
+        $src = Join-Path $g 'SOURCES.txt'
+        if (Test-Path $src) { [IO.File]::WriteAllText($src, ([IO.File]::ReadAllText($src) -replace '\\', '/')) }
+    }
     Copy-InstallStarters $root
     try { New-Item -ItemType Directory -Force (Join-Path $root 'tools') | Out-Null
           Copy-Item (Join-Path (Get-MacserialDir) 'macserial') (Join-Path $root 'tools\macserial') }   # for 'New serial.command'
