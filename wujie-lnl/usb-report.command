@@ -2,7 +2,7 @@
 # USB report for the Claw: what macOS sees on each USB controller and port. Prints a short summary that fits one
 # screen (a photo is enough) and saves the full report as usb-report.txt on CLAWMAC (or /tmp if CLAWMAC is read-only).
 # By touch in the installer or macOS: Terminal > Shell > Open... > CLAWMAC > "USB report.terminal" > Open.
-out=/Volumes/CLAWMAC/usb-report.txt
+out=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/usb-report.txt
 ( : > "$out" ) 2>/dev/null || out=/tmp/usb-report.txt
 {
 	echo "== system"; sw_vers 2>/dev/null; uname -r; nvram boot-args 2>/dev/null

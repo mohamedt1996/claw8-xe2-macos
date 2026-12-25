@@ -148,3 +148,18 @@ Write-Host "    audio codecs: $(if ($codecs) { $codecs -join ', ' } else { 'none
 Write-Host "    touchscreen: $(if ($touch) { ($touch | ForEach-Object { "$($_.bus) $($_.acpi_path)" }) -join ', ' } else { 'none found' })"
 Write-Host "    [OK] $Out\inventory.txt" -ForegroundColor Green
 if ($cs.Model -notmatch 'Claw') { Write-Host "    [!]  this is not a Claw ($($cs.Model)): the EFI needs the Claw's own tables" -ForegroundColor Yellow }
+
+# reports macOS saved on the drive (CLAWMAC\reports at every start, and the ones opened by hand), next to this one
+$cm = Get-Volume -FileSystemLabel 'CLAWMAC' -ErrorAction SilentlyContinue | Where-Object DriveLetter | Select-Object -First 1
+if ($cm) {
+    $mo = Join-Path $Out 'macos'; New-Item -ItemType Directory -Force -Path $mo | Out-Null
+    $src = @(Get-ChildItem "$($cm.DriveLetter):\reports" -File -ErrorAction SilentlyContinue) +
+           @(Get-ChildItem "$($cm.DriveLetter):\" -File -Filter '*-report.txt' -ErrorAction SilentlyContinue) +
+           @(Get-Item "$($cm.DriveLetter):\smbios-old.txt", "$($cm.DriveLetter):\EFI\OC\ClawModes.txt" -ErrorAction SilentlyContinue)
+    foreach ($f in $src) { Copy-Item $f.FullName (Join-Path $mo $f.Name) -Force }
+    Write-Host "    [OK] macOS reports from $($cm.DriveLetter): ($($src.Count) files) -> $mo" -ForegroundColor Green
+} else { Write-Host '    (no CLAWMAC drive attached: no macOS reports added)' }
+$zip = Join-Path ([Environment]::GetFolderPath('Desktop')) 'ClawMac-report.zip'
+Remove-Item $zip -ErrorAction SilentlyContinue
+Compress-Archive -Path (Join-Path $Out '*') -DestinationPath $zip -ErrorAction SilentlyContinue
+if (Test-Path $zip) { Write-Host "    [OK] $zip (attach this file)" -ForegroundColor Green }

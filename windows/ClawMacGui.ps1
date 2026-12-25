@@ -605,7 +605,9 @@ $ui.SerialButton.Add_Click({
 
 $ui.ReportButton.Add_Click({
     Start-Work 'Saving the hardware report' $DumpScript @('-Out', $ReportDir) {
-        param($ok) if ($ok -and $TestMode -ne 'full') { Start-Process explorer.exe $ReportDir }
+        param($ok) if ($ok -and $TestMode -ne 'full') {
+            $z = Join-Path ([Environment]::GetFolderPath('Desktop')) 'ClawMac-report.zip'
+            if (Test-Path $z) { Start-Process explorer.exe "/select,`"$z`"" } else { Start-Process explorer.exe $ReportDir } }
     }
 })
 

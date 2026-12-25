@@ -234,6 +234,8 @@ jobs:
           $cfg = Get-Content -Raw "${c}:\EFI\OC\config.plist"
           if ($cfg -notmatch '-intelxe_allow_lnl' -or $cfg -notmatch 'clawpadmode=xinput') { throw 'mode switch to display not in config.plist' }
           if (-not (Test-Path "$env:USERPROFILE\ClawMac\acpi\inventory.txt")) { throw 'hardware report not saved' }
+          if (-not (Test-Path "$env:USERPROFILE\ClawMac\acpi\macos\ClawModes.txt")) { throw 'hardware report did not pick up the drive (macos\ClawModes.txt)' }
+          if (-not (Test-Path ([IO.Path]::Combine([Environment]::GetFolderPath('Desktop'), 'ClawMac-report.zip')))) { throw 'no ClawMac-report.zip on the Desktop' }
           # Apply with the Wi-Fi test ticked: drive updated without erasing, options in every mode
           if ((Get-Content "${c}:\EFI\OC\ClawModes.txt") -notcontains 'extra=alcid=13 itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options (and the sound layout) not in ClawModes.txt' }
           if ($cfg -notmatch 'clawpadmode=xinput alcid=13 itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options (and the sound layout) not in boot-args' }

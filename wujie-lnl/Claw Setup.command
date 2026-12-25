@@ -8,6 +8,7 @@ echo "Claw setup: macOS asks for your Mac password (the one you made in the inst
 echo
 if [ -d /Library/Extensions/IntelXeFB.kext ]; then
 	sudo bash "$G" status
+	[ -f /Library/LaunchDaemons/com.claw.reports.plist ] || sudo bash "$G" reports
 	echo
 	read -r -p "Reinstall the Claw drivers? [y/N] " a
 	case $a in [yY]*) sudo bash "$G" install;; esac

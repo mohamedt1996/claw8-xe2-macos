@@ -12,6 +12,7 @@
 #                                              rebuilds the Auxiliary Kernel Collection; EFI -> "display"
 #   sudo ./claw-wujie-gfx.sh install --accel   the same, EFI -> "accel" straight away
 #   sudo ./claw-wujie-gfx.sh mode safe|display|accel
+#   sudo ./claw-wujie-gfx.sh reports           a boot job that saves the USB and graphics reports to CLAWMAC/reports
 #   sudo ./claw-wujie-gfx.sh uninstall         removes the /Library part, EFI -> "safe"
 #   --efi <diskXsY | /Volumes/...>             the EFI to edit (default: the one OpenCore booted from)
 #
@@ -216,6 +217,44 @@ tune_macos() {   # a flash drive and an experimental graphics driver: fewer back
 	fi
 }
 
+install_reports() {   # a boot-time job that saves the USB and graphics reports to CLAWMAC/reports (read by ClawMacSetup)
+	local D=/usr/local/share/claw P=/Library/LaunchDaemons/com.claw.reports.plist f
+	mkdir -p "$D"
+	for f in usb-report.command graphics-report.command; do
+		[ -f "$HERE/../$f" ] && tr -d '\r' < "$HERE/../$f" > "$D/$f" && chmod 755 "$D/$f"
+	done
+	cat > "$D/claw-reports.sh" <<'JOB'
+#!/bin/sh
+# Waits for CLAWMAC (up to 10 min), then saves both reports there; again 5 min later (a slow or hung desktop shows by then).
+D=/usr/local/share/claw
+for pass in 1 2; do
+	i=0; while [ ! -d /Volumes/CLAWMAC ] && [ $i -lt 120 ]; do sleep 5; i=$((i + 1)); done
+	[ $pass = 1 ] && sleep 90 || sleep 300
+	R=/Volumes/CLAWMAC/reports; mkdir -p "$R" 2>/dev/null || R=/var/tmp/claw-reports; mkdir -p "$R"
+	for f in usb graphics; do
+		[ -f "$R/$f-report.txt" ] && mv -f "$R/$f-report.txt" "$R/$f-report-previous.txt"
+		CLAW_REPORT_DIR=$R sh "$D/$f-report.command" > /dev/null 2>&1
+	done
+	date > "$R/saved-at.txt"
+done
+JOB
+	chmod 755 "$D/claw-reports.sh"
+	cat > "$P" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>Label</key><string>com.claw.reports</string>
+	<key>ProgramArguments</key><array><string>/bin/sh</string><string>$D/claw-reports.sh</string></array>
+	<key>RunAtLoad</key><true/>
+	<key>LowPriorityIO</key><true/>
+	<key>Nice</key><integer>10</integer>
+</dict></plist>
+PL
+	chown root:wheel "$P"; chmod 644 "$P"
+	launchctl bootout system/com.claw.reports >/dev/null 2>&1; launchctl bootstrap system "$P" >/dev/null 2>&1 || true
+	ok "reports saved to CLAWMAC/reports at every start (USB, graphics)"
+}
+
 install_lib() {
 	local L=$HERE/Library k
 	[ -d "$L/Extensions/IntelXeFB.kext" ] && [ -d "$L/GPUBundles/NVMTLDriverLib.bundle" ] || die "$L incomplete: run this from the stick's claw-gfx folder"
@@ -256,6 +295,7 @@ install_lib() {
 		ok "/usr/local/bin/clawpad (controller mode: clawpad xinput|desktop|toggle)"
 	fi
 	install_keyboard
+	install_reports
 	install_display
 	tune_macos
 	echo "== Auxiliary Kernel Collection"
@@ -293,6 +333,7 @@ mode)
 	need_root; efi_mount; set_mode "$MODE"; efi_unmount
 	if [ "$MODE" != safe ] && [ ! -d /Library/Extensions/IntelXeFB.kext ]; then warn "IntelXeFB.kext is not installed: run install first"; fi
 	;;
-uninstall) need_root; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
+reports) need_root; install_reports;;
+uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
 *) sed -n '2,18p' "$0"; exit 2;;
 esac

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Graphics report: what the Arc 140V driver did, including the last boots that tried Accel (Metal). Writes
 # graphics-report.txt on CLAWMAC (or /tmp) and prints a short summary to photograph. No changes, no password.
-O=/Volumes/CLAWMAC/graphics-report.txt; touch "$O" 2>/dev/null || O=/tmp/graphics-report.txt
+O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/null || O=/tmp/graphics-report.txt
 {
   echo "== $(date) $(sw_vers -productVersion) $(sw_vers -buildVersion)"
   echo "== boot-args: $(nvram boot-args 2>/dev/null | cut -f2-)"

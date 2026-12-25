@@ -4,7 +4,7 @@ name: touch-probe
 on:
   push:
     branches: [wujie-lnl, wujie-lnl-next]
-    paths: ['wujie-lnl/graphics-report.command', 'wujie-lnl/login-keyboard.command', 'wujie-lnl/Login keyboard.terminal', 'wujie-lnl/finish-setup.command', 'wujie-lnl/Finish setup.terminal', 'wujie-lnl/new-serial.command', 'wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
+    paths: ['wujie-lnl/claw-wujie-gfx.sh', 'wujie-lnl/Claw Setup.command', 'wujie-lnl/graphics-report.command', 'wujie-lnl/login-keyboard.command', 'wujie-lnl/Login keyboard.terminal', 'wujie-lnl/finish-setup.command', 'wujie-lnl/Finish setup.terminal', 'wujie-lnl/new-serial.command', 'wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -197,3 +197,16 @@ jobs:
           echo "RESULT: Login keyboard set accessibilitySettings in a new and in an existing loginwindow plist"
       - name: Graphics report runs (no driver here, so empty sections)
         run: sh wujie-lnl/graphics-report.command | tail -20 && plutil -lint "wujie-lnl/Graphics report.terminal"
+      - name: Reports job installs (LaunchDaemon) and its reports run into a folder
+        run: |
+          set -eu
+          t=$(mktemp -d); mkdir -p "$t/claw-gfx"
+          cp wujie-lnl/claw-wujie-gfx.sh "$t/claw-gfx/"; cp wujie-lnl/usb-report.command wujie-lnl/graphics-report.command "$t/"
+          sudo bash "$t/claw-gfx/claw-wujie-gfx.sh" reports
+          plutil -lint /Library/LaunchDaemons/com.claw.reports.plist
+          sh -n /usr/local/share/claw/claw-reports.sh
+          ls -la /usr/local/share/claw
+          r=$(mktemp -d); sudo env CLAW_REPORT_DIR="$r" sh /usr/local/share/claw/usb-report.command >/dev/null; sudo env CLAW_REPORT_DIR="$r" sh /usr/local/share/claw/graphics-report.command >/dev/null
+          ls -la "$r"; [ -s "$r/usb-report.txt" ] && [ -s "$r/graphics-report.txt" ]
+          sudo launchctl bootout system/com.claw.reports || true
+          echo "RESULT: reports job installed, both reports written by root"
