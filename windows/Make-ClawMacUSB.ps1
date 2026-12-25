@@ -219,6 +219,7 @@ function Copy-InstallStarters([string]$root) {   # the offline install's script,
     Copy-Item $sc, (Join-Path $WujieDir 'wifi-report.command'), (Join-Path $WujieDir 'Install macOS.terminal') $root
     Copy-Item $sc (Join-Path $root 'i')                        # short to type; 'Install macOS.terminal' runs it by touch
     Copy-Item (Join-Path $WujieDir 'usb-report.command'), (Join-Path $WujieDir 'USB report.terminal') $root
+    Copy-Item (Join-Path $WujieDir 'graphics-report.command'), (Join-Path $WujieDir 'Graphics report.terminal') $root   # Accel diagnosis
     Copy-Item (Join-Path $WujieDir 'login-keyboard.command'), (Join-Path $WujieDir 'Login keyboard.terminal') $root   # on-screen keyboard at login
     Copy-Item (Join-Path $WujieDir 'finish-setup.command'), (Join-Path $WujieDir 'Finish setup.terminal') $root   # setup hangs on a last screen
     Copy-Item (Join-Path $WujieDir 'new-serial.command') (Join-Path $root 'New serial.command')        # fresh SMBIOS serial from macOS

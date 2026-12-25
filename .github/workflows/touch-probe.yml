@@ -4,7 +4,7 @@ name: touch-probe
 on:
   push:
     branches: [wujie-lnl, wujie-lnl-next]
-    paths: ['wujie-lnl/login-keyboard.command', 'wujie-lnl/Login keyboard.terminal', 'wujie-lnl/finish-setup.command', 'wujie-lnl/Finish setup.terminal', 'wujie-lnl/new-serial.command', 'wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
+    paths: ['wujie-lnl/graphics-report.command', 'wujie-lnl/login-keyboard.command', 'wujie-lnl/Login keyboard.terminal', 'wujie-lnl/finish-setup.command', 'wujie-lnl/Finish setup.terminal', 'wujie-lnl/new-serial.command', 'wujie-lnl/claw-sound.command', 'wujie-lnl/usb-report.command', 'wujie-lnl/Install macOS.terminal', 'wujie-lnl/install-macos.command', 'wujie-lnl/claw-fix-install.sh', 'wujie-lnl/Fixed install 2.terminal', 'tools/pkg-scripts.py', '.github/workflows/touch-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -195,3 +195,5 @@ jobs:
           [ "$(plutil -extract accessibilitySettings.virtualKeyboardOnOff raw "$e/Library/Preferences/com.apple.loginwindow.plist")" = true ]
           plutil -lint "wujie-lnl/Login keyboard.terminal"
           echo "RESULT: Login keyboard set accessibilitySettings in a new and in an existing loginwindow plist"
+      - name: Graphics report runs (no driver here, so empty sections)
+        run: sh wujie-lnl/graphics-report.command | tail -20 && plutil -lint "wujie-lnl/Graphics report.terminal"

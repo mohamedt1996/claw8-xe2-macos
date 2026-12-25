@@ -1,0 +1,22 @@
+#!/bin/sh
+# Graphics report: what the Arc 140V driver did, including the last boots that tried Accel (Metal). Writes
+# graphics-report.txt on CLAWMAC (or /tmp) and prints a short summary to photograph. No changes, no password.
+O=/Volumes/CLAWMAC/graphics-report.txt; touch "$O" 2>/dev/null || O=/tmp/graphics-report.txt
+{
+  echo "== $(date) $(sw_vers -productVersion) $(sw_vers -buildVersion)"
+  echo "== boot-args: $(nvram boot-args 2>/dev/null | cut -f2-)"
+  echo "== intelxe nvram"; nvram -p 2>/dev/null | grep -i -e intelxe -e nmx
+  echo "== loaded kexts"; kmutil showloaded 2>/dev/null | grep -i -e intelxe -e nmx -e lilu
+  echo "== IOKit"; ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null | grep -i -e IOClass -e guard -e model -e "IOFB" | head -60
+  echo "== sysctl"; sysctl -a 2>/dev/null | grep -i -e intelxe -e nmx | head -80
+  echo "== System Profiler"; system_profiler SPDisplaysDataType 2>/dev/null
+  echo "== kernel log, last 24 h (IntelXe, NMX, guard)"
+  log show --last 24h --style compact --predicate 'eventMessage CONTAINS[c] "IntelXe" OR eventMessage CONTAINS[c] "NMX" OR eventMessage CONTAINS[c] "guard:"' 2>/dev/null | tail -400
+  echo "== WindowServer / Metal errors, last 24 h"
+  log show --last 24h --style compact --predicate '(process == "WindowServer" OR eventMessage CONTAINS[c] "MTL") AND messageType == error' 2>/dev/null | tail -150
+} > "$O" 2>&1
+echo "Graphics report saved to $O"
+echo "-- driver:"; kmutil showloaded 2>/dev/null | grep -i -e intelxe -e nmx | awk '{print $NF}' | head
+echo "-- guard:"; grep -i "guard" "$O" | tail -6
+echo "-- metal:"; system_profiler SPDisplaysDataType 2>/dev/null | grep -i -e "Chipset" -e "Metal" -e "Resolution" | head -4
+echo "Send a photo of this screen."
