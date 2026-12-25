@@ -10,11 +10,14 @@ O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/nu
   echo "== IOKit"; ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null | grep -i -e IOClass -e guard -e model -e "IOFB" | head -60
   echo "== sysctl"; sysctl -a 2>/dev/null | grep -i -e intelxe -e nmx | head -80
   echo "== System Profiler"; system_profiler SPDisplaysDataType 2>/dev/null
+  K=$(mktemp /tmp/claw-gfxlog.XXXXXX)
+  log show --last 24h --style compact --predicate 'eventMessage CONTAINS[c] "IntelXe" OR eventMessage CONTAINS[c] "NMX" OR eventMessage CONTAINS[c] "guard:"' > "$K" 2>/dev/null
   echo "== kernel log, last 24 h (IntelXe, NMX, guard)"
-  log show --last 24h --style compact --predicate 'eventMessage CONTAINS[c] "IntelXe" OR eventMessage CONTAINS[c] "NMX" OR eventMessage CONTAINS[c] "guard:"' 2>/dev/null | tail -400
+  tail -400 "$K"
   bt=$(sysctl -n kern.boottime 2>/dev/null | sed 's/.*sec = \([0-9]*\).*/\1/')
   echo "== this boot, first driver lines (IntelXe, NMX, guard)"
-  [ -n "$bt" ] && log show --start "$(date -r "$bt" '+%Y-%m-%d %H:%M:%S')" --style compact --predicate 'eventMessage CONTAINS[c] "IntelXe" OR eventMessage CONTAINS[c] "NMX" OR eventMessage CONTAINS[c] "guard:"' 2>/dev/null | head -300
+  [ -n "$bt" ] && awk -v b="$(date -r "$bt" '+%Y-%m-%d %H:%M:%S')" 'substr($0, 1, 19) >= b' "$K" | head -300
+  rm -f "$K"
   echo "== WindowServer crash reports (newest 4): reason, Apple's crash note, crashed thread"
   for f in $(ls -t /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips 2>/dev/null | head -4); do
     echo "-- $(basename "$f")"
