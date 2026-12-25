@@ -216,7 +216,20 @@ jobs:
           plutil -lint /Library/LaunchDaemons/com.claw.reports.plist
           sh -n /usr/local/share/claw/claw-reports.sh
           ls -la /usr/local/share/claw
+          # a WindowServer crash report (ips: JSON header line + pretty JSON body) is summarised in the graphics report
+          sudo mkdir -p /Library/Logs/DiagnosticReports
+          printf '{"app_name":"WindowServer","bug_type":"309"}\n{\n  "exception" : {"type":"EXC_BAD_ACCESS","signal":"SIGSEGV"},\n  "termination" : {"namespace":"SIGNAL","indicator":"Segmentation fault: 11"},\n  "asi" : {"WindowServer":["IOPresentment test note"]},\n  "faultingThread" : 0,\n  "threads" : [{"frames":[{"symbol":"test_crash_frame"}]}]\n}\n' | sudo tee /Library/Logs/DiagnosticReports/WindowServer-2026-12-25-000000.ips >/dev/null
           r=$(mktemp -d); sudo env CLAW_REPORT_DIR="$r" sh /usr/local/share/claw/usb-report.command >/dev/null; sudo env CLAW_REPORT_DIR="$r" sh /usr/local/share/claw/graphics-report.command >/dev/null
           ls -la "$r"; [ -s "$r/usb-report.txt" ] && [ -s "$r/graphics-report.txt" ]
+          sed -n '/== WindowServer crash reports/,/== WindowServer \/ Metal/p' "$r/graphics-report.txt"
+          grep -q 'IOPresentment test note' "$r/graphics-report.txt" && grep -q 'EXC_BAD_ACCESS' "$r/graphics-report.txt" && grep -q 'test_crash_frame' "$r/graphics-report.txt"
+          grep -q '== this boot, first driver lines' "$r/graphics-report.txt"
+          sudo rm /Library/Logs/DiagnosticReports/WindowServer-2026-12-25-000000.ips
+          # tools: installs once (report job included), then "up to date"; gfx-current false with no stamp
+          printf '#!/bin/sh\n' > "$t/claw-gfx/clawpad"
+          sudo bash "$t/claw-gfx/claw-wujie-gfx.sh" tools | tee "$t/tools1"; grep -q "clawpad" "$t/tools1"
+          sudo bash "$t/claw-gfx/claw-wujie-gfx.sh" tools | tee "$t/tools2"; grep -q "up to date" "$t/tools2"
+          if bash "$t/claw-gfx/claw-wujie-gfx.sh" gfx-current; then echo "gfx-current true with no stamp"; exit 1; fi
+          sudo rm -f /usr/local/bin/clawpad /usr/local/share/claw/tools.sha
           sudo launchctl bootout system/com.claw.reports || true
-          echo "RESULT: reports job installed, both reports written by root"
+          echo "RESULT: reports job installed, both reports written by root, crash report summarised, tools updater idempotent"

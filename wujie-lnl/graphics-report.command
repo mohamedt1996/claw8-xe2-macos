@@ -12,6 +12,17 @@ O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/nu
   echo "== System Profiler"; system_profiler SPDisplaysDataType 2>/dev/null
   echo "== kernel log, last 24 h (IntelXe, NMX, guard)"
   log show --last 24h --style compact --predicate 'eventMessage CONTAINS[c] "IntelXe" OR eventMessage CONTAINS[c] "NMX" OR eventMessage CONTAINS[c] "guard:"' 2>/dev/null | tail -400
+  bt=$(sysctl -n kern.boottime 2>/dev/null | sed 's/.*sec = \([0-9]*\).*/\1/')
+  echo "== this boot, first driver lines (IntelXe, NMX, guard)"
+  [ -n "$bt" ] && log show --start "$(date -r "$bt" '+%Y-%m-%d %H:%M:%S')" --style compact --predicate 'eventMessage CONTAINS[c] "IntelXe" OR eventMessage CONTAINS[c] "NMX" OR eventMessage CONTAINS[c] "guard:"' 2>/dev/null | head -300
+  echo "== WindowServer crash reports (newest 4): reason, Apple's crash note, crashed thread"
+  for f in $(ls -t /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips 2>/dev/null | head -4); do
+    echo "-- $(basename "$f")"
+    j=$(tr -d '\n' < "$f")
+    for k in exception termination asi; do echo "$j" | grep -o "\"$k\" *: *{[^}]*}" | head -1 | cut -c1-1500; done
+    echo "$j" | grep -o '"faultingThread" *: *[0-9]*' | head -1
+    echo "$j" | grep -o '"symbol" *: *"[^"]*"' | head -40 | sed 's/"symbol" *: *//' | tr '\n' ' '; echo
+  done
   echo "== WindowServer / Metal errors, last 24 h"
   log show --last 24h --style compact --predicate '(process == "WindowServer" OR eventMessage CONTAINS[c] "MTL") AND messageType == error' 2>/dev/null | tail -150
 } > "$O" 2>&1

@@ -11,7 +11,9 @@
 #                                              index, no sleep image or sleep, no Time Machine, less transparency);
 #                                              rebuilds the Auxiliary Kernel Collection; EFI -> "display"
 #   sudo ./claw-wujie-gfx.sh install --accel   the same, EFI -> "accel" straight away
+#   sudo ./claw-wujie-gfx.sh install --keep-mode   the same, EFI mode left as it is (unless it is safe)
 #   sudo ./claw-wujie-gfx.sh mode safe|display|accel
+#   ./claw-wujie-gfx.sh gfx-current           exit 0 when the installed graphics part is the stick's
 #   sudo ./claw-wujie-gfx.sh tools             newer clawpad and ClawKeyboard from the stick (nothing if up to date)
 #   sudo ./claw-wujie-gfx.sh reports           a boot job that saves the USB and graphics reports to CLAWMAC/reports
 #   sudo ./claw-wujie-gfx.sh uninstall         removes the /Library part, EFI -> "safe"
@@ -26,11 +28,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 APPLE=7C436110-AB2A-4BBB-A880-FE41995C9F82
 PB=/usr/libexec/PlistBuddy     # reads; writes go through plutil -replace (values with spaces)
 KEXTS="IntelXeFB.kext NMXAccel.kext NMXAGDC.kext"
-EFIARG=""; ACCEL=no
+EFIARG=""; ACCEL=no; KEEP=no
 CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
-while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;;
+while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
 ok()   { printf '  ok    %s\n' "$*"; }
@@ -156,8 +158,9 @@ aux_kc() {
 }
 
 TOOLS_STAMP=/usr/local/share/claw/tools.sha
-tools_sum() { cat "$HERE/clawpad" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
-install_tools() {   # clawpad + ClawKeyboard; without "force" only when the stick has newer ones than the last install
+gfx_sum() { cat "$HERE/SOURCES.txt" "$HERE/claw-wujie-gfx.sh" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
+tools_sum() { cat "$HERE/clawpad" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" "$HERE/../graphics-report.command" "$HERE/../usb-report.command" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
+install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" only when the stick has newer ones than the last install
 	local sum; sum=$(tools_sum)
 	if [ "${1:-}" != force ] && [ -f "$TOOLS_STAMP" ] && [ "$(cat "$TOOLS_STAMP")" = "$sum" ]; then
 		ok "controller tool and on-screen keyboard up to date"; return 0
@@ -170,6 +173,7 @@ install_tools() {   # clawpad + ClawKeyboard; without "force" only when the stic
 		ok "/usr/local/bin/clawpad (controller mode: clawpad xinput|desktop|toggle)"
 	fi
 	install_keyboard
+	install_reports
 	[ "${1:-}" = force ] || warn "if the on-screen keyboard stops typing: Privacy & Security > Accessibility, turn ClawKeyboard off and on"
 	mkdir -p "$(dirname "$TOOLS_STAMP")"; echo "$sum" > "$TOOLS_STAMP"
 }
@@ -283,6 +287,7 @@ install_lib() {
 		(cd "$HERE" && grep -E '^[0-9a-f]{64}  ' SOURCES.txt | tr '\\' '/' | shasum -a 256 -c --quiet) || die "payload checksums (SOURCES.txt) do not match"
 		ok "payload checksums"
 	fi
+	mkdir -p /usr/local/share/claw; gfx_sum > /usr/local/share/claw/gfx.sha
 	echo "== /Library/Extensions"
 	for k in $KEXTS; do
 		rm -rf "/Library/Extensions/$k"
@@ -308,7 +313,6 @@ install_lib() {
 	/usr/bin/codesign -f -s - /Library/GPUBundles/NVMTLDriverLib.bundle >/dev/null 2>&1 || warn "codesign NVMTLDriverLib.bundle"
 	ok "/Library/GPUBundles/NVMTLDriverLib.bundle + nvmtl"
 	install_tools force
-	install_reports
 	install_display
 	tune_macos
 	echo "== Auxiliary Kernel Collection"
@@ -332,7 +336,8 @@ status) status;;
 install)
 	need_root; gpu_check
 	install_lib
-	efi_mount; if [ $ACCEL = yes ]; then set_mode accel; else set_mode display; fi; efi_unmount
+	if [ $KEEP = yes ] && ! grep -q -- '-intelxefb_off' <<<"$(nvram boot-args 2>/dev/null)"; then ok "EFI mode kept"
+	else efi_mount; if [ $ACCEL = yes ]; then set_mode accel; else set_mode display; fi; efi_unmount; fi
 	echo
 	echo "Next:"
 	echo "  1. System Settings > Privacy & Security: if blocked system software (NMXAccel/NMXAGDC) is listed, click Allow."
@@ -348,6 +353,7 @@ mode)
 	;;
 reports) need_root; install_reports;;
 tools) need_root; install_tools;;
+gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
 *) sed -n '2,18p' "$0"; exit 2;;
 esac
