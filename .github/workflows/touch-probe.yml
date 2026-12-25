@@ -188,7 +188,7 @@ jobs:
           [ "$(plutil -extract accessibilitySettings.virtualKeyboardOnOff raw "$d/Library/Preferences/com.apple.loginwindow.plist")" = true ]
           [ "$(plutil -extract accessibilitySettings.AssistiveControlType raw "$d/Library/Preferences/com.apple.loginwindow.plist")" = 2 ]
           e=$(mktemp -d); mkdir -p "$e/Library/Preferences" "$e/private/var"
-          defaults write "$e/Library/Preferences/com.apple.loginwindow" lastUserName mohamed
+          python3 -c "import plistlib,sys; plistlib.dump({'lastUserName':'mohamed'}, open(sys.argv[1],'wb'), fmt=plistlib.FMT_BINARY)" "$e/Library/Preferences/com.apple.loginwindow.plist"
           CLAW_DATA=$e sh wujie-lnl/login-keyboard.command
           plutil -p "$e/Library/Preferences/com.apple.loginwindow.plist"
           [ "$(plutil -extract lastUserName raw "$e/Library/Preferences/com.apple.loginwindow.plist")" = mohamed ]
