@@ -327,7 +327,7 @@ jobs:
           name: ClawMacSetup
       - name: Release wujie-lnl-latest
         run: |
-          notes="Built from ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: AirportItlwm with BE201 support (Eric-AirportItlwm), ClawPad.kext, clawpad and ClawKeyboard.app for the MSI Claw 8 AI+, and ClawMacSetup.exe (run it on the Claw in Windows: it builds the macOS USB stick or SSD). Untested on hardware."
+          notes="Built from ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: AirportItlwm with BE201 support (Eric-AirportItlwm), ClawPad.kext, clawpad and ClawKeyboard.app for the MSI Claw 8 AI+, and ClawMacSetup.exe (run it on the Claw in Windows: it builds the macOS USB stick or SSD). What works on a real Claw: see the README on the wujie-lnl branch."
           gh release view wujie-lnl-latest >/dev/null 2>&1 || \
             gh release create wujie-lnl-latest --prerelease --title "Claw Wi-Fi and controller kexts (wujie-lnl, latest build)" --notes "$notes"
           b=${GITHUB_SHA::7}; cp ClawMacSetup.exe "ClawMacSetup-$b.exe"     # a name per build: no mix-up with an older download
