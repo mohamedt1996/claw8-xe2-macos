@@ -225,6 +225,8 @@ function Copy-InstallStarters([string]$root) {   # the offline install's script,
     Copy-Item (Join-Path $WujieDir 'new-serial.command') (Join-Path $root 'New serial.command')        # fresh SMBIOS serial from macOS
     Copy-Item (Join-Path $WujieDir 'claw-sound.command') (Join-Path $root 'Claw Sound.command')       # next AppleALC layout
     Copy-Item (Join-Path $WujieDir 'claw-sound.command') (Join-Path $root 'Claw Sound back.command')  # previous one
+    Copy-Item (Join-Path $WujieDir 'controller-mouse.command') (Join-Path $root 'Controller mouse.command')      # sticks = pointer
+    Copy-Item (Join-Path $WujieDir 'controller-gamepad.command') (Join-Path $root 'Controller gamepad.command')  # games
     Remove-Item (Join-Path $root 'Install macOS.command') -ErrorAction SilentlyContinue   # an earlier build's; Terminal didn't open it
     Repair-MacScripts $root
 }
@@ -272,6 +274,11 @@ function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args
     $g = Join-Path $root 'claw-gfx'
     if (Test-Path (Join-Path $g 'claw-wujie-gfx.sh')) {      # newer graphics installer; checksum list with macOS paths
         Copy-Item (Join-Path $WujieDir 'claw-wujie-gfx.sh') $g
+        if (Test-Path (Join-Path $x 'clawpad')) { Copy-Item (Join-Path $x 'clawpad') $g -Force }   # 'Claw Setup' installs newer ones
+        if (Test-Path (Join-Path $x 'ClawKeyboard.app')) {
+            Remove-Item (Join-Path $g 'ClawKeyboard.app') -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $x 'ClawKeyboard.app') $g -Recurse
+        }
         $src = Join-Path $g 'SOURCES.txt'
         if (Test-Path $src) { [IO.File]::WriteAllText($src, ([IO.File]::ReadAllText($src) -replace '\\', '/')) }
     }

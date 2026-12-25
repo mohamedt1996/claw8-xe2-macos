@@ -236,6 +236,10 @@ jobs:
           if (-not (Test-Path "$env:USERPROFILE\ClawMac\acpi\inventory.txt")) { throw 'hardware report not saved' }
           if (-not (Test-Path "$env:USERPROFILE\ClawMac\acpi\macos\ClawModes.txt")) { throw 'hardware report did not pick up the drive (macos\ClawModes.txt)' }
           if (-not (Test-Path ([IO.Path]::Combine([Environment]::GetFolderPath('Desktop'), 'ClawMac-report.zip')))) { throw 'no ClawMac-report.zip on the Desktop' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zn = [IO.Compression.ZipFile]::OpenRead([IO.Path]::Combine([Environment]::GetFolderPath('Desktop'), 'ClawMac-report.zip')).Entries.FullName
+          if ($zn -match 'MSDM') { throw 'ClawMac-report.zip holds MSDM.aml (Windows product key)' }
+          if (Test-Path "$env:USERPROFILE\ClawMac\acpi\MSDM.aml") { throw 'MSDM.aml saved (Windows product key)' }
           # Apply with the Wi-Fi test ticked: drive updated without erasing, options in every mode
           if ((Get-Content "${c}:\EFI\OC\ClawModes.txt") -notcontains 'extra=alcid=13 itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options (and the sound layout) not in ClawModes.txt' }
           if ($cfg -notmatch 'clawpadmode=xinput alcid=13 itlbzcore=92 itlwm_log=1') { throw 'Wi-Fi options (and the sound layout) not in boot-args' }
@@ -246,7 +250,10 @@ jobs:
           & $env:CLAWMAC_PYTHON -c "import plistlib,sys; c=plistlib.load(open(sys.argv[1],'rb')); e=[x for x in c['Kernel']['Add'] if x['BundlePath']=='ClawUSBMap.kext']; i=[x['BundlePath'] for x in c['Kernel']['Add']].index('ClawUSBMap.kext'); assert e[0]['Enabled'] and c['Kernel']['Add'][i-1]['BundlePath']=='USBToolBox.kext', e" "${c}:\EFI\OC\config.plist"
           if ($LASTEXITCODE) { throw 'ClawUSBMap.kext not enabled after USBToolBox in config.plist' }
           if (-not (Test-Path "${c}:\EFI\BOOT\BOOTx64.efi")) { throw 'boot file gone after the update' }
-          foreach ($f in 'install-macos.command', 'i', 'Install macOS.terminal', 'wifi-report.command', 'usb-report.command', 'USB report.terminal', 'Claw Sound.command', 'Claw Sound back.command', 'New serial.command', 'tools\macserial', 'finish-setup.command', 'Finish setup.terminal', 'login-keyboard.command', 'Login keyboard.terminal', 'graphics-report.command', 'Graphics report.terminal') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
+          if (-not (Test-Path "${c}:\EFI\OC\ACPI\SSDT-PTSWAK.aml") -or $cfg -notmatch 'SSDT-PTSWAK') { throw 'no shutdown fix (SSDT-PTSWAK) on the drive' }
+          if ((Get-Content "${c}:\EFI\OC\ClawModes.txt") -match '^accel=.*-intelxefb_pipeb') { throw 'accel mode still has -intelxefb_pipeb' }
+          foreach ($f in 'claw-gfx\clawpad', 'claw-gfx\ClawKeyboard.app\Contents\MacOS\ClawKeyboard', 'EFI\OC\Kexts\ClawPad.kext\Contents\MacOS\ClawPad') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
+          foreach ($f in 'install-macos.command', 'i', 'Install macOS.terminal', 'wifi-report.command', 'usb-report.command', 'USB report.terminal', 'Claw Sound.command', 'Claw Sound back.command', 'New serial.command', 'tools\macserial', 'finish-setup.command', 'Finish setup.terminal', 'login-keyboard.command', 'Login keyboard.terminal', 'graphics-report.command', 'Graphics report.terminal', 'Controller mouse.command', 'Controller gamepad.command') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
           if ((Get-Content -Raw "${c}:\claw-gfx\SOURCES.txt") -match '\\') { throw 'claw-gfx\SOURCES.txt has Windows paths (macOS shasum cannot read them)' }
           if (-not (Select-String -Path "${c}:\claw-gfx\SOURCES.txt" -Pattern '^[0-9a-f]{64}  Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/' -Quiet)) { throw 'SOURCES.txt lists no MacOS executables' }
           # New serial: the drive's serial differs from the one made, and the old one is saved

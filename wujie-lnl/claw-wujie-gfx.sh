@@ -12,6 +12,7 @@
 #                                              rebuilds the Auxiliary Kernel Collection; EFI -> "display"
 #   sudo ./claw-wujie-gfx.sh install --accel   the same, EFI -> "accel" straight away
 #   sudo ./claw-wujie-gfx.sh mode safe|display|accel
+#   sudo ./claw-wujie-gfx.sh tools             newer clawpad and ClawKeyboard from the stick (nothing if up to date)
 #   sudo ./claw-wujie-gfx.sh reports           a boot job that saves the USB and graphics reports to CLAWMAC/reports
 #   sudo ./claw-wujie-gfx.sh uninstall         removes the /Library part, EFI -> "safe"
 #   --efi <diskXsY | /Volumes/...>             the EFI to edit (default: the one OpenCore booted from)
@@ -154,6 +155,25 @@ aux_kc() {
 	fi
 }
 
+TOOLS_STAMP=/usr/local/share/claw/tools.sha
+tools_sum() { cat "$HERE/clawpad" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
+install_tools() {   # clawpad + ClawKeyboard; without "force" only when the stick has newer ones than the last install
+	local sum; sum=$(tools_sum)
+	if [ "${1:-}" != force ] && [ -f "$TOOLS_STAMP" ] && [ "$(cat "$TOOLS_STAMP")" = "$sum" ]; then
+		ok "controller tool and on-screen keyboard up to date"; return 0
+	fi
+	if [ -f "$HERE/clawpad" ]; then
+		mkdir -p /usr/local/bin
+		install -o root -g wheel -m 755 "$HERE/clawpad" /usr/local/bin/clawpad
+		xattr -c /usr/local/bin/clawpad 2>/dev/null || true
+		/usr/bin/codesign -f -s - /usr/local/bin/clawpad >/dev/null 2>&1 || true
+		ok "/usr/local/bin/clawpad (controller mode: clawpad xinput|desktop|toggle)"
+	fi
+	install_keyboard
+	[ "${1:-}" = force ] || warn "if the on-screen keyboard stops typing: Privacy & Security > Accessibility, turn ClawKeyboard off and on"
+	mkdir -p "$(dirname "$TOOLS_STAMP")"; echo "$sum" > "$TOOLS_STAMP"
+}
+
 KB_AGENT=/Library/LaunchAgents/io.github.mohamedt1996.clawkeyboard.plist
 console_uid() { stat -f %u /dev/console 2>/dev/null; }
 install_keyboard() {
@@ -184,7 +204,7 @@ PL
 uninstall_keyboard() {
 	local u; u=$(console_uid)
 	[ -f "$KB_AGENT" ] && [ -n "$u" ] && launchctl bootout "gui/$u" "$KB_AGENT" >/dev/null 2>&1
-	rm -rf /Applications/ClawKeyboard.app "$KB_AGENT"
+	rm -rf /Applications/ClawKeyboard.app "$KB_AGENT"; rm -f "$TOOLS_STAMP"
 }
 
 OVR=/Library/Displays/Contents/Resources/Overrides
@@ -287,14 +307,7 @@ install_lib() {
 		-exec chmod 755 {} \; -exec /usr/bin/codesign -f -s - {} \; >/dev/null 2>&1
 	/usr/bin/codesign -f -s - /Library/GPUBundles/NVMTLDriverLib.bundle >/dev/null 2>&1 || warn "codesign NVMTLDriverLib.bundle"
 	ok "/Library/GPUBundles/NVMTLDriverLib.bundle + nvmtl"
-	if [ -f "$HERE/clawpad" ]; then
-		mkdir -p /usr/local/bin
-		install -o root -g wheel -m 755 "$HERE/clawpad" /usr/local/bin/clawpad
-		xattr -c /usr/local/bin/clawpad 2>/dev/null || true
-		/usr/bin/codesign -f -s - /usr/local/bin/clawpad >/dev/null 2>&1 || true
-		ok "/usr/local/bin/clawpad (controller mode: clawpad xinput|desktop|toggle)"
-	fi
-	install_keyboard
+	install_tools force
 	install_reports
 	install_display
 	tune_macos
@@ -334,6 +347,7 @@ mode)
 	if [ "$MODE" != safe ] && [ ! -d /Library/Extensions/IntelXeFB.kext ]; then warn "IntelXeFB.kext is not installed: run install first"; fi
 	;;
 reports) need_root; install_reports;;
+tools) need_root; install_tools;;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
 *) sed -n '2,18p' "$0"; exit 2;;
 esac

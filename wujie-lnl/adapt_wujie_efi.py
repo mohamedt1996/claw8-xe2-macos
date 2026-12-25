@@ -52,10 +52,12 @@ BASE_ARGS = ("-v keepsyms=1 debug=0x100 "
              "hpmd3npu=1 hpmd3ish=1 "                         # HybridPM: NPU and ISH to D3 when idle
              "-vi2c-force-polling "                           # VoodooI2C without GPIO interrupts (Wujie)
              "-btlfxallowanyaddr -s0ixd3")                    # BlueToolFixup; S0ixStandby D3hot -> D0 rescue
-GFX_COMMON = "-intelxe_allow_lnl amfi_get_out_of_my_way=0x1 -intelxefb_pipeb nmxheads=1 -intelxe_nodispboost"
+GFX_COMMON = "-intelxe_allow_lnl amfi_get_out_of_my_way=0x1 nmxheads=1 -intelxe_nodispboost"
+# -intelxefb_pipeb (Type-C screen, second framebuffer) only in display: in accel on a real Claw (2026-12-25) NMXAccel
+# found a framebuffer that "would not describe its scanout" (not lit) and WindowServer restarted every 10 s
 MODE_ARGS = {
     "safe": "-intelxefb_off clawpadmode=desktop",          # controller = pointer + keys in the installer (ClawPadMode)
-    "display": GFX_COMMON + " -intelxe_noaccel -intelxe_nometal clawpadmode=xinput",
+    "display": GFX_COMMON + " -intelxefb_pipeb -intelxe_noaccel -intelxe_nometal clawpadmode=xinput",
     "accel": GFX_COMMON + " -nmxkeepmetal nmxgamma=1 intelxe_surfvram=2 intelxe_sys_flat_ccs=2 clawpadmode=xinput",
 }
 MODE_KEXTS = {"IntelXe.kext": ("display", "accel"),       # Kernel > Add entries that follow the mode
@@ -309,6 +311,7 @@ def build_efi(a):
         p.update(h)
         patches.append(p)
     cfg["ACPI"]["Patch"] = patches
+    add_ptswak(cfg, acpi_dir, notes, warns, claw_acpi.find(tables, "DSDT")[0].data)
     notes.append(f"ACPI: {len(hidden)} hidden-processor renames from the Claw's tables (Wujie: PR08-PR47 in its "
                  "DSDT); dropped the Wujie H_EC/LID0/BAT0 renames")
 
@@ -576,6 +579,30 @@ def add_usbmap(cfg, kexts, notes):
     notes.append("USB map: ClawUSBMap.kext added, switched off")
 
 
+PTS_FIND = b"_PTS\x01"          # Method (_PTS, 1, NotSerialized) name + flags
+PTS_REPL = b"ZPTS\x01"
+
+
+def add_ptswak(cfg, acpi_dir, notes, warns, dsdt=None):
+    """SSDT-PTSWAK + "_PTS to ZPTS": clears the XHCI's PME enable before S5 so the Claw powers off after Shut down."""
+    if dsdt is not None:
+        if dsdt.count(PTS_FIND) != 1 or b"XHCI" not in dsdt or b"ZPTS" in dsdt:
+            warns.append("shutdown fix not added: the Claw's DSDT has no single _PTS method or no XHCI device")
+            return
+    shutil.copy2(os.path.join(HERE, "acpi", "SSDT-PTSWAK.aml"), acpi_dir)
+    add = cfg["ACPI"]["Add"]
+    if not any(e.get("Path") == "SSDT-PTSWAK.aml" for e in add):
+        add.append({"Comment": "[claw] power off after Shut down: clear the XHCI PME enable before S5 (macOS only)",
+                    "Enabled": True, "Path": "SSDT-PTSWAK.aml"})
+    pat = cfg["ACPI"]["Patch"]
+    if not any(p.get("Find") == PTS_FIND for p in pat):
+        pat.append({"Base": "", "BaseSkip": 0, "Comment": "[claw] _PTS to ZPTS (for SSDT-PTSWAK)", "Count": 1,
+                    "Enabled": True, "Find": PTS_FIND, "Limit": 0, "Mask": b"", "OemTableId": bytes(8),
+                    "Replace": PTS_REPL, "ReplaceMask": b"", "Skip": 0, "TableLength": 0,
+                    "TableSignature": b"DSDT"})
+    notes.append("ACPI: shutdown fix (SSDT-PTSWAK, _PTS to ZPTS)")
+
+
 def mark_tethering(kexts, notes):
     """HoRNDIS (Android USB tethering) without OSBundleRequired may not load in the installer/recovery."""
     hp = os.path.join(kexts, "HoRNDIS.kext", "Contents", "Info.plist")
@@ -630,14 +657,27 @@ def update_drive(a):
     if not os.path.isdir(os.path.join(a.extra_kexts, "AirportItlwm.kext")):
         die("no AirportItlwm.kext in " + a.extra_kexts)
     add_wifi(cfg, kexts, a.extra_kexts, notes, warns)
+    pad = os.path.join(a.extra_kexts, "ClawPad.kext")
+    if os.path.isdir(pad) and any(e["BundlePath"] == "ClawPad.kext" for e in cfg["Kernel"]["Add"]):
+        shutil.rmtree(os.path.join(kexts, "ClawPad.kext"), ignore_errors=True)
+        shutil.copytree(pad, os.path.join(kexts, "ClawPad.kext"))
+        notes.append("controller: ClawPad.kext refreshed")
     mark_tethering(kexts, notes)
     add_usbmap(cfg, kexts, notes)
+    add_ptswak(cfg, os.path.join(oc, "ACPI"), notes, warns)
     mp = os.path.join(oc, "ClawModes.txt")          # a drive from before the USB map: its line, off
     if os.path.isfile(mp):
         text = open(mp, newline="").read()
         if "kext.ClawUSBMap.kext=" not in text:
-            with open(mp, "a", newline="\n") as f:
-                f.write(("" if text.endswith("\n") else "\n") + "kext.ClawUSBMap.kext=\n")
+            text += ("" if text.endswith("\n") else "\n") + "kext.ClawUSBMap.kext=\n"
+        lines = text.split("\n")                    # accel without the second framebuffer (see GFX_COMMON)
+        for i, ln in enumerate(lines):
+            if ln.startswith("accel=") and "-intelxefb_pipeb" in ln.split():
+                lines[i] = "accel=" + " ".join(x for x in ln[6:].split() if x != "-intelxefb_pipeb")
+                notes.append("accel mode: without the second framebuffer (-intelxefb_pipeb)")
+        if "\n".join(lines) != open(mp, newline="").read():
+            with open(mp, "w", newline="\n") as f:
+                f.write("\n".join(lines))
     shutil.copy2(cp, cp + ".bak-update")
     save_plist(cfg, cp)
     for n in notes:

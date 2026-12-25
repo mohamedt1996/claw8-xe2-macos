@@ -9,6 +9,7 @@ echo
 if [ -d /Library/Extensions/IntelXeFB.kext ]; then
 	sudo bash "$G" status
 	[ -f /Library/LaunchDaemons/com.claw.reports.plist ] || sudo bash "$G" reports
+	sudo bash "$G" tools
 	echo
 	read -r -p "Reinstall the Claw drivers? [y/N] " a
 	case $a in [yY]*) sudo bash "$G" install;; esac

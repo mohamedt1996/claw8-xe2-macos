@@ -56,6 +56,7 @@ foreach ($id in (@([ClawFw]::Ids()) + $dsdtId)) {      # the DSDT hangs off the 
     $sig = [Text.Encoding]::ASCII.GetString([BitConverter]::GetBytes($id))
     if ($seen[$sig]) { continue }      # Windows hands out the first table of each signature only
     $seen[$sig] = $true
+    if ($sig -eq 'MSDM') { Remove-Item (Join-Path $Out 'MSDM.aml') -ErrorAction SilentlyContinue; Write-Host '    MSDM   skipped (holds the Windows product key)'; continue }
     $b = [ClawFw]::Get($id)
     if (-not $b) { Write-Host "    [!]  $sig not readable" -ForegroundColor Yellow; continue }
     $f = Join-Path $Out "$sig.aml"
@@ -161,5 +162,6 @@ if ($cm) {
 } else { Write-Host '    (no CLAWMAC drive attached: no macOS reports added)' }
 $zip = Join-Path ([Environment]::GetFolderPath('Desktop')) 'ClawMac-report.zip'
 Remove-Item $zip -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $Out 'MSDM.aml') -ErrorAction SilentlyContinue      # never in the zip (Windows product key)
 Compress-Archive -Path (Join-Path $Out '*') -DestinationPath $zip -ErrorAction SilentlyContinue
 if (Test-Path $zip) { Write-Host "    [OK] $zip (attach this file)" -ForegroundColor Green }

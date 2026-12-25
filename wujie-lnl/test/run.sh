@@ -31,6 +31,7 @@ python3 -I - "$CFG" "$T/out/EFI/OC" <<'PY'
 import os, plistlib, sys
 c = plistlib.load(open(sys.argv[1], "rb")); oc = sys.argv[2]
 add = {e["Path"]: e["Enabled"] for e in c["ACPI"]["Add"]}
+assert add.get("SSDT-PTSWAK.aml") and [p for p in c["ACPI"]["Patch"] if p["Find"] == b"_PTS\x01" and p["Replace"] == b"ZPTS\x01"]
 assert add.get("APIC-Type0.aml") and "SSDT-USBX.aml" in add and "SSDT-EC-USBX.aml" not in add, add
 assert not any(p in add for p in ("SSDT-HECR2.aml", "SSDT-LIDW6.aml", "SSDT-ECW4.aml")), add
 hid = [p for p in c["ACPI"]["Patch"] if "Hide processor" in p["Comment"]]
@@ -81,6 +82,8 @@ echo "ok    firmware 92 kept through every mode switch"
 cp -R "$T/extra/AirportItlwm.kext" "$T/extra/AirportItlwm-26.0.kext"
 python3 -I "$HERE/../adapt_wujie_efi.py" mode --config "$CFG" safe >/dev/null
 printf 'extra=itlbzcore=92 itlwm_log=1\n' >> "$T/out/EFI/OC/ClawModes.txt"
+sed -i 's/^accel=-intelxe_allow_lnl /accel=-intelxe_allow_lnl -intelxefb_pipeb /' "$T/out/EFI/OC/ClawModes.txt"   # a drive from before 2026-12-25
+grep -q '^accel=.*-intelxefb_pipeb' "$T/out/EFI/OC/ClawModes.txt"
 python3 -I "$HERE/../adapt_wujie_efi.py" mode --config "$CFG" display >/dev/null
 python3 -I "$HERE/../adapt_wujie_efi.py" update --oc "$T/out/EFI/OC" --extra-kexts "$T/extra" >/dev/null
 python3 -I "$HERE/../adapt_wujie_efi.py" update --oc "$T/out/EFI/OC" --extra-kexts "$T/extra" >/dev/null   # twice: no duplicates
@@ -101,7 +104,11 @@ names = [e["BundlePath"] for e in c["Kernel"]["Add"]]
 assert len(u) == 1 and names[names.index("ClawUSBMap.kext") - 1] == "USBToolBox.kext" and os.path.isdir(os.path.join(oc, "Kexts/ClawUSBMap.kext")), u
 m = plistlib.load(open(os.path.join(oc, "Kexts/ClawUSBMap.kext/Contents/Info.plist"), "rb"))["IOKitPersonalities"]["XHCI-a87d"]
 assert m["IOPCIPrimaryMatch"] == "0xa87d8086" and len(m["IOProviderMergeProperties"]["ports"]) == 10, m
-print("ok    update of a made drive: both Wi-Fi builds by kernel, HoRNDIS in the installer, mode and Wi-Fi options kept, USB map added (off)")
+md = dict(l.split("=", 1) for l in open(os.path.join(oc, "ClawModes.txt")) if "=" in l and not l.startswith("#"))
+assert "-intelxefb_pipeb" not in md["accel"].split() and "-intelxefb_pipeb" in md["display"].split(), md
+assert [e for e in c["ACPI"]["Add"] if e["Path"] == "SSDT-PTSWAK.aml"] and os.path.isfile(os.path.join(oc, "ACPI/SSDT-PTSWAK.aml"))
+assert len([p for p in c["ACPI"]["Patch"] if p["Find"] == b"_PTS\x01"]) == 1
+print("ok    update of a made drive: both Wi-Fi builds by kernel, HoRNDIS in the installer, mode and Wi-Fi options kept, USB map added (off), accel without pipe B, shutdown fix")
 PY
 # USB map: off on a new drive; the ClawModes line turns it on in every mode
 python3 -I - "$CFG" <<'PY'

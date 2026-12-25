@@ -198,6 +198,9 @@ final class App: NSObject, NSApplicationDelegate {
         autoItem.state = autoShow ? .on : .off
         if hotKeyCode >= 0 { m.addItem(withTitle: "Quick-settings button shows or hides it", action: nil, keyEquivalent: "").isEnabled = false }
         m.addItem(.separator())
+        m.addItem(withTitle: "Controller: mouse and keyboard", action: #selector(padDesktop), keyEquivalent: "").target = self
+        m.addItem(withTitle: "Controller: gamepad (for games)", action: #selector(padGamepad), keyEquivalent: "").target = self
+        m.addItem(.separator())
         m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         status.menu = m
 
@@ -255,6 +258,27 @@ final class App: NSObject, NSApplicationDelegate {
     func hide() { hideWork?.cancel(); panel.orderOut(nil); keyboard.layer_ = 0; keyboard.shift = false }
     @objc func showFromMenu() { hiddenByUser = false; show() }
     @objc func hideFromMenu() { hiddenByUser = true; hide() }
+    // The controller's firmware mode, through /usr/local/bin/clawpad (claw-wujie-gfx.sh installs it). The first switch
+    // asks for Input Monitoring for ClawKeyboard; the controller reconnects after each switch.
+    @objc func padDesktop() { clawpad("desktop") }
+    @objc func padGamepad() { clawpad("xinput") }
+    func clawpad(_ mode: String) {
+        let tool = "/usr/local/bin/clawpad"
+        guard FileManager.default.isExecutableFile(atPath: tool) else {
+            alert("clawpad is not installed", "Double-click \"Claw Setup\" on CLAWMAC once; it installs the controller tool."); return
+        }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: tool); p.arguments = [mode]
+        let err = Pipe(); p.standardError = err; p.standardOutput = Pipe()
+        do { try p.run() } catch { alert("Could not switch the controller", "\(error)"); return }
+        p.waitUntilExit()
+        if p.terminationStatus != 0 {
+            let msg = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            alert("Could not switch the controller", msg.isEmpty ? "System Settings > Privacy & Security > Input Monitoring: turn on ClawKeyboard, then try again." : msg)
+        }
+    }
+    func alert(_ title: String, _ text: String) {
+        let a = NSAlert(); a.messageText = title; a.informativeText = text; NSApp.activate(ignoringOtherApps: true); a.runModal()
+    }
     @objc func toggleAuto() { autoShow.toggle(); autoItem.state = autoShow ? .on : .off }
 
     @objc func appActivated(_ n: Notification) {

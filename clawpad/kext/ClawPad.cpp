@@ -7,6 +7,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/usb/StandardUSB.h>
 #include <libkern/OSByteOrder.h>
+#include <libkern/OSAtomic.h>
 
 #define LOG(fmt, ...) IOLog("ClawPad: " fmt "\n", ##__VA_ARGS__)
 
@@ -284,6 +285,11 @@ IOService *ClawPadMode::probe(IOService *provider, SInt32 *score)
 	if (pid != kPidXInput && pid != kPidDInput && pid != kPidDesktop)
 		return nullptr;
 	if (numberProp(provider, kIOHIDMaxOutputReportSizeKey) < 64)      // not the configuration interface
+		return nullptr;
+	// Once per boot: the first time the controller shows up. After that `clawpad desktop|xinput` (ClawKeyboard's menu)
+	// owns the mode; without this the boot-arg switched the reconnected controller straight back.
+	static volatile UInt32 seen = 0;
+	if (!OSCompareAndSwap(0, 1, &seen))
 		return nullptr;
 	bool desktop = !strncmp(want, "desktop", sizeof(want));
 	bool xinput = !strncmp(want, "xinput", sizeof(want));

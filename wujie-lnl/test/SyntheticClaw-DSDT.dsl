@@ -272,7 +272,10 @@ DefinitionBlock ("", "DSDT", 2, "MSI_NB", "MEGABOOK", 0x01072009)
                 }
             }
             Device (SBUS) { Name (_ADR, 0x001F0004) }
+            Device (XHCI) { Name (_ADR, 0x00140000) }
         }
         Device (PEPD) { Name (_HID, "INT33A1") Name (_CID, EisaId ("PNP0D80")) }
     }
+    Name (SLPT, Zero)
+    Method (_PTS, 1, NotSerialized) { SLPT = Arg0 }
 }

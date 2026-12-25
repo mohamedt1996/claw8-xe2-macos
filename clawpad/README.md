@@ -25,7 +25,7 @@ clawpad toggle     # desktop <-> xinput; bind it to a Shortcuts action or a hot 
 macOS asks for **Input Monitoring** permission for Terminal the first time. The controller reconnects after a switch.
 
 **At boot**, ClawPad.kext also sets the controller's mode from the boot-arg `clawpadmode=desktop|xinput`
-(`ClawPadMode`, same command). The `wujie-lnl` EFI sets `desktop` in its `safe` mode, so the sticks and buttons drive
+(`ClawPadMode`, same command), once per boot, so a later `clawpad` switch stays. The `wujie-lnl` EFI sets `desktop` in its `safe` mode, so the sticks and buttons drive
 the pointer in the macOS installer without a keyboard, and `xinput` in `display`/`accel`. If the controller is still a
 mouse when you next boot Windows (after a `safe` boot), switch it back in MSI Center or boot macOS once in `display`.
 
