@@ -96,6 +96,7 @@ bool ClawPad::start(IOService *provider)
 		teardown();
 		return false;
 	}
+	startRequest();     // after the read is queued, as xpad does
 	registerService();
 	if (ifd) {
 		setProperty("ClawPadInterface", ifd->bInterfaceNumber, 8);
@@ -204,10 +205,48 @@ IOReturn ClawPad::queueRead()
 {
 	if (fStopping || !fIn || !fInBuf)
 		return kIOReturnNotReady;
+	fPending = true;
 	IOReturn r = fIn->io(fInBuf, (uint32_t)fInBuf->getCapacity(), &fInDone, 0);
-	if (r != kIOReturnSuccess)
+	if (r != kIOReturnSuccess) {
+		fPending = false;
 		LOG("read not queued: 0x%08x", r);
+		setProperty("ClawPadQueueError", (uint64_t)r, 32);
+	} else if (++fQueued <= 2 || (fQueued & 1023) == 0) {
+		setProperty("ClawPadReadsQueued", fQueued, 32);
+	}
 	return r;
+}
+
+// Linux xpad (xpad_start_input): "Some third-party controllers Xbox 360-style controllers require this message to
+// finish initialization": vendor IN request 0x01, wValue 0x100, wIndex 0, 20 bytes, to the interface; a failure is
+// only a warning there. 0db0:1901 is in xpad's table as XTYPE_XBOX360. His b96354a: no read ever completed.
+IOReturn ClawPad::startRequest()
+{
+	if (fStopping || !fIntf)
+		return kIOReturnNotReady;
+	uint8_t buf[20] = {};
+	StandardUSB::DeviceRequest req;
+	req.bmRequestType = 0xC1;                                // device to host, vendor, interface
+	req.bRequest = 0x01;
+	req.wValue = 0x0100;
+	req.wIndex = 0x0000;
+	req.wLength = sizeof(buf);
+	uint32_t done = 0;
+	IOReturn r = fIntf->deviceRequest(req, buf, done, 100);
+	LOG("start request: 0x%08x (%u bytes)", r, done);
+	setProperty("ClawPadStartRequest", (uint64_t)r, 32);
+	setProperty("ClawPadStartRequestBytes", done, 32);
+	return r;
+}
+
+IOReturn ClawPad::restartInput()
+{
+	if (fStopping)
+		return kIOReturnNotReady;
+	fErrors = 0;
+	removeProperty("ClawPadInputStopped");
+	startRequest();
+	return fPending ? kIOReturnSuccess : queueRead();
 }
 
 void ClawPad::readDone(void *owner, void *param, IOReturn status, uint32_t bytes)
@@ -217,12 +256,18 @@ void ClawPad::readDone(void *owner, void *param, IOReturn status, uint32_t bytes
 
 void ClawPad::handleRead(IOReturn status, uint32_t bytes)
 {
-	if (fStopping || status == kIOReturnAborted || status == kIOReturnNotResponding || status == kIOReturnNoDevice)
+	fPending = false;
+	if (fStopping || status == kIOReturnNoDevice) {
+		if (!fStopping)
+			setProperty("ClawPadInputStopped", "device gone");
 		return;
+	}
+	// Aborted and NotResponding no longer end input for the rest of the boot (b96354a): counted with the other errors
 	if (++fReads == 1 || (fReads & 1023) == 0)
 		setProperty("ClawPadReads", fReads, 32);                   // completions of the interrupt read, any kind
 	if (status != kIOReturnSuccess) {
 		setProperty("ClawPadLastReadError", (uint64_t)status, 32);
+		setProperty("ClawPadReadErrors", fErrors + 1, 32);
 		if (++fErrors > kMaxErrors) {
 			setProperty("ClawPadInputStopped", "too many read errors");
 			LOG("too many read errors (last 0x%08x), stopping input", status);
@@ -314,6 +359,8 @@ IOReturn ClawPad::setProperties(OSObject *properties)
 	OSDictionary *d = OSDynamicCast(OSDictionary, properties);
 	if (OSData *l = d ? OSDynamicCast(OSData, d->getObject("ClawPadLight")) : nullptr)
 		return sendLight(l);
+	if (d && d->getObject("ClawPadRestart"))
+		return restartInput();
 	if (OSBoolean *b = d ? OSDynamicCast(OSBoolean, d->getObject("ClawPadPointer")) : nullptr) {
 		gPointerWanted = b->isTrue();
 		return setPointer(b->isTrue());
@@ -401,6 +448,7 @@ IOReturn ClawPad::setPointer(bool on)
 			return kIOReturnNoResources;
 		}
 	}
+	restartInput();     // also a second chance for a pad that sent nothing since boot
 	fAccX = fAccY = fAccW = fAccP = 0;
 	fPointerOn = true;
 	fTimer->setTimeoutMS(kPtrTickMS);

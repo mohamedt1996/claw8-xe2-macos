@@ -32,7 +32,10 @@ class ClawPad : public IOService {
 	Xbox360ControllerClass *fHid = nullptr;
 	volatile bool fStopping = false;
 	uint32_t fErrors = 0;
-	uint32_t fReads = 0;
+	uint32_t fReads = 0, fQueued = 0;
+	volatile bool fPending = false;           // an interrupt read is queued and not completed yet
+	IOReturn startRequest();                  // Linux xpad's vendor request some third-party 360 pads need to send input
+	IOReturn restartInput();                  // the start request again, and a read if none is pending
 	uint32_t fReports = 0, fOther = 0;     // input-state packets passed on, other packets (ioreg: ClawPadInputReports)
 	uint16_t fVendor = 0, fProduct = 0;
 	// Pointer mode: the sticks move the pointer through a second HID device (a plain mouse), made here in the kernel,
