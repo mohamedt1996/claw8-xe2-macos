@@ -1,0 +1,30 @@
+#!/bin/bash
+# Builds the Fingerprint (test) package: NativeTouchID (pinned) without the lock-screen keybag cache and without the
+# reader's delete-all tool. Out: $1/ClawMac-fingerprint (kext, ntidd, ntidctl, daemon plist, licences, SHA256SUMS).
+# macOS with Xcode (CI: macos-15-intel). Used by fingerprint.yml and wujie-lnl.yml.
+set -euo pipefail
+OUT=${1:?out dir}; W=${2:-$PWD/fp-work}
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/UPSTREAM"
+rm -rf "$W"; mkdir -p "$W"; cd "$W"
+git init -q ntid && git -C ntid fetch -q --depth 1 "$NTID_URL" "$NTID_COMMIT" && git -C ntid checkout -q FETCH_HEAD
+git -C ntid submodule update --init --depth 1 || true
+test "$(git -C ntid rev-parse HEAD)" = "$NTID_COMMIT"
+curl -fsSL --retry 3 -o lilu.zip "$LILU_SDK_URL"; echo "$LILU_SDK_SHA256  lilu.zip" | shasum -a 256 -c
+unzip -q lilu.zip -d lilu && cp -R lilu/Lilu.kext ntid/Lilu.kext
+git init -q ntid/MacKernelSDK && git -C ntid/MacKernelSDK fetch -q --depth 1 "$MKSDK_URL" "$MKSDK_COMMIT" && git -C ntid/MacKernelSDK checkout -q FETCH_HEAD
+python3 "$HERE/patch-no-keybag-cache.py" ntid
+(cd ntid && xcodebuild -project NativeTouchID.xcodeproj -alltargets -configuration Release ARCHS=x86_64 \
+  CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO SYMROOT="$PWD/build" | tail -20)
+R=ntid/build/Release; O=$OUT/ClawMac-fingerprint; rm -rf "$O"; mkdir -p "$O"
+cp -R "$R/NativeTouchID/NativeTouchID.kext" "$O/"; cp "$R/ntidd/ntidd" "$R/ntidctl/ntidctl" "$O/"
+cp ntid/NativeTouchID/daemon/com.lzhoang2801.ntidd.plist "$O/"
+cp ntid/LICENSE* "$O/" 2>/dev/null || true
+K="$O/NativeTouchID.kext/Contents/MacOS/NativeTouchID"
+file "$K" "$O/ntidd" "$O/ntidctl"
+strings "$K" | grep -q 'lock-screen keybag cache left out' || { echo "::error::keybag patch not in the kext"; exit 1; }
+strings "$O/ntidd" | grep -q 'reset left out' || { echo "::error::reader reset not refused in ntidd"; exit 1; }
+printf '%s\n' "NativeTouchID $NTID_URL $NTID_COMMIT (BSD-3-Clause): lock-screen keybag cache and the reader's delete-all tool left out" \
+  "Lilu SDK $LILU_SDK_URL; built by ${GITHUB_REPOSITORY:-local} ${GITHUB_SHA:-}" > "$O/SOURCES.txt"
+(cd "$O" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS)
+echo "fingerprint package: $O"

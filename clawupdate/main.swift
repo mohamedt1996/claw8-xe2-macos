@@ -197,7 +197,6 @@ func setBootlog(_ on: Bool, password: String, log: @escaping (String) -> Void) -
     run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" bootlog \"$1\"", [on ? "on" : "off"]),
         stdin: (password + "\n").data(using: .utf8), onLine: log).0
 }
-/// USB-C screen (test): the second framebuffer in accel mode; the first start with it is a trial the Claw checks itself.
 /// The installer's space back for macOS: "reclaim status" needs no password (it only reads and mounts MACINSTALL read-only)
 func reclaimStatus() -> (Int32, String) {
     run("/bin/bash", [clawmac + "/claw-gfx/claw-wujie-gfx.sh", "reclaim", "status"])
@@ -206,6 +205,15 @@ func reclaimRun(password: String, log: @escaping (String) -> Void) -> Int32 {
     run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" reclaim run", []),
         stdin: (password + "\n").data(using: .utf8), onLine: log).0
 }
+/// Fingerprint (test): NativeTouchID with ntidd, from claw-gfx/fingerprint; the stamps are what claw-wujie-gfx.sh writes
+func fingerprintOn() -> Bool { FileManager.default.fileExists(atPath: "/usr/local/share/claw/fingerprint-on") }
+func fingerprintSudoOn() -> Bool { FileManager.default.fileExists(atPath: "/usr/local/share/claw/fingerprint-sudo-local") }
+func fingerprintFiles() -> Bool { FileManager.default.fileExists(atPath: clawmac + "/claw-gfx/fingerprint/NativeTouchID.kext") }
+func setFingerprint(_ what: String, password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" fingerprint \"$1\"", [what]),
+        stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
+/// USB-C screen (test): the second framebuffer in accel mode; the first start with it is a trial the Claw checks itself.
 func screen2Running() -> Bool {
     run("/usr/sbin/sysctl", ["-n", "kern.bootargs"]).1.split(whereSeparator: { $0 == " " || $0 == "\n" }).contains("-intelxefb_pipeb")
 }
@@ -256,6 +264,9 @@ func cli(_ a: [String]) -> Int32 {
             return setTvTest(a[1] == "on", log: say)
         case "--cli-reclaim":
             return reclaimRun(password: pw, log: say)
+        case "--cli-fingerprint":
+            guard a.count >= 2, ["on", "off", "sudo-on", "sudo-off"].contains(a[1]) else { print("usage: --cli-fingerprint on|off|sudo-on|sudo-off"); return 2 }
+            return setFingerprint(a[1], password: pw, log: say)
         case "--cli-screen2":
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-screen2 on|off"); return 2 }
             return setScreen2(a[1] == "on", password: pw, log: say)
@@ -272,7 +283,7 @@ func cli(_ a: [String]) -> Int32 {
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-airdrop on|off"); return 2 }
             return setAirdrop(a[1] == "on", password: pw, log: say)
         default:
-            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off (password on stdin)"); return 2
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off | --cli-fingerprint on|off|sudo-on|sudo-off (password on stdin)"); return 2
         }
     } catch {
         print("NOT UPDATED: \(error)"); return 1
@@ -326,8 +337,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!
-    var airdropWanted: Bool?, sdWanted: Bool?, logWanted: Bool?, screenWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, fpBtn: NSButton!, fpSudoBtn: NSButton!
+    var airdropWanted: Bool?, sdWanted: Bool?, logWanted: Bool?, screenWanted: Bool?, fpWanted: Bool?, fpSudoWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
     var pwPanel: NSView!
     let pwField = NSSecureTextField()
@@ -363,6 +374,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         func pair(_ a: NSView, _ b: NSView) -> NSStackView { let r = NSStackView(views: [a, b]); r.distribution = .fillEqually; r.spacing = 16; return r }
         let sw0 = pair(backupBtn, reclaimBtn), sw1 = pair(airdropBtn, sdBtn), sw2 = pair(screenBtn, logBtn)
         let sw3 = NSStackView(views: [tvBtn]); sw3.distribution = .fillEqually
+        fpBtn = bigButton("Fingerprint (test): off", self, #selector(toggleFingerprint))
+        fpSudoBtn = bigButton("Touch ID for sudo: off", self, #selector(toggleFpSudo))
+        let sw4 = pair(fpBtn, fpSudoBtn)
         restartRow = NSStackView(views: [restartBtn, laterBtn]); restartRow.distribution = .fillEqually; restartRow.spacing = 16; restartRow.isHidden = true
         bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar; bar.isHidden = true
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -370,11 +384,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         logView.isEditable = false; logView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.autoresizingMask = [.width]; logView.textColor = .secondaryLabelColor; logView.backgroundColor = NSColor(white: 0.08, alpha: 1)
-        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, sw0, sw1, sw2, sw3, restartRow, scroll])
+        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, sw0, sw1, sw2, sw3, sw4, restartRow, scroll])
         mainStack.orientation = .vertical; mainStack.alignment = .leading; mainStack.spacing = 18
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(mainStack)
-        for v in [updateBtn!, row, sw0, sw1, sw2, sw3, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
+        for v in [updateBtn!, row, sw0, sw1, sw2, sw3, sw4, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
         NSLayoutConstraint.activate([
             mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 36),
             mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -36),
@@ -404,7 +418,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.fpBtn, self.fpSudoBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
@@ -425,6 +439,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         screenBtn.isEnabled = !busy && clawmacPresent()
         tvBtn.title = tvTestOn() ? "Apple TV test: on (our video decoders off), tap to turn off" : "Apple TV test: off, tap to turn on"
         tvBtn.isEnabled = !busy
+        let fp = fpWanted ?? fingerprintOn(), fs = fpSudoWanted ?? fingerprintSudoOn()
+        fpBtn.title = fp ? "Fingerprint (test): on, tap to turn off" : "Fingerprint (test): off, tap to turn on"
+        fpSudoBtn.title = fs ? "Touch ID for sudo: on, tap to turn off" : "Touch ID for sudo: off"
+        fpBtn.isEnabled = !busy && clawmacPresent() && fingerprintFiles()
+        fpSudoBtn.isEnabled = !busy && (fp || fs)
         guard let f = feed else { updateBtn.isEnabled = false; return }
         updateBtn.isEnabled = !busy && clawmacPresent() && !needsWindows(f)
         updateBtn.title = installedBuild() == f.build ? "Install build \(f.build) again" : "Update to build \(f.build)"
@@ -573,6 +592,50 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 DispatchQueue.main.async { self.airdropWanted = on; self.restartRow.isHidden = false }
                 self.setStatus(on ? "AirDrop is on from the next restart. Turn on Bluetooth and Wi-Fi, then look for AirDrop in the Finder." : "AirDrop is off from the next restart.", .systemGreen)
+                self.setBusy(false)
+            }
+        }
+    }
+    @objc func toggleFingerprint() {
+        guard !busy else { return }
+        let on = !(fpWanted ?? fingerprintOn())
+        let a = NSAlert()
+        a.messageText = on ? "Turn on the fingerprint reader (test)?" : "Turn the fingerprint reader off?"
+        a.informativeText = on
+            ? "After a restart, add a finger in System Settings > Touch ID & Password. It's for saved passwords, passkeys and apps; the lock screen still asks for your Mac password, and nothing made from your password is kept. Windows Hello's fingerprints stay on the reader and never match here.\n\nThe EFI is backed up first. If macOS doesn't start: in Windows, ClawMacSetup > Safe > Apply starts without it; then turn this off here. Turning it off removes everything it added, including the fingers you add in macOS."
+            : "Removes the driver, its helper and the fingers added in macOS (Windows Hello's stay), and Touch ID for sudo if it's on. Your password works as before. Restart afterwards."
+        a.addButton(withTitle: on ? "Turn on" : "Turn off"); a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        askPassword("Your Mac password, to install or remove the fingerprint driver") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true)
+            DispatchQueue.global().async {
+                let rc = setFingerprint(on ? "on" : "off", password: pw, log: self.log)
+                if rc == 0 { DispatchQueue.main.async { self.fpWanted = on; if !on { self.fpSudoWanted = false }; self.restartRow.isHidden = false } }
+                self.setStatus(rc == 0 ? (on ? "Restart, then add a finger in System Settings > Touch ID & Password." : "Off. Restart to unload the driver.") : "Not changed (the reason is below).",
+                               rc == 0 ? .systemGreen : .systemRed)
+                self.setBusy(false)
+            }
+        }
+    }
+    @objc func toggleFpSudo() {
+        guard !busy else { return }
+        let on = !(fpSudoWanted ?? fingerprintSudoOn())
+        let a = NSAlert()
+        a.messageText = on ? "Use your fingerprint for sudo in Terminal?" : "Stop using the fingerprint for sudo?"
+        a.informativeText = on
+            ? "sudo then accepts a finger, and your password still works. Only a sudo_local file this app made is touched; if you already have your own, nothing is changed."
+            : "sudo asks for your password only, as before."
+        a.addButton(withTitle: on ? "Turn on" : "Turn off"); a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        askPassword("Your Mac password, to change sudo's settings") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true)
+            DispatchQueue.global().async {
+                let rc = setFingerprint(on ? "sudo-on" : "sudo-off", password: pw, log: self.log)
+                if rc == 0 { DispatchQueue.main.async { self.fpSudoWanted = on } }
+                self.setStatus(rc == 0 ? (on ? "sudo takes your fingerprint now." : "sudo asks for your password only.") : "Not changed (the reason is below).",
+                               rc == 0 ? .systemGreen : .systemRed)
                 self.setBusy(false)
             }
         }

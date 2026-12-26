@@ -304,6 +304,8 @@ function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args
     if (Test-Path (Join-Path $g 'claw-wujie-gfx.sh')) {      # newer graphics installer; checksum list with macOS paths
         Copy-Item (Join-Path $WujieDir 'claw-wujie-gfx.sh') $g
         foreach ($t in 'clawpad', 'clawbright', 'clawpower') { if (Test-Path (Join-Path $x $t)) { Copy-Item (Join-Path $x $t) $g -Force } }   # 'Claw Setup' installs newer ones
+        $fp = Join-Path $x 'fingerprint'   # Claw Update's Fingerprint (test) switch takes it from here
+        if (Test-Path $fp) { Remove-Item (Join-Path $g 'fingerprint') -Recurse -Force -ErrorAction SilentlyContinue; Copy-Item $fp $g -Recurse }
         foreach ($app in 'ClawKeyboard.app', 'ClawUpdate.app') {
             if (Test-Path (Join-Path $x $app)) {
                 Remove-Item (Join-Path $g $app) -Recurse -Force -ErrorAction SilentlyContinue

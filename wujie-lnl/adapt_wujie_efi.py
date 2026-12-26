@@ -528,6 +528,9 @@ def build_gfx(a):
         with open(a.inventory, encoding="utf-8-sig") as f:
             ov = display_override(json.load(f), out)
         print("display override:", ov or "no panel EDID in the inventory")
+    fpd = os.path.join(a.extra_kexts, "fingerprint") if a.extra_kexts else ""
+    if fpd and os.path.isdir(fpd):      # Claw Update's "Fingerprint (test)" switch; nothing of it is on until that switch
+        shutil.copytree(fpd, os.path.join(out, "fingerprint"))
     for app in ("ClawKeyboard.app", "ClawUpdate.app"):
         kb = os.path.join(a.extra_kexts, app) if a.extra_kexts else ""
         if kb and os.path.isdir(kb):
@@ -765,6 +768,11 @@ def update_drive(a):
     mark_tethering(kexts, notes)
     add_usbmap(cfg, kexts, notes)
     add_cardreader(cfg, kexts, a.extra_kexts, notes)
+    fp = os.path.join(a.extra_kexts, "fingerprint", "NativeTouchID.kext")   # only where the switch already put it on
+    if os.path.isdir(fp) and any(e["BundlePath"] == "NativeTouchID.kext" for e in cfg["Kernel"]["Add"]):
+        shutil.rmtree(os.path.join(kexts, "NativeTouchID.kext"), ignore_errors=True)
+        shutil.copytree(fp, os.path.join(kexts, "NativeTouchID.kext"))
+        notes.append("fingerprint (test): NativeTouchID.kext refreshed")
     # the shutdown fixes need the Claw's own DSDT methods: checked against its dump when Windows passes one
     dsdt = open(a.dsdt, "rb").read() if getattr(a, "dsdt", None) and os.path.isfile(a.dsdt) else None
     skipped = []

@@ -14,3 +14,18 @@ open(src, "w").write(s)
 # the hook function must still exist only as dead code: nothing else may install it
 assert s.count("&NativeTouchIDAKS::deliverMsgHook") == 1
 print("patched", src)
+
+# Windows Hello's prints stay: the Goodix driver's standalone "reset" tool deletes every template on the reader
+# (Windows' too); this build refuses it. "ntidctl clear" (used by the Claw switch's off) deletes only the templates
+# tagged by NativeTouchID itself.
+g = os.path.join(sys.argv[1], "NativeTouchID", "daemon", "sensors", "goodixmoc", "ntid_goodix_moc.cpp")
+t = open(g).read()
+old = '    if (tool == "reset") {\n'
+assert t.count(old) == 1, "goodix reset tool not found: upstream changed, check the patch"
+t = t.replace(old, '    if (tool == "reset") {\n'
+                   '        if (errorOut) *errorOut = "Claw build: reset left out (it would delete Windows Hello prints too)";\n'
+                   '        return false;\n'
+                   '    }\n'
+                   '    if (false) {   // the original reset, unreachable\n', 1)
+open(g, "w").write(t)
+print("patched", g)

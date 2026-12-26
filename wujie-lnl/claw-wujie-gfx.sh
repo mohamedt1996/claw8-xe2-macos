@@ -704,6 +704,7 @@ apply_update() {   # <ClawMac-update folder>
 	[ -f "$P/x/clawpower" ] && cp "$P/x/clawpower" "$CLAWMAC_ROOT/claw-gfx/clawpower"
 	[ -d "$P/x/ClawKeyboard.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawKeyboard.app"; cp -R "$P/x/ClawKeyboard.app" "$CLAWMAC_ROOT/claw-gfx/"; }
 	[ -d "$P/x/ClawUpdate.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawUpdate.app"; cp -R "$P/x/ClawUpdate.app" "$CLAWMAC_ROOT/claw-gfx/"; }
+	[ -d "$P/x/fingerprint" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/fingerprint"; cp -R "$P/x/fingerprint" "$CLAWMAC_ROOT/claw-gfx/"; }
 	while IFS='|' read -r src dst; do
 		[ -f "$L/$src" ] && cp "$L/$src" "$CLAWMAC_ROOT/$dst"
 	done <<<"$UPD_STARTERS"
@@ -936,7 +937,7 @@ sdcard() {   # on|off|status
 # Fingerprint (test): NativeTouchID (lzhoang2801, BSD-3) built without its lock-screen keybag cache, so nothing made
 # from the Mac password is kept; Touch ID for sudo (separate switch), saved passwords and passkeys. The kext goes on the
 # EFI after Lilu (backup first), the daemon to the same places as upstream. "off" takes out all of it: kext, Kernel >
-# Add entry, daemon, ntidctl, its state folder and our sudo_local. Prints stay on the reader (Windows Hello's too).
+# Add entry, daemon, ntidctl, its state folder and our sudo_local; off also clears the fingers added in macOS (Windows Hello's stay).
 FP_SRC() { echo "$CLAWMAC_ROOT/claw-gfx/fingerprint"; }
 FP_STAMP=/usr/local/share/claw/fingerprint-on
 FP_SUDO=/usr/local/share/claw/fingerprint-sudo-local
@@ -960,9 +961,16 @@ fp_efi() {   # add|remove
 				-c "Add :Kernel:Add:$i:MinKernel string 22.0.0" -c "Add :Kernel:Add:$i:PlistPath string Contents/Info.plist" "$(CFG)" \
 				|| { efi_unmount; die "could not add the Kernel > Add entry"; }
 		fi
-		plutil -replace "Kernel.Add.$i.Enabled" -bool true "$(CFG)"
-		ok "NativeTouchID.kext on the EFI (Kernel > Add $i, after Lilu)"
+		# the way back without macOS: Safe mode (ClawMacSetup > Safe > Apply in Windows) starts without it
+		local mf="$MNT/EFI/$OCN/ClawModes.txt"   # edited in place, its line endings kept
+		if grep -q '^kext\.NativeTouchID\.kext=' "$mf"; then perl -pi -e 's/^(kext\.NativeTouchID\.kext=)[^\r\n]*/${1}display,accel/' "$mf"
+		elif grep -q $'\r' "$mf"; then printf 'kext.NativeTouchID.kext=display,accel\r\n' >> "$mf"
+		else printf 'kext.NativeTouchID.kext=display,accel\n' >> "$mf"; fi
+		local en=true; [ "$(mode_of)" = safe ] && en=false
+		plutil -replace "Kernel.Add.$i.Enabled" -bool $en "$(CFG)"
+		ok "NativeTouchID.kext on the EFI (Kernel > Add $i, after Lilu; off in Safe mode)"
 	else
+		perl -ni -e 'print unless /^kext\.NativeTouchID\.kext=/' "$MNT/EFI/$OCN/ClawModes.txt"
 		while i=$(find_idx Kernel:Add BundlePath NativeTouchID.kext); do $PB -c "Delete :Kernel:Add:$i" "$(CFG)"; done
 		rm -rf "$MNT/EFI/$OCN/Kexts/NativeTouchID.kext"
 		ok "NativeTouchID.kext and its entry taken off the EFI"
@@ -1013,12 +1021,16 @@ fingerprint() {   # on|off|sudo-on|sudo-off|status
 		echo "The lock screen keeps asking for your password: this build keeps nothing made from it.";;
 	off)
 		fp_sudo off
+		# the prints macOS added (tagged by NativeTouchID) come off the reader; Windows Hello's stay
+		if [ -x /usr/local/bin/ntidctl ] && launchctl print system/$FP_LABEL >/dev/null 2>&1; then
+			r=$(tmo 15 /usr/local/bin/ntidctl clear 2>&1 | head -3); ok "macOS fingerprints: ${r:-no answer from ntidd}"
+		fi
 		launchctl bootout system/$FP_LABEL 2>/dev/null || true
 		rm -f /Library/LaunchDaemons/$FP_LABEL.plist /usr/local/libexec/ntidd /usr/local/bin/ntidctl /var/run/ntid.sock /var/log/ntidd.log
 		rm -rf /var/db/NativeTouchID
 		fp_efi remove
 		rm -f $FP_STAMP
-		ok "fingerprint (test) off: restart to unload it. Prints added in macOS stay on the reader (unused); Windows Hello's are untouched";;
+		ok "fingerprint (test) off: restart to unload it. Windows Hello's prints are untouched";;
 	sudo-on) [ -f $FP_STAMP ] || die "turn the fingerprint on first"; fp_sudo on;;
 	sudo-off) fp_sudo off;;
 	*) die "fingerprint on|off|sudo-on|sudo-off|status";;

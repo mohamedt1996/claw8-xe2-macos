@@ -190,11 +190,14 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :IOKitPersonalities' rcr-out/RealtekCardReader.kext/Contents/Info.plist | grep -i -m3 '525a\|0x525A' || echo "(no 525A in the personalities: check)"
           curl -fsSL -o rcr-out/RealtekCardReader-LICENSE.txt "https://raw.githubusercontent.com/$RCR_REPO/$RCR_TAG/LICENSE"
           echo "RealtekCardReader.kext: https://github.com/$RCR_REPO $RCR_TAG ($url, sha256 $(cut -d' ' -f1 rcr.sha))" > rcr-out/RealtekCardReader.txt
+      - name: Fingerprint (test) package, off until Claw Update's switch
+        run: fingerprint/build.sh "$PWD/fp-out" "$RUNNER_TEMP/fp"
       - name: Package
         run: |
           set -eu
           mkdir -p out/x
           cp -R rcr-out/* out/x/
+          cp -R fp-out/ClawMac-fingerprint out/x/fingerprint
           cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
             clawkeyboard/build/ClawKeyboard.app clawupdate/build/ClawUpdate.app clawpad/build/clawbright clawpad/build/clawpower out/x/
           if [ -d ibt-patched/IntelBluetoothFirmware.kext ]; then
@@ -643,6 +646,20 @@ jobs:
           echo | "$A" --cli-tvtest on | tee "$T/tv1.log"; chk test -f "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
           chk test "$(launchctl getenv NVMTL_NO_INTELXEDEC)" = 1; chk plutil -lint "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
           echo | "$A" --cli-tvtest off > /dev/null; chk test ! -e "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"; chk test -z "$(launchctl getenv NVMTL_NO_INTELXEDEC)"
+          # Fingerprint (test) through the app: files on the drive after the update; on, sudo on, off leaves nothing
+          (cd "$D/claw-gfx/fingerprint" && shasum -a 256 -c --quiet SHA256SUMS) || { echo "::error::fingerprint files on the drive"; exit 1; }
+          ditto "$D/EFI" "$T/fp0"
+          echo | "$A" --cli-fingerprint on | tee "$T/fp1.log"
+          chk test -f "$D/EFI/OC/Kexts/NativeTouchID.kext/Contents/MacOS/NativeTouchID"
+          chk grep -q '^kext.NativeTouchID.kext=display,accel' "$M"
+          chk test -x /usr/local/libexec/ntidd; chk test -f /usr/local/share/claw/fingerprint-on
+          echo | "$A" --cli-fingerprint sudo-on > /dev/null; chk grep -q pam_tid.so /etc/pam.d/sudo_local
+          echo | "$A" --cli-fingerprint off | tee "$T/fp2.log"
+          for f in /usr/local/libexec/ntidd /usr/local/bin/ntidctl /Library/LaunchDaemons/com.lzhoang2801.ntidd.plist /var/db/NativeTouchID \
+                   /etc/pam.d/sudo_local /usr/local/share/claw/fingerprint-on /usr/local/share/claw/fingerprint-sudo-local \
+                   "$D/EFI/OC/Kexts/NativeTouchID.kext"; do chk test ! -e "$f"; done
+          chk sh -c '! grep -q NativeTouchID "$0"' "$M"
+          python3 tools/drive-diff.py "$D/EFI" "$T/fp0" 'OC/config.plist.bak-*'
           # one-tap backup, then restore after a change: the EFI comes back as it was
           mkdir -p "$T/bkdest"; echo | "$A" --cli-backup "$T/bkdest" | tee "$T/bk.log"; chk grep -q 'keep it private' "$T/bk.log"
           bk=$(ls -d "$T"/bkdest/ClawMac-backup-*/ | head -1); chk test -f "$bk/RESTORE.txt"; chk test -f "$bk/EFI/OC/config.plist"
