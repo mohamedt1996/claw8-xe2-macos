@@ -1,13 +1,16 @@
 # claw8-xe2-macos
 
-> **Looking for macOS on the Claw?** The working kit (ClawMacSetup, the EFI, status of what works) is on the
+> **macOS on the MSI Claw 8 AI+ works**, with Metal 3, 120 Hz, touch, Wi-Fi, Bluetooth, sound and the controller.
+> The kit (ClawMacSetup for Windows, the EFI, the Claw Update app and what works) is on the
 > [`wujie-lnl`](https://github.com/Mohamedt1996/claw8-xe2-macos/tree/wujie-lnl) branch, release
 > [`wujie-lnl-latest`](https://github.com/Mohamedt1996/claw8-xe2-macos/releases/tag/wujie-lnl-latest).
-> This branch holds the from-scratch research driver below.
+> The graphics driver it uses is experimental and noncommercial (PolyForm Noncommercial 1.0.0).
+>
+> This branch holds an earlier from-scratch research driver, described below. It is not what the kit uses.
 
 Native macOS driver for the **Intel Arc 140V (Xe2_LPG, Lunar Lake)** in the **MSI Claw 8 AI+**, bare metal. Early research stage.
 
-> **Status: Milestone 3 of 8.** No acceleration, no Metal, no driver-owned display yet. The kext identifies the GPU, understands its memory (stolen memory, GGTT) and can boot Intel's GuC scheduler firmware. Compiles against MacKernelSDK; never run on hardware.
+> **Research driver status: Milestone 3 of 8.** This driver has no acceleration, Metal or display of its own (the kit above uses the IntelXe stack for that). The kext identifies the GPU, understands its memory (stolen memory, GGTT) and can boot Intel's GuC scheduler firmware. Compiles against MacKernelSDK; never run on hardware.
 
 ## IntelXe: Metal on the Claw (Lunar Lake port)
 
