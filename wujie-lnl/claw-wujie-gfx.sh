@@ -483,7 +483,8 @@ ladder) need_root; case ${MODE_ARG:-start} in
 	       echo "Accel test set up: the Claw restarts by itself a few times (each start takes about 4 minutes, up to 4 settings) and ends on a working setting or back in display mode.";;
 	check) ladder_check;;
 	state) efi_mount; echo "ladder: $(modes_get ladder)"; efi_unmount;;
-	*) die "ladder start|check|state";; esac;;
+	health) ladder_health;;
+	*) die "ladder start|check|state|health";; esac;;
 gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
 *) sed -n '2,18p' "$0"; exit 2;;

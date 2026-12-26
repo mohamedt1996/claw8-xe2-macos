@@ -315,7 +315,7 @@ jobs:
           [ "$(lad)" = running:2 ] || { echo "ladder did not move on: $(lad)"; exit 1; }
           [ -s /Volumes/CLAWMAC/reports/graphics-report.txt ]
           # the real health check finishes on this Mac (no driver: not healthy) and does not hang
-          sudo env CLAW_EFI_DIR=$d bash -c "source <(sed -n '/^secs()/,/^ladder_check()/p' $G | sed '\$d'); LADDER_TOKENS=' '; ladder_health" | tee "$t/h"
+          sudo bash $G ladder health | tee "$t/h"
           grep -Eq '^(failed|unsure|healthy) ' "$t/h"
           diskutil unmount /Volumes/CLAWMAC >/dev/null; hdiutil detach "$dev" >/dev/null
           echo "RESULT: start job mounted CLAWMAC itself, used the system copy of the script, a hung report was cut off, failed step 1 moved to step 2"
