@@ -213,6 +213,25 @@ func setScreen2(_ on: Bool, password: String, log: @escaping (String) -> Void) -
     run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" screen2 \"$1\"", [on ? "on" : "off"]),
         stdin: (password + "\n").data(using: .utf8), onLine: log).0
 }
+/// TV test: our video decoders (registered in-process by the Metal plugin) kept out of this user's apps and their decoder
+/// services, so the Apple TV app gets only Apple's own decoders. Off by default; no password (this user only).
+let tvAgent = NSHomeDirectory() + "/Library/LaunchAgents/com.claw.tvtest.plist"
+func tvTestOn() -> Bool { FileManager.default.fileExists(atPath: tvAgent) }
+func setTvTest(_ on: Bool, log: (String) -> Void) -> Int32 {
+    if on {
+        let plist: [String: Any] = ["Label": "com.claw.tvtest", "RunAtLoad": true,
+                                    "ProgramArguments": ["/bin/launchctl", "setenv", "NVMTL_NO_INTELXEDEC", "1"]]
+        try? FileManager.default.createDirectory(atPath: (tvAgent as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        guard (plist as NSDictionary).write(toFile: tvAgent, atomically: true) else { log("could not write \(tvAgent)"); return 1 }
+        _ = run("/bin/launchctl", ["setenv", "NVMTL_NO_INTELXEDEC", "1"])
+    } else {
+        try? FileManager.default.removeItem(atPath: tvAgent)
+        _ = run("/bin/launchctl", ["unsetenv", "NVMTL_NO_INTELXEDEC"])
+    }
+    _ = run("/usr/bin/killall", ["VTDecoderXPCService"])   // decoder services start again on demand, with the new setting
+    log("ok    TV test \(on ? "on: our video decoders kept out of apps opened from now" : "off: our video decoders back for apps opened from now")")
+    return 0
+}
 func restartNow() { _ = run("/usr/bin/osascript", ["-e", "tell application \"loginwindow\" to «event aevtrrst»"]) }
 
 // MARK: command line (tests): --cli-check FEED.json | --cli-update FEED.json ZIP | --cli-undo; password on stdin
@@ -232,6 +251,9 @@ func cli(_ a: [String]) -> Int32 {
             return installPayload(p, password: pw, log: say)
         case "--cli-undo":
             return undoLast(password: pw, log: say)
+        case "--cli-tvtest":
+            guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-tvtest on|off"); return 2 }
+            return setTvTest(a[1] == "on", log: say)
         case "--cli-reclaim":
             return reclaimRun(password: pw, log: say)
         case "--cli-screen2":
@@ -250,7 +272,7 @@ func cli(_ a: [String]) -> Int32 {
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-airdrop on|off"); return 2 }
             return setAirdrop(a[1] == "on", password: pw, log: say)
         default:
-            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim (password on stdin)"); return 2
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off (password on stdin)"); return 2
         }
     } catch {
         print("NOT UPDATED: \(error)"); return 1
@@ -304,7 +326,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!
     var airdropWanted: Bool?, sdWanted: Bool?, logWanted: Bool?, screenWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
     var pwPanel: NSView!
@@ -335,10 +357,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         logBtn = bigButton("Boot messages: on", self, #selector(toggleBootlog))
         screenBtn = bigButton("USB-C screen (test): off", self, #selector(toggleScreen2))
         reclaimBtn = bigButton("Give the installer's space to macOS…", self, #selector(reclaim))
+        tvBtn = bigButton("Apple TV test: off", self, #selector(toggleTvTest))
         let row = NSStackView(views: [undoBtn, checkBtn]); row.distribution = .fillEqually; row.spacing = 16
         // two to a row, so the window fits a 1280x800 screen
         func pair(_ a: NSView, _ b: NSView) -> NSStackView { let r = NSStackView(views: [a, b]); r.distribution = .fillEqually; r.spacing = 16; return r }
         let sw0 = pair(backupBtn, reclaimBtn), sw1 = pair(airdropBtn, sdBtn), sw2 = pair(screenBtn, logBtn)
+        let sw3 = NSStackView(views: [tvBtn]); sw3.distribution = .fillEqually
         restartRow = NSStackView(views: [restartBtn, laterBtn]); restartRow.distribution = .fillEqually; restartRow.spacing = 16; restartRow.isHidden = true
         bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar; bar.isHidden = true
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -346,11 +370,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         logView.isEditable = false; logView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.autoresizingMask = [.width]; logView.textColor = .secondaryLabelColor; logView.backgroundColor = NSColor(white: 0.08, alpha: 1)
-        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, sw0, sw1, sw2, restartRow, scroll])
+        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, sw0, sw1, sw2, sw3, restartRow, scroll])
         mainStack.orientation = .vertical; mainStack.alignment = .leading; mainStack.spacing = 18
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(mainStack)
-        for v in [updateBtn!, row, sw0, sw1, sw2, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
+        for v in [updateBtn!, row, sw0, sw1, sw2, sw3, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
         NSLayoutConstraint.activate([
             mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 36),
             mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -36),
@@ -380,7 +404,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
@@ -399,6 +423,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let sc = screenWanted ?? screen2Running()
         screenBtn.title = sc ? "USB-C screen (test): on, tap to turn off" : "USB-C screen (test): off, tap to turn on"
         screenBtn.isEnabled = !busy && clawmacPresent()
+        tvBtn.title = tvTestOn() ? "Apple TV test: on (our video decoders off), tap to turn off" : "Apple TV test: off, tap to turn on"
+        tvBtn.isEnabled = !busy
         guard let f = feed else { updateBtn.isEnabled = false; return }
         updateBtn.isEnabled = !busy && clawmacPresent() && !needsWindows(f)
         updateBtn.title = installedBuild() == f.build ? "Install build \(f.build) again" : "Update to build \(f.build)"
@@ -669,6 +695,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.setBusy(false)
             }
         }
+    }
+    @objc func toggleTvTest() {
+        guard !busy else { return }
+        let on = !tvTestOn()
+        let a = NSAlert()
+        if on {
+            a.messageText = "Turn on the Apple TV test?"
+            a.informativeText = "Apps you open from now use only Apple's own video decoders, not the Claw's graphics chip, so the Apple TV app can be tried without them. Other videos may use more battery while it's on. Quit the TV app now, then open it again and play an episode for a minute. Nothing is installed; tap again to turn it off."
+        } else {
+            a.messageText = "Turn off the Apple TV test?"
+            a.informativeText = "Apps you open from now use the Claw's graphics chip for video again."
+        }
+        a.addButton(withTitle: on ? "Turn on" : "Turn off"); a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        _ = setTvTest(on, log: log)
+        setStatus(on ? "Apple TV test is on. Quit the TV app, open it again and play an episode for a minute." : "Apple TV test is off.", .labelColor)
+        refreshButtons()
     }
     @objc func restart() { restartNow() }
     @objc func later() { restartRow.isHidden = true; setStatus("The update is used at the next restart.", .secondaryLabelColor) }

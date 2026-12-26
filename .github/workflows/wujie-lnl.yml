@@ -639,6 +639,10 @@ jobs:
           echo | "$A" --cli-bootlog off > /dev/null; echo | "$A" --cli-bootlog on > /dev/null   # other switches work with it on and keep it
           case " $(ba "$D") " in *" -intelxefb_pipeb "*) ;; *) echo "::error::screen2 lost by another switch"; exit 1;; esac
           chk sh -c 'echo | "$0" --cli-screen2 off' "$A"; chk test "$(ba "$D")" = "$ba0"
+          # Apple TV test: this user's apps without our decoders, and back
+          echo | "$A" --cli-tvtest on | tee "$T/tv1.log"; chk test -f "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
+          chk test "$(launchctl getenv NVMTL_NO_INTELXEDEC)" = 1; chk plutil -lint "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
+          echo | "$A" --cli-tvtest off > /dev/null; chk test ! -e "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"; chk test -z "$(launchctl getenv NVMTL_NO_INTELXEDEC)"
           # one-tap backup, then restore after a change: the EFI comes back as it was
           mkdir -p "$T/bkdest"; echo | "$A" --cli-backup "$T/bkdest" | tee "$T/bk.log"; chk grep -q 'keep it private' "$T/bk.log"
           bk=$(ls -d "$T"/bkdest/ClawMac-backup-*/ | head -1); chk test -f "$bk/RESTORE.txt"; chk test -f "$bk/EFI/OC/config.plist"
