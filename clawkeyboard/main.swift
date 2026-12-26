@@ -387,6 +387,9 @@ final class ControlsWindow: NSObject {
     private var padButton: NSButton!
     private var screen: NSSlider!
     private var screenPending: DispatchWorkItem?
+    private var tdpControl: NSSegmentedControl!
+    private var modeControl: NSSegmentedControl!
+    private var powerStatus: NSTextField!
 
     var effect: String { get { defaults.string(forKey: "lightEffect") ?? "solid" } set { defaults.set(newValue, forKey: "lightEffect") } }
     var ring: String { get { defaults.string(forKey: "lightRings") ?? "FFFFFF" } set { defaults.set(newValue, forKey: "lightRings") } }
@@ -397,10 +400,10 @@ final class ControlsWindow: NSObject {
 
     init(app: App) {
         self.app = app
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 650), styleMask: [.titled, .closable],
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 780), styleMask: [.titled, .closable],
                           backing: .buffered, defer: false)
         super.init()
-        window.title = "Screen, controller and lights"
+        window.title = "Quick settings: screen, power, controller and lights"
         window.isReleasedWhenClosed = false
         window.level = .floating
         build()
@@ -429,6 +432,14 @@ final class ControlsWindow: NSObject {
         screen = NSSlider(value: screenBrightness.level * 100, minValue: 0, maxValue: 100, target: self, action: #selector(screenSlid))
         screen.isContinuous = true; screen.controlSize = .large
         v.addArrangedSubview(row([label("Screen brightness"), screen]))
+        v.addArrangedSubview(label("Power limit (TDP) and speed"))
+        tdpControl = NSSegmentedControl(labels: App.tdpSteps.map { $0 == "default" ? "Default" : "\($0) W" }, trackingMode: .selectOne,
+                                        target: self, action: #selector(pickTdp))
+        modeControl = NSSegmentedControl(labels: App.modes.map { $0.1 }, trackingMode: .selectOne, target: self, action: #selector(pickMode))
+        for c in [tdpControl!, modeControl!] { c.font = .systemFont(ofSize: 16); c.segmentDistribution = .fillEqually }
+        v.addArrangedSubview(tdpControl); v.addArrangedSubview(modeControl)
+        powerStatus = NSTextField(labelWithString: ""); powerStatus.font = .systemFont(ofSize: 14); powerStatus.textColor = .secondaryLabelColor
+        v.addArrangedSubview(powerStatus)
         v.addArrangedSubview(label("Controller"))
         mouseButton = big("Mouse (left stick, A click, B right click)", #selector(mouseMode))
         padButton = big("Gamepad (games)", #selector(gamepadMode))
@@ -460,15 +471,24 @@ final class ControlsWindow: NSObject {
         v.addArrangedSubview(row([label("Effect speed"), speed]))
         status = NSTextField(labelWithString: ""); status.font = .systemFont(ofSize: 14); status.textColor = .secondaryLabelColor
         v.addArrangedSubview(status)
-        for sub in v.arrangedSubviews where sub !== status {
+        for sub in v.arrangedSubviews where sub !== status && sub !== powerStatus {
             sub.translatesAutoresizingMaskIntoConstraints = false
             sub.widthAnchor.constraint(equalTo: v.widthAnchor, constant: -36).isActive = true
         }
         window.contentView = v
     }
 
+    func refreshPower() {
+        guard let a = app else { return }
+        tdpControl.selectedSegment = App.tdpSteps.firstIndex(of: a.tdpChoice) ?? 0
+        modeControl.selectedSegment = App.modes.firstIndex { $0.0 == a.modeChoice } ?? 0
+        powerStatus.stringValue = a.tdpStatus?.title ?? ""
+    }
+    @objc func pickTdp() { guard let a = app, tdpControl.selectedSegment >= 0 else { return }; a.tdpChoice = App.tdpSteps[tdpControl.selectedSegment]; a.sendPower(); refreshPower() }
+    @objc func pickMode() { guard let a = app, modeControl.selectedSegment >= 0 else { return }; a.modeChoice = App.modes[modeControl.selectedSegment].0; a.sendPower(); refreshPower() }
     func show() {
         refreshMode()
+        refreshPower()
         screen.doubleValue = screenBrightness.level * 100
         window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
     }
@@ -1116,7 +1136,7 @@ final class App: NSObject, NSApplicationDelegate {
         var t = "Power limit now: " + (kv["pl1_now"].map { "\($0) W" } ?? "?")
         if kv["msr_lock"] == "1" { t += " (locked by the firmware)" }
         if let n = kv["note"] { t += ", " + n }
-        if tdpStatus.title != t { tdpStatus.title = t }
+        if tdpStatus.title != t { tdpStatus.title = t; if let c = controls, c.window.isVisible { c.refreshPower() } }
     }
     @objc func togglePowerKey() { powerKey.enabled.toggle(); powerItem.state = powerKey.enabled ? .on : .off }
     var observer: AXObserver?
@@ -1152,7 +1172,7 @@ final class App: NSObject, NSApplicationDelegate {
         autoItem = m.addItem(withTitle: "Show automatically in text fields", action: #selector(toggleAuto), keyEquivalent: "")
         autoItem.target = self
         autoItem.state = autoShow ? .on : .off
-        if hotKeyCode >= 0 { m.addItem(withTitle: "Quick-settings button shows or hides it", action: nil, keyEquivalent: "").isEnabled = false }
+        if hotKeyCode >= 0 { m.addItem(withTitle: "Quick-settings button: press for the keyboard, hold for quick settings", action: nil, keyEquivalent: "").isEnabled = false }
         m.addItem(.separator())
         mouseItem = m.addItem(withTitle: "Controller: mouse and keyboard", action: #selector(padDesktop), keyEquivalent: "")
         mouseItem.target = self
@@ -1170,7 +1190,7 @@ final class App: NSObject, NSApplicationDelegate {
         powerItem = m.addItem(withTitle: "Power button turns the screen off and on", action: #selector(togglePowerKey), keyEquivalent: "")
         powerItem.target = self; powerItem.state = powerKey.enabled ? .on : .off
         powerKey.start()
-        m.addItem(withTitle: "Screen brightness, controller and lights…", action: #selector(showControls), keyEquivalent: "").target = self
+        m.addItem(withTitle: "Quick settings: screen, power, controller and lights…", action: #selector(showControls), keyEquivalent: "").target = self
         buildPowerMenu(m)
         m.addItem(.separator())
         m.addItem(withTitle: "Typing permission (Accessibility)…", action: #selector(openAccessibility), keyEquivalent: "").target = self
@@ -1209,17 +1229,32 @@ final class App: NSObject, NSApplicationDelegate {
     var hotKeyCode: Int { defaults.object(forKey: "toggleKeyCode") as? Int ?? kVK_F16 }
     @discardableResult func registerHotKey() -> OSStatus {
         guard hotKeyCode >= 0 else { return noErr }
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        var st = InstallEventHandler(GetApplicationEventTarget(), { _, _, data in
+        // a short press shows or hides the keyboard (on release); held 0.6 s it opens the quick settings
+        var specs = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+                     EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
+        var st = InstallEventHandler(GetApplicationEventTarget(), { _, ev, data in
             let me = Unmanaged<App>.fromOpaque(data!).takeUnretainedValue()
-            DispatchQueue.main.async { me.toggleFromKey() }
+            let pressed = GetEventKind(ev) == UInt32(kEventHotKeyPressed)
+            DispatchQueue.main.async { pressed ? me.hotKeyDown() : me.hotKeyUp() }
             return noErr
-        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
+        }, 2, &specs, Unmanaged.passUnretained(self).toOpaque(), nil)
         guard st == noErr else { return st }
         let mods = UInt32(defaults.object(forKey: "toggleKeyModifiers") as? Int ?? 0)
         st = RegisterEventHotKey(UInt32(hotKeyCode), mods, EventHotKeyID(signature: OSType(0x436C4B62), id: 1),
                                  GetApplicationEventTarget(), 0, &hotKeyRef)
         return st
+    }
+    var longPress: DispatchWorkItem?, longFired = false
+    func hotKeyDown() {
+        longPress?.cancel(); longFired = false
+        let w = DispatchWorkItem { [weak self] in self?.longFired = true; self?.showControls() }
+        longPress = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: w)
+    }
+    func hotKeyUp() {
+        longPress?.cancel(); longPress = nil
+        if !longFired { toggleFromKey() }
+        longFired = false
     }
     func toggleFromKey() {
         if panel.isVisible { hiddenByUser = true; hide() } else { hiddenByUser = false; show() }
