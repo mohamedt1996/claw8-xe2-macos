@@ -384,7 +384,7 @@ def build_efi(a):
         warns.append("controller: no ClawPad.kext given (--extra-kexts); the gamepad works only in desktop mode")
 
     # ---- Bluetooth: the CI's IntelBluetoothFirmware with the Claw's BlazarI firmware, and the Claw's USB ID
-    bt_ids = sorted({u.split()[0].split(":")[1] for u in inv.get("usb") or [] if u.lower().startswith("8087:")})
+    bt_ids = sorted({u.split()[0].split(":")[1] for u in inv.get("usb") or [] if u.lower().startswith("8087:")} | {"0037"})  # 0037: the Claw 8 AI+'s BE201
     add_ibt(kexts, extra, bt_ids, notes, warns)
 
     # ---- audio
