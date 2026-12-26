@@ -31,7 +31,8 @@ if [ -d /Library/Extensions/IntelXeFB.kext ] && [ -z "$state" ]; then
 	echo "restarting. To stop it at any time: ClawMacSetup in Windows, Display, Apply to drive."
 	if read -r -t 30 -p "Press Enter to start it now, or type n and Enter to skip (starts by itself in 30 s): " a; then :; else echo; a=""; fi
 	case $a in [nN]*) echo "Accel test not started.";;
-	*) if sudo bash "$G" ladder start; then echo "Restarting now..."; sleep 3; sudo shutdown -r now; exit 0; fi;; esac
+	*) sudo bash "$G" reports >/dev/null   # the start job that runs the test must be this build's
+	   if sudo env CLAW_LADDER_LOG="$PWD/reports/accel-ladder.txt" bash "$G" ladder start; then echo "Restarting now..."; sleep 3; sudo shutdown -r now; exit 0; fi;; esac
 elif [ "${state%%:*}" = done ]; then echo "Accel test: done, Accel works with setting ${state#done:}."
 elif [ "$state" = failed ]; then echo "Accel test: no setting worked yet; the drive is in Display mode. Send graphics-report.txt from CLAWMAC/reports."
 elif [ "${state%%:*}" = running ]; then echo "Accel test: running (setting ${state#running:})."

@@ -95,6 +95,9 @@ set_mode() { # safe|display|accel
 	case $m in safe|display|accel) ;; *) die "mode safe|display|accel";; esac
 	cp "$(CFG)" "$(CFG).bak-$(date +%Y%m%d-%H%M%S)" && ok "backup $(CFG).bak-*"
 	ba="$(modes_get base) $(modes_get "$m") $(modes_get extra)"; ba=$(echo $ba)   # echo: one space between words
+	# Accel test start: no debug=0x100, which keeps a panic on screen. Without it a panic on a test start or its restart
+	# restarts the Claw, and the test carries on instead of stopping on the panic text.
+	case " $ba " in *" clawladder="*) ba=" $ba "; ba=${ba// debug=0x100 / }; ba=$(echo $ba);; esac
 	plutil -replace "NVRAM.Add.$APPLE.boot-args" -string "$ba" "$(CFG)" || die "could not set boot-args"
 	while IFS= read -r line; do
 		line=${line%$'\r'}; k=${line%%=*}; k=${k#kext.}; modes=${line#*=}
@@ -162,7 +165,7 @@ aux_kc() {
 
 TOOLS_STAMP=/usr/local/share/claw/tools.sha
 gfx_sum() { cat "$HERE/SOURCES.txt" "$HERE/claw-wujie-gfx.sh" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
-tools_sum() { cat "$HERE/clawpad" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" "$HERE/../graphics-report.command" "$HERE/../usb-report.command" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
+tools_sum() { cat "$HERE/clawpad" "$HERE/claw-wujie-gfx.sh" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" "$HERE/../graphics-report.command" "$HERE/../usb-report.command" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
 install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" only when the stick has newer ones than the last install
 	local sum; sum=$(tools_sum)
 	if [ "${1:-}" != force ] && [ -f "$TOOLS_STAMP" ] && [ "$(cat "$TOOLS_STAMP")" = "$sum" ]; then
@@ -250,25 +253,52 @@ install_reports() {   # a boot-time job that saves the USB and graphics reports 
 	for f in usb-report.command graphics-report.command; do
 		[ -f "$HERE/../$f" ] && tr -d '\r' < "$HERE/../$f" > "$D/$f" && chmod 755 "$D/$f"
 	done
+	tr -d '\r' < "$HERE/claw-wujie-gfx.sh" > "$D/claw-wujie-gfx.sh" 2>/dev/null && chmod 755 "$D/claw-wujie-gfx.sh"   # the Accel test runs from here when CLAWMAC is not mounted
 	cat > "$D/claw-reports.sh" <<'JOB'
-#!/bin/sh
-# Waits for CLAWMAC (up to 10 min), then saves both reports there; again 5 min later (a slow or hung desktop shows by then).
+#!/bin/bash
+# At every start: mounts CLAWMAC itself (macOS mounts the drive's other partitions only after a login, and a failing
+# Accel step never reaches the login window), saves both reports about 3 minutes in and again 5 minutes later, and runs
+# the Accel test's check on a test start. Nothing here needs a login or a working desktop.
 D=/usr/local/share/claw
+C=""   # where CLAWMAC is mounted
+is_mnt() { [ -d "$1" ] && [ "$(stat -f %d "$1")" != "$(stat -f %d /Volumes)" ]; }
+mount_clawmac() {
+	[ -n "$C" ] && is_mnt "$C" && return 0
+	local dev mp
+	dev=$(diskutil list 2>/dev/null | awk '/ CLAWMAC  / {print $NF; exit}')
+	if [ -z "$dev" ]; then for dev in $(diskutil list 2>/dev/null | awk '/^ +[0-9]+:/ {print $NF}'); do
+		diskutil info "$dev" 2>/dev/null | grep -Eq 'Volume Name: +CLAWMAC$' && break; dev=""; done; fi
+	[ -n "$dev" ] || return 1
+	mp=$(diskutil info "$dev" 2>/dev/null | awk -F': *' '/Mount Point/ {print $2; exit}')
+	if [ -z "$mp" ]; then
+		# an older job made a plain /Volumes/CLAWMAC/reports folder when the drive was not mounted: the drive then
+		# mounted as "CLAWMAC 1". Remove that folder (only if it holds nothing else) so the drive gets its own name.
+		if [ -d /Volumes/CLAWMAC ] && ! is_mnt /Volumes/CLAWMAC; then
+			case "$(ls -A /Volumes/CLAWMAC)" in ""|reports) rm -rf /Volumes/CLAWMAC;; esac; fi
+		diskutil mount "$dev" >/dev/null 2>&1
+		mp=$(diskutil info "$dev" 2>/dev/null | awk -F': *' '/Mount Point/ {print $2; exit}')
+	fi
+	[ -n "$mp" ] && is_mnt "$mp" && C=$mp
+}
+limit() { "$@" & local p=$!; ( sleep "${CLAW_LIMIT:-240}"; kill $p 2>/dev/null ) & local k=$!; wait $p; kill $k 2>/dev/null; }   # no step may hang the job
+i=0; until mount_clawmac || [ $i -ge 36 ]; do sleep 5; i=$((i + 1)); done
 for pass in 1 2; do
-	i=0; while [ ! -d /Volumes/CLAWMAC ] && [ $i -lt 120 ]; do sleep 5; i=$((i + 1)); done
 	if [ $pass = 1 ]; then
 		bt=$(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/'); now=$(date +%s)
-		w=$((bt + 180 - now)); [ $w -lt 90 ] && w=90; sleep $w
-	else sleep 300; fi
-	R=/Volumes/CLAWMAC/reports; mkdir -p "$R" 2>/dev/null || R=/var/tmp/claw-reports; mkdir -p "$R"
+		w=$((bt + 180 - now)); [ $w -lt 30 ] && w=30; sleep $w
+	else [ -n "${CLAW_ONE_PASS:-}" ] && break; sleep 300; fi   # CLAW_*: tests
+	mount_clawmac
+	if [ -n "$C" ]; then R=$C/reports; mkdir -p "$R"; else R=/var/tmp/claw-reports; mkdir -p "$R"; fi
 	for f in usb graphics; do
 		[ -f "$R/$f-report.txt" ] && mv -f "$R/$f-report.txt" "$R/$f-report-previous.txt"
-		S="/Volumes/CLAWMAC/$f-report.command"; [ -f "$S" ] || S="$D/$f-report.command"   # the drive's is the newest
-		tr -d '\r' < "$S" > "/tmp/claw-$f-report.sh" && CLAW_REPORT_DIR=$R sh "/tmp/claw-$f-report.sh" > /dev/null 2>&1
+		S="$C/$f-report.command"; [ -n "$C" ] && [ -f "$S" ] || S="$D/$f-report.command"   # the drive's is the newest
+		tr -d '\r' < "$S" > "/tmp/claw-$f-report.sh" && limit env CLAW_REPORT_DIR="$R" sh "/tmp/claw-$f-report.sh" > /dev/null 2>&1
 	done
 	date > "$R/saved-at.txt"
-	if [ $pass = 1 ] && sysctl -n kern.bootargs | grep -q 'clawladder=' && [ -f /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh ]; then
-		bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh ladder check >> "$R/accel-ladder-run.txt" 2>&1
+	if [ $pass = 1 ] && { [ -n "${CLAW_LADDER_STEP:-}" ] || sysctl -n kern.bootargs | grep -q 'clawladder='; }; then
+		G="$C/claw-gfx/claw-wujie-gfx.sh"; [ -n "$C" ] && [ -f "$G" ] || G=$D/claw-wujie-gfx.sh
+		tr -d '\r' < "$G" > /tmp/claw-ladder.sh
+		CLAW_LADDER_LOG=$R/accel-ladder.txt bash /tmp/claw-ladder.sh ladder check >> "$R/accel-ladder-run.txt" 2>&1
 	fi
 done
 JOB
@@ -278,7 +308,7 @@ JOB
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 	<key>Label</key><string>com.claw.reports</string>
-	<key>ProgramArguments</key><array><string>/bin/sh</string><string>$D/claw-reports.sh</string></array>
+	<key>ProgramArguments</key><array><string>/bin/bash</string><string>$D/claw-reports.sh</string></array>
 	<key>RunAtLoad</key><true/>
 	<key>LowPriorityIO</key><true/>
 	<key>Nice</key><integer>10</integer>
@@ -358,7 +388,8 @@ LADDER=(
 	"intelxefb_hidpi=1 nmxgamma=0 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr"
 )
 LADDER_TOKENS=" nmxgamma=0 -intelxefb_noscale -intelxefb_norates nmxflip=0 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr intelxefb_hidpi=1 -nvaccelverbose "
-LADDER_LOG=${CLAW_LADDER_LOG:-/Volumes/CLAWMAC/reports/accel-ladder.txt}
+LADDER_LOG=${CLAW_LADDER_LOG:-/var/tmp/claw-reports/accel-ladder.txt}   # never create /Volumes/CLAWMAC as a folder
+[ -z "${CLAW_LADDER_LOG:-}" ] && [ -d /Volumes/CLAWMAC/claw-gfx ] && LADDER_LOG=/Volumes/CLAWMAC/reports/accel-ladder.txt
 modes_set() {   # key value: the key's line replaced (all of them), or added
 	local f="$MNT/EFI/OC/ClawModes.txt" t; t=$(mktemp)
 	tr -d '\r' < "$f" | grep -v "^$1=" > "$t"; printf '%s=%s\n' "$1" "$2" >> "$t"
@@ -389,6 +420,7 @@ ladder_step() {   # n: the EFI to accel with step n
 secs() { local t=$1 d=0 h=0 m=0 s=0; case $t in *-*) d=${t%%-*}; t=${t#*-};; esac   # ps etime -> seconds
 	IFS=: read -r a b c <<<"$t"; if [ -n "$c" ]; then h=$a; m=$b; s=$c; else m=$a; s=$b; fi
 	echo $(( 10#$d * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#${s:-0} )); }
+tmo() { local s=$1; shift; "$@" & local p=$!; ( sleep "$s"; kill $p 2>/dev/null ) & local k=$!; wait $p; local r=$?; kill $k 2>/dev/null; return $r; }
 ladder_health() {   # prints "healthy|failed|unsure <details>"
 	if [ -n "${CLAW_LADDER_HEALTH:-}" ]; then echo "$CLAW_LADDER_HEALTH (test)"; return; fi
 	local bt crashes=0 f pid up=0 metal=no held="" fb
@@ -396,8 +428,8 @@ ladder_health() {   # prints "healthy|failed|unsure <details>"
 	for f in /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips; do
 		[ -f "$f" ] && [ "$(stat -f %m "$f")" -ge "${bt:-0}" ] && crashes=$((crashes + 1)); done
 	pid=$(pgrep -x WindowServer | head -1); [ -n "$pid" ] && up=$(secs "$(ps -o etime= -p "$pid" | tr -d ' ')")
-	system_profiler SPDisplaysDataType 2>/dev/null | grep -Eqi 'Metal( Support| Family)?: *(Metal|Supported)' && metal=yes
-	fb=$(ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null)
+	tmo 60 system_profiler SPDisplaysDataType 2>/dev/null | grep -Eqi 'Metal( Support| Family)?: *(Metal|Supported)' && metal=yes
+	fb=$(tmo 30 ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null)
 	grep -q '"IntelXeFBGuard" = "cleared: healthy"' <<<"$fb" && grep -q '"IntelXeFBAccelAllowed" = Yes' <<<"$fb" && metal=yes   # the driver's own check: 120 accelerated frames, a minute steady
 	grep -q '"IntelXeFBAccelHeld"' <<<"$fb" && held=$(sed -n 's/.*"IntelXeFBAccelHeld" = "\(.*\)"/\1/p' <<<"$fb" | head -1)
 	local d="WindowServer crashes this start $crashes, up ${up}s, Metal $metal${held:+, acceleration held: $held}"

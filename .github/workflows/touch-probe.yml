@@ -225,11 +225,13 @@ jobs:
           base=$(acc)
           $E bash $G ladder start
           [ "$(lad)" = running:1 ]; ba | grep -q 'clawladder=1'; ba | grep -q -- '-intelxefb_noscale'; ba | grep -q -- '-nmxkeepmetal'; ba | grep -q 'nmxgamma=0'
+          if ba | grep -q 'debug=0x100'; then echo "test start keeps debug=0x100 (a panic would stop the test)"; exit 1; fi
           if ba | grep -q 'nmxgamma=1'; then echo "nmxgamma=1 left beside nmxgamma=0 (the first one wins)"; exit 1; fi
           $E CLAW_LADDER_STEP=1 CLAW_LADDER_HEALTH=failed bash $G ladder check
           [ "$(lad)" = running:2 ]; ba | grep -q 'clawladder=2'; ba | grep -q -- '-intelxefb_novrr'
           $E CLAW_LADDER_STEP=2 CLAW_LADDER_HEALTH=healthy bash $G ladder check
           [ "$(lad)" = done:2 ]; acc | grep -q -- '-intelxefb_novrr'; ba | grep -q 'nmxgamma=0'; if acc | grep -q 'nmxgamma=1'; then exit 1; fi
+          ba | grep -q 'debug=0x100'   # back once the test is over
           if acc | grep -q -e clawladder -e nvaccelverbose; then echo "marker left in the accel line"; exit 1; fi
           $E CLAW_LADDER_STEP=3 CLAW_LADDER_HEALTH=failed bash $G ladder check | grep -q "nothing done"   # stale step: ignored
           sudo env CLAW_EFI_DIR=$d bash $G ladder state | grep -q 'done:2'
@@ -270,3 +272,41 @@ jobs:
           sudo rm -f /usr/local/bin/clawpad /usr/local/share/claw/tools.sha
           sudo launchctl bootout system/com.claw.reports || true
           echo "RESULT: reports job installed, both reports written by root, crash report summarised, tools updater idempotent"
+      - name: Accel test check runs from the start job with CLAWMAC not mounted and no claw-gfx on it
+        run: |
+          set -eu
+          G=wujie-lnl/claw-wujie-gfx.sh; t=$(mktemp -d); d=$t/efi; mkdir -p "$d/EFI/OC"
+          python3 - "$d/EFI/OC" <<'PY'
+          import sys, plistlib, os
+          sys.path.insert(0, "wujie-lnl"); import adapt_wujie_efi as a
+          oc = sys.argv[1]
+          open(os.path.join(oc, "ClawModes.txt"), "w").write(a.modes_text())
+          cfg = {"NVRAM": {"Add": {a.APPLE: {"boot-args": "x"}}}, "Kernel": {"Add": [
+              {"BundlePath": "IntelXe.kext", "Enabled": False}, {"BundlePath": "ClawUSBMap.kext", "Enabled": False}]}}
+          plistlib.dump(cfg, open(os.path.join(oc, "config.plist"), "wb"))
+          PY
+          lad() { sed -n 's/^ladder=//p' "$d/EFI/OC/ClawModes.txt" | tail -1; }
+          mkdir -p "$t/claw-gfx"; cp $G "$t/claw-gfx/"; cp wujie-lnl/usb-report.command wujie-lnl/graphics-report.command "$t/"
+          sudo bash "$t/claw-gfx/claw-wujie-gfx.sh" reports; sudo launchctl bootout system/com.claw.reports || true
+          [ -x /usr/local/share/claw/claw-wujie-gfx.sh ]
+          sudo env CLAW_EFI_DIR=$d CLAW_NO_REBOOT=1 bash $G ladder start; [ "$(lad)" = running:1 ]
+          # a CLAWMAC partition that macOS has not mounted (as before a login), with no claw-gfx folder on it
+          hdiutil create -size 64m -fs MS-DOS -volname CLAWMAC -layout MBRSPUD "$t/cm.dmg" >/dev/null
+          dev=$(hdiutil attach -nomount "$t/cm.dmg" | awk 'NR==1{print $1}'); diskutil list "$dev"
+          [ ! -d /Volumes/CLAWMAC ]
+          # a report script that hangs must not stop the check
+          printf 'sleep 600\n' | sudo tee /usr/local/share/claw/usb-report.command >/dev/null
+          start=$(date +%s)
+          sudo env CLAW_ONE_PASS=1 CLAW_LIMIT=60 CLAW_LADDER_STEP=1 CLAW_LADDER_HEALTH=failed CLAW_EFI_DIR=$d CLAW_NO_REBOOT=1 \
+            bash /usr/local/share/claw/claw-reports.sh
+          echo "job took $(( $(date +%s) - start )) s"
+          [ -d /Volumes/CLAWMAC ] || { echo "job did not mount CLAWMAC"; exit 1; }
+          ls -la /Volumes/CLAWMAC/reports; cat /Volumes/CLAWMAC/reports/accel-ladder-run.txt
+          grep -q 'step 1: failed' /Volumes/CLAWMAC/reports/accel-ladder.txt
+          [ "$(lad)" = running:2 ] || { echo "ladder did not move on: $(lad)"; exit 1; }
+          [ -s /Volumes/CLAWMAC/reports/graphics-report.txt ]
+          # the real health check finishes on this Mac (no driver: not healthy) and does not hang
+          sudo env CLAW_EFI_DIR=$d bash -c "source <(sed -n '/^secs()/,/^ladder_check()/p' $G | sed '\$d'); LADDER_TOKENS=' '; ladder_health" | tee "$t/h"
+          grep -Eq '^(failed|unsure|healthy) ' "$t/h"
+          diskutil unmount /Volumes/CLAWMAC >/dev/null; hdiutil detach "$dev" >/dev/null
+          echo "RESULT: start job mounted CLAWMAC itself, used the system copy of the script, a hung report was cut off, failed step 1 moved to step 2"

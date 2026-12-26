@@ -39,6 +39,7 @@ class ClawPad : public IOService {
 public:
 	bool start(IOService *provider) override;
 	void stop(IOService *provider) override;
+	void free() override;
 	bool willTerminate(IOService *provider, IOOptionBits options) override;
 
 	IOReturn sendOut(const uint8_t *data, uint32_t len);   // raw XInput output packet (rumble, LED)
