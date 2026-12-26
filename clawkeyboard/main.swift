@@ -1066,6 +1066,58 @@ final class App: NSObject, NSApplicationDelegate {
     var powerItem: NSMenuItem!
     var touchItem: NSMenuItem!
     @objc func toggleTouchScroll() { touchScroll.enabled.toggle(); touchItem.state = touchScroll.enabled ? .on : .off; clawLog("touch scroll: \(touchScroll.enabled ? "on" : "off")") }
+    // MARK: power limit (TDP) and speed mode: requests to the root helper clawpower (com.claw.power), which asks
+    // HybridPM inside MSI's range and writes what really applies to /var/run/claw/power.status. Cleared at restart.
+    var tdpItems: [NSMenuItem] = [], modeItems: [NSMenuItem] = []
+    var tdpStatus: NSMenuItem!
+    var tdpChoice = "default", modeChoice = "auto"
+    static let tdpSteps = ["default", "8", "12", "15", "17", "20", "25", "28"]
+    static let modes = [("auto", "Automatic (macOS)"), ("speed", "Speed"), ("balanced", "Balanced"), ("battery", "Battery")]
+    func buildPowerMenu(_ m: NSMenu) {
+        let tdp = NSMenu(), mode = NSMenu()
+        tdpStatus = tdp.addItem(withTitle: "Power limit now: reading…", action: nil, keyEquivalent: ""); tdpStatus.isEnabled = false
+        tdp.addItem(.separator())
+        for v in App.tdpSteps {
+            let it = tdp.addItem(withTitle: v == "default" ? "Firmware default" : "\(v) W", action: #selector(pickTdp(_:)), keyEquivalent: "")
+            it.target = self; it.representedObject = v; tdpItems.append(it)
+        }
+        for (k, t) in App.modes {
+            let it = mode.addItem(withTitle: t, action: #selector(pickMode(_:)), keyEquivalent: "")
+            it.target = self; it.representedObject = k; modeItems.append(it)
+        }
+        let a = m.addItem(withTitle: "Power limit (TDP)", action: nil, keyEquivalent: ""); m.setSubmenu(tdp, for: a)
+        let b = m.addItem(withTitle: "Speed mode", action: nil, keyEquivalent: ""); m.setSubmenu(mode, for: b)
+        markPower()
+        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.readPowerStatus() }
+        readPowerStatus()
+    }
+    func markPower() {
+        for it in tdpItems { it.state = (it.representedObject as? String) == tdpChoice ? .on : .off }
+        for it in modeItems { it.state = (it.representedObject as? String) == modeChoice ? .on : .off }
+    }
+    @objc func pickTdp(_ it: NSMenuItem) { tdpChoice = it.representedObject as? String ?? "default"; sendPower() }
+    @objc func pickMode(_ it: NSMenuItem) { modeChoice = it.representedObject as? String ?? "auto"; sendPower() }
+    func sendPower() {
+        markPower()
+        let req = "pl1=\(tdpChoice)\nmode=\(modeChoice)\n"
+        do { try req.write(toFile: "/var/run/claw/power.req", atomically: true, encoding: .utf8); clawLog("power: asked pl1=\(tdpChoice) mode=\(modeChoice)") }
+        catch { tdpStatus.title = "Power limit: the helper isn't running (run Claw Setup or Claw Update)"; clawLog("power: \(error)") }
+    }
+    func readPowerStatus() {
+        guard let s = try? String(contentsOfFile: "/var/run/claw/power.status", encoding: .utf8) else {
+            tdpStatus.title = "Power limit: the helper isn't running"; return
+        }
+        var kv: [String: String] = [:]
+        for l in s.split(separator: "\n") {
+            if l.hasPrefix("unavailable:") { tdpStatus.title = "Power limit " + l; return }
+            for w in l.split(separator: " ") { let p = w.split(separator: "=", maxSplits: 1); if p.count == 2 { kv[String(p[0])] = String(p[1]) } }
+            if l.hasPrefix("note=") { kv["note"] = String(l.dropFirst(5)) }
+        }
+        var t = "Power limit now: " + (kv["pl1_now"].map { "\($0) W" } ?? "?")
+        if kv["msr_lock"] == "1" { t += " (locked by the firmware)" }
+        if let n = kv["note"] { t += ", " + n }
+        if tdpStatus.title != t { tdpStatus.title = t }
+    }
     @objc func togglePowerKey() { powerKey.enabled.toggle(); powerItem.state = powerKey.enabled ? .on : .off }
     var observer: AXObserver?
     var observedPid: pid_t = 0
@@ -1119,6 +1171,7 @@ final class App: NSObject, NSApplicationDelegate {
         powerItem.target = self; powerItem.state = powerKey.enabled ? .on : .off
         powerKey.start()
         m.addItem(withTitle: "Screen brightness, controller and lights…", action: #selector(showControls), keyEquivalent: "").target = self
+        buildPowerMenu(m)
         m.addItem(.separator())
         m.addItem(withTitle: "Typing permission (Accessibility)…", action: #selector(openAccessibility), keyEquivalent: "").target = self
         m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")

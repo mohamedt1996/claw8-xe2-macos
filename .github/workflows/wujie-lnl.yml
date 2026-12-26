@@ -108,6 +108,8 @@ jobs:
           perl -e 'alarm 60; exec @ARGV' clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard --test-touch   # touch: scroll, drag, taps, right click
           clawpad/build/clawbright selftest || { echo "::error::clawbright limits"; exit 1; }
           clawpad/build/clawbright info || true   # no IntelXeFB on the runner: says so
+          clawpad/build/clawpower selftest || { echo "::error::clawpower limits"; exit 1; }
+          clawpad/build/clawpower status | tee /tmp/cp.txt; grep -q unavailable /tmp/cp.txt || { echo "::error::clawpower ran on a machine that isn't a Claw"; exit 1; }
           # lights: reports as Linux hid-msi, Handheld Daemon and Handheld Companion build them (firmware 0230: address 0x024a)
           r=$(CLAWPAD_DRY=0230 clawpad/build/clawpad light solid rings=FF0000 buttons=0000FF brightness=80 speed=17)
           [ "$r" = "0f00003c2101024a240001090350$(printf 'ff0000%.0s' 1 2 3 4 5 6 7 8)0000ff$(printf '00%.0s' $(seq 1 23))" ] || { echo "::error::solid light report: $r"; exit 1; }
@@ -177,7 +179,7 @@ jobs:
           set -eu
           mkdir -p out/x
           cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
-            clawkeyboard/build/ClawKeyboard.app clawupdate/build/ClawUpdate.app clawpad/build/clawbright out/x/
+            clawkeyboard/build/ClawKeyboard.app clawupdate/build/ClawUpdate.app clawpad/build/clawbright clawpad/build/clawpower out/x/
           if [ -d ibt-patched/IntelBluetoothFirmware.kext ]; then
             cp -R ibt-patched/IntelBluetoothFirmware.kext out/x/; cp ibtfw/SHA256.txt out/x/ibt-0190-0291-SHA256.txt
             cp ibtfw/LICENCE.ibt-firmware out/x/
@@ -591,6 +593,7 @@ jobs:
           sudo env CLAW_CLAWMAC="$D" bash "$D/claw-gfx/claw-wujie-gfx.sh" tools | tee "$T/t1.log"
           chk test -x "/Applications/Claw Update.app/Contents/MacOS/ClawUpdate"; chk test -x /Applications/ClawKeyboard.app/Contents/MacOS/ClawKeyboard
           chk test -x /usr/local/bin/clawbright; chk test -f /Library/LaunchDaemons/com.claw.brightness.plist
+          chk test -x /usr/local/bin/clawpower; chk test -f /Library/LaunchDaemons/com.claw.power.plist
           chk test ! -e "/Applications/Claw Update.app.old"; chk test ! -e "/Applications/Claw Update.app.new"
           sudo env CLAW_CLAWMAC="$D" bash "$D/claw-gfx/claw-wujie-gfx.sh" tools | tee "$T/t2.log"; chk grep -q 'up to date' "$T/t2.log"
           # a newer build over installed apps: swapped whole (the stamp gone is what a new build's tools look like)

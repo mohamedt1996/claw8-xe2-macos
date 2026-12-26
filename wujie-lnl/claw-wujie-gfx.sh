@@ -178,7 +178,7 @@ aux_kc() {
 
 TOOLS_STAMP=/usr/local/share/claw/tools.sha
 gfx_sum() { cat "$HERE/SOURCES.txt" "$HERE/claw-wujie-gfx.sh" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
-tools_sum() { cat "$HERE/clawpad" "$HERE/clawbright" "$HERE/claw-wujie-gfx.sh" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" "$HERE/ClawUpdate.app/Contents/MacOS/ClawUpdate" "$HERE/../graphics-report.command" "$HERE/../usb-report.command" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
+tools_sum() { cat "$HERE/clawpad" "$HERE/clawbright" "$HERE/clawpower" "$HERE/claw-wujie-gfx.sh" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" "$HERE/ClawUpdate.app/Contents/MacOS/ClawUpdate" "$HERE/../graphics-report.command" "$HERE/../usb-report.command" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
 install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" only when the stick has newer ones than the last install
 	local sum; sum=$(tools_sum)
 	fix_modes; [ -d /Library/GPUBundles/NVMTLDriverLib.bundle ] && { gfx_readable || true; }
@@ -196,6 +196,7 @@ install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" o
 	install_keyboard || fail=1
 	install_updater || fail=1
 	install_brightness
+	install_power
 	install_reports
 	[ "${1:-}" = force ] || warn "if the on-screen keyboard stops typing: Privacy & Security > Accessibility, turn ClawKeyboard off and on"
 	[ $fail = 0 ] || { warn "not every app was installed (above): run Claw Setup on CLAWMAC"; return 1; }   # stamp left old: tried again next time
@@ -233,6 +234,26 @@ PL
 	chown root:wheel "$BR_DAEMON"; chmod 644 "$BR_DAEMON"
 	launchctl bootstrap system "$BR_DAEMON" >/dev/null 2>&1 || true
 	ok "/usr/local/bin/clawbright (screen brightness: the Displays slider and ClawKeyboard set the panel's PWM)"
+}
+PW_DAEMON=/Library/LaunchDaemons/com.claw.power.plist
+install_power() {   # clawpower follow: power limit and speed mode through HybridPM's sysctls (see clawpower.c)
+	[ -f "$HERE/clawpower" ] || return 0
+	launchctl bootout system/com.claw.power >/dev/null 2>&1
+	install -o root -g wheel -m 755 "$HERE/clawpower" /usr/local/bin/clawpower
+	xattr -c /usr/local/bin/clawpower 2>/dev/null || true; /usr/bin/codesign -f -s - /usr/local/bin/clawpower >/dev/null 2>&1 || true
+	cat > "$PW_DAEMON" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.claw.power</string>
+<key>ProgramArguments</key><array><string>/usr/local/bin/clawpower</string><string>follow</string></array>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>
+<key>ProcessType</key><string>Background</string>
+</dict></plist>
+PL
+	chown root:wheel "$PW_DAEMON"; chmod 644 "$PW_DAEMON"
+	launchctl bootstrap system "$PW_DAEMON" >/dev/null 2>&1 || true
+	ok "/usr/local/bin/clawpower (power limit and speed mode from the ClawKeyboard menu; firmware values after a restart)"
 }
 install_updater() {   # Claw Update.app in Applications: updates this drive from macOS (see ClawUpdate.app on CLAWMAC)
 	[ -d "$HERE/ClawUpdate.app" ] || return 0
@@ -664,6 +685,7 @@ apply_update() {   # <ClawMac-update folder>
 	cp "$L/claw-wujie-gfx.sh" "$CLAWMAC_ROOT/claw-gfx/claw-wujie-gfx.sh"
 	[ -f "$P/x/clawpad" ] && cp "$P/x/clawpad" "$CLAWMAC_ROOT/claw-gfx/clawpad"
 	[ -f "$P/x/clawbright" ] && cp "$P/x/clawbright" "$CLAWMAC_ROOT/claw-gfx/clawbright"
+	[ -f "$P/x/clawpower" ] && cp "$P/x/clawpower" "$CLAWMAC_ROOT/claw-gfx/clawpower"
 	[ -d "$P/x/ClawKeyboard.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawKeyboard.app"; cp -R "$P/x/ClawKeyboard.app" "$CLAWMAC_ROOT/claw-gfx/"; }
 	[ -d "$P/x/ClawUpdate.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawUpdate.app"; cp -R "$P/x/ClawUpdate.app" "$CLAWMAC_ROOT/claw-gfx/"; }
 	while IFS='|' read -r src dst; do
@@ -852,6 +874,7 @@ fingerprint) [ "${POS:-status}" = status ] || need_root; fingerprint "${POS:-sta
 efi-restore) need_root; efi_restore "$POS";;
 gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist
-	launchctl bootout system/com.claw.brightness >/dev/null 2>&1; rm -f "$BR_DAEMON" /usr/local/bin/clawbright; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
+	launchctl bootout system/com.claw.brightness >/dev/null 2>&1; rm -f "$BR_DAEMON" /usr/local/bin/clawbright;
+	launchctl bootout system/com.claw.power >/dev/null 2>&1; rm -f "$PW_DAEMON" /usr/local/bin/clawpower; rm -rf /var/run/claw; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
 *) sed -n '2,18p' "$0"; exit 2;;
 esac

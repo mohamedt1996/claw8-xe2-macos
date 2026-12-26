@@ -10,7 +10,7 @@ KFLAGS   := $(ARCH) -mkernel -nostdinc -nostdlib -fno-builtin -fno-common -fno-s
 CXXFLAGS := $(KFLAGS) -std=c++17 -fno-rtti -fno-exceptions -fapple-kext
 CFLAGS   := $(KFLAGS) -std=c11
 
-all: $(OUT) build/clawpad build/clawbright
+all: $(OUT) build/clawpad build/clawbright build/clawpower
 
 build/ClawPad.o: kext/ClawPad.cpp kext/ClawPad.hpp kext/X360Descriptor.h
 	@mkdir -p build
@@ -40,3 +40,7 @@ clean:
 build/clawbright: tool/clawbright.c
 	@mkdir -p build
 	clang -arch x86_64 -mmacosx-version-min=11.0 -O2 -Wall -Wextra $< -o $@ -framework IOKit -framework CoreFoundation
+
+build/clawpower: tool/clawpower.c
+	@mkdir -p build
+	clang -arch x86_64 -mmacosx-version-min=11.0 -O2 -Wall -Wextra $< -o $@

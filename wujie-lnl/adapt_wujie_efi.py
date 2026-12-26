@@ -517,7 +517,7 @@ def build_gfx(a):
     lic = os.path.join(out, "LICENSES")
     shutil.copytree(os.path.join(a.wujie, "LICENSES"), lic)
     shutil.copy2(os.path.join(HERE, "claw-wujie-gfx.sh"), out)
-    for t in ("clawpad", "clawbright"):
+    for t in ("clawpad", "clawbright", "clawpower"):
         tool = os.path.join(a.extra_kexts, t) if a.extra_kexts else ""
         if tool and os.path.isfile(tool):
             shutil.copy2(tool, out)
