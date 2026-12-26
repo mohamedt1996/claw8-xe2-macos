@@ -17,6 +17,7 @@
 #include <sys/types.h>
 #include <grp.h>
 #include <fcntl.h>
+#include <signal.h>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #include <IOKit/IOKitLib.h>
@@ -114,6 +115,91 @@ static int charge_set(int v) {
     CFRelease(n); IOObjectRelease(s);
     return r == KERN_SUCCESS ? 0 : -3;
 }
+// fan curves: ClawPad.kext's ClawCharge (MSI WMI fan tables); the rules are in the kext (ClawFanRules.h)
+#define FAN_SAVED "/var/db/claw-fan-factory"
+static io_service_t fan_svc(void) { return IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("ClawCharge")); }
+static int fan_data(io_service_t s, const char *key, uint8_t *out, int n) {
+    CFStringRef k = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
+    CFTypeRef v = IORegistryEntryCreateCFProperty(s, k, kCFAllocatorDefault, 0); CFRelease(k);
+    int got = -1;
+    if (v && CFGetTypeID(v) == CFDataGetTypeID() && CFDataGetLength(v) == n) { CFDataGetBytes(v, CFRangeMake(0, n), out); got = n; }
+    if (v) CFRelease(v);
+    return got;
+}
+static int fan_num(io_service_t s, const char *key) {
+    CFStringRef k = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
+    CFTypeRef v = IORegistryEntryCreateCFProperty(s, k, kCFAllocatorDefault, 0); CFRelease(k);
+    int r = -1;
+    if (v && CFGetTypeID(v) == CFNumberGetTypeID()) CFNumberGetValue(v, kCFNumberIntType, &r);
+    else if (v && CFGetTypeID(v) == CFBooleanGetTypeID()) r = CFBooleanGetValue(v);
+    if (v) CFRelease(v);
+    return r;
+}
+static kern_return_t fan_set(io_service_t s, const char *key, CFTypeRef val) {
+    CFStringRef k = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
+    kern_return_t r = IORegistryEntrySetCFProperty(s, k, val); CFRelease(k);
+    return r;
+}
+static void fan_refresh(void) { io_service_t s = fan_svc(); if (s) { fan_set(s, "ClawFanRefresh", kCFBooleanTrue); IOObjectRelease(s); } }
+static int fan_auto(void) {
+    io_service_t s = fan_svc(); if (!s) return -2;
+    kern_return_t r = fan_set(s, "ClawFanMode", CFSTR("auto")); IOObjectRelease(s);
+    return r == KERN_SUCCESS ? 0 : -3;
+}
+// "s1,..,s6/s1,..,s6": both fans' speeds in % at the firmware's six temperature points
+static int fan_curve(const char *spec) {
+    int v[12], n = 0; const char *p = spec;
+    while (*p && n < 12) {
+        char *e; long x = strtol(p, &e, 10); if (e == p || x < 0 || x > 100) return -1;
+        v[n++] = (int)x; p = e;
+        if (*p == ',' || *p == '/') p++; else if (*p) return -1;
+    }
+    if (n != 12 || *p) return -1;
+    CFMutableArrayRef both = CFArrayCreateMutable(NULL, 2, &kCFTypeArrayCallBacks);
+    for (int f = 0; f < 2; f++) {
+        CFMutableArrayRef a = CFArrayCreateMutable(NULL, 6, &kCFTypeArrayCallBacks);
+        for (int i = 0; i < 6; i++) { CFNumberRef x = CFNumberCreate(NULL, kCFNumberIntType, &v[f * 6 + i]); CFArrayAppendValue(a, x); CFRelease(x); }
+        CFArrayAppendValue(both, a); CFRelease(a);
+    }
+    io_service_t s = fan_svc(); kern_return_t r = s ? fan_set(s, "ClawFanCurve", both) : KERN_FAILURE;
+    if (s) IOObjectRelease(s);
+    CFRelease(both);
+    return !s ? -2 : r == KERN_SUCCESS ? 0 : -3;
+}
+// at the helper's start: keep the firmware's tables (from a start in automatic), give them back to a kext that started
+// with a curve on, and run automatic: a curve lasts until a restart, the helper stops, or Automatic is chosen
+static void fan_start(void) {
+    io_service_t s = fan_svc(); if (!s) return;
+    uint8_t raw[16];
+    if (fan_num(s, "ClawFanStartedCustom") == 0 && fan_data(s, "ClawFanFactoryRaw", raw, 16) == 16) {
+        int fd = open(FAN_SAVED ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+        if (fd >= 0) { if (write(fd, raw, 16) == 16) rename(FAN_SAVED ".tmp", FAN_SAVED); close(fd); }
+    } else if (fan_num(s, "ClawFanFactoryKnown") == 0) {
+        int fd = open(FAN_SAVED, O_RDONLY | O_NOFOLLOW); struct stat st;
+        if (fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == 0 && st.st_size == 16 && read(fd, raw, 16) == 16) {
+            CFDataRef d = CFDataCreate(NULL, raw, 16); fan_set(s, "ClawFanFactoryRaw", d); CFRelease(d);
+        }
+        if (fd >= 0) close(fd);
+    }
+    if (fan_num(s, "ClawFanCustom") == 1) fan_set(s, "ClawFanMode", CFSTR("auto"));
+    IOObjectRelease(s);
+}
+static void fan_status(FILE *o) {
+    io_service_t s = fan_svc(); if (!s) return;
+    static const char *k[] = { "Temps", "Speeds", "Factory", "Floor" }, *n[] = { "temps", "speeds", "factory", "floor" };
+    for (int f = 1; f <= 2; f++)
+        for (int j = 0; j < 4; j++) {
+            char key[32]; uint8_t b[6]; snprintf(key, sizeof key, "ClawFan%d%s", f, k[j]);
+            if (fan_data(s, key, b, 6) == 6) fprintf(o, "fan%d_%s=%d,%d,%d,%d,%d,%d\n", f, n[j], b[0], b[1], b[2], b[3], b[4], b[5]);
+        }
+    fprintf(o, "fan_custom=%d fan_known=%d fan1_rpm=%d fan2_rpm=%d cpu_temp=%d\n", fan_num(s, "ClawFanCustom"), fan_num(s, "ClawFanFactoryKnown"),
+            fan_num(s, "ClawFan1RPM"), fan_num(s, "ClawFan2RPM"), fan_num(s, "ClawCPUTemp"));
+    CFTypeRef note = IORegistryEntryCreateCFProperty(s, CFSTR("ClawFanNote"), kCFAllocatorDefault, 0);
+    char buf[160];
+    if (note && CFGetTypeID(note) == CFStringGetTypeID() && CFStringGetCString(note, buf, sizeof buf, kCFStringEncodingUTF8)) fprintf(o, "fan_note=%s\n", buf);
+    if (note) CFRelease(note);
+    IOObjectRelease(s);
+}
 static void status(FILE *o) {
     char why[300], raw[8192] = ""; Limits L;
     if (!machine_ok(why, sizeof why)) { fprintf(o, "unavailable: %s\n", why); return; }
@@ -124,6 +210,7 @@ static void status(FILE *o) {
     if (L.mmio.ok) fprintf(o, "mmio_pl1=%.1f%s mmio_pl2=%.1f mmio_lock=%d\n", L.mmio.pl1, L.mmio.pl1on ? "" : " (off)", L.mmio.pl2, L.mmio.lock);
     fprintf(o, "epp=%d\n", epp);
     int c = charge_get(); if (c >= 0) fprintf(o, "charge=%d\n", c);
+    fan_status(o);
 }
 static char chosen_pl1[16] = "default", chosen_mode[16] = "auto";
 static void write_status(const char *note) {
@@ -170,6 +257,12 @@ static void apply(void) {
             int r = charge_set(atoi(line + 7));
             if (r == -2) snprintf(note, sizeof note, "no charge-limit driver (ClawPad.kext, update the drive)");
             else if (r) snprintf(note, sizeof note, "the charge limit was not changed");
+        } else if (!strcmp(line, "fan=auto")) {
+            if (fan_auto()) snprintf(note, sizeof note, "the fans did not go back to automatic: see ClawPad in the USB report");
+        } else if (!strncmp(line, "fancurve=", 9)) {
+            int r = fan_curve(line + 9);
+            if (r == -2) snprintf(note, sizeof note, "no fan driver (ClawPad.kext, update the drive)");
+            else if (r) snprintf(note, sizeof note, "fan curve refused (below the minimum, not rising, or read back differently): fans automatic");
         } else if (!strncmp(line, "mode=", 5)) {
             const char *m = line + 5; int epp = !strcmp(m, "speed") ? 0 : !strcmp(m, "balanced") ? 128 : !strcmp(m, "battery") ? 192 : -1;
             if (sset_int("debug.hybridpm.epp", epp)) snprintf(note, sizeof note, "HybridPM refused the mode (%s)", strerror(errno));
@@ -182,6 +275,8 @@ static void apply(void) {
         snprintf(note, sizeof note, "the firmware's second limit (%.0f W) caps it", L.mmio.pl1);
     write_status(note);
 }
+static volatile sig_atomic_t stop_now = 0;
+static void on_stop(int sig) { (void)sig; stop_now = 1; }
 static int own_dir(const char *d, mode_t mode, gid_t gid) {   // a real folder owned by root (not a link put there)
     struct stat st;
     if (mkdir(d, mode) && errno != EEXIST) return -1;
@@ -193,15 +288,21 @@ static int follow(void) {
     struct group *g = getgrnam("admin");
     if (own_dir(OUT_DIR, 0755, 0) || own_dir(REQ_DIR, 0775, g ? g->gr_gid : 0)) { fprintf(stderr, "clawpower: %s or %s is not a root folder\n", OUT_DIR, REQ_DIR); return 1; }
     // power.orig stays for this boot (/var/run is emptied at every start): a restarted daemon keeps the firmware's values
+    fan_start();
+    struct sigaction sa = { 0 }; sa.sa_handler = on_stop; sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
     write_status("");
-    struct stat st; time_t last = 0;
+    struct stat st; time_t last = 0; int tick = 0;
+    if (!lstat(REQ, &st)) last = st.st_mtime;   // a request from before a restart of the helper isn't applied again (a curve stays off)
     for (;;) {
+        if (stop_now) { fan_auto(); return 0; }   // the helper stops (shutdown, unload, update): the firmware's curve
         if (!lstat(REQ, &st) && st.st_mtime != last) { last = st.st_mtime; apply(); }
+        else if (++tick % 3 == 0) { fan_refresh(); write_status(""); }   // temperature and fan speed for the quick panel
         sleep(1);
     }
 }
 #endif
 
+#include "../kext/ClawFanRules.h"
 static int selftest(void) {
     const char *s =
         "MSR 0x610 (PKG)  ok=1 raw=0x00df8270001580b0 -> PL1 22.000 W (on) PL2 30.000 W (on) lock=0\n"
@@ -219,6 +320,20 @@ static int selftest(void) {
     const char *s2 = "MSR 0x610 (PKG)  ok=1 raw=0x80df8270001580b0 -> PL1 22.000 W (on) PL2 30.000 W (on) lock=1\n";
     Limits L2; parse_limits(s2, &L2);
     CHECK(L2.msr.lock == 1 && !L2.mmio.ok && applies(&L2) == 22.0, "lock bit seen, no MMIO copy");
+    {   // the fan curve rules the kext uses
+        const uint8_t t[6] = { 45, 55, 65, 75, 85, 95 }, fac[6] = { 0, 30, 45, 60, 80, 100 };
+        uint8_t fl[6];
+        const uint8_t ok1[6] = { 0, 20, 40, 60, 85, 100 }, quiet[6] = { 0, 0, 10, 20, 40, 100 }, fall[6] = { 0, 30, 25, 60, 85, 100 },
+                      top[6] = { 0, 30, 45, 60, 80, 90 };
+        CHECK(claw_fan_check(t, fac, ok1, fl) == 0, "fan curve within the rules is allowed");
+        CHECK(fl[0] == 0 && fl[2] == 16 && fl[3] == 50 && fl[4] == 80 && fl[5] == 100, "floor: lower of firmware and 0-100 % over 60-90 C");
+        CHECK(claw_fan_check(t, fac, quiet, fl) == 3, "below the floor when hot is refused");
+        CHECK(claw_fan_check(t, fac, fall, fl) == 3, "a falling speed is refused");
+        CHECK(claw_fan_check(t, fac, top, fl) == 6, "the top point must be 100 %");
+        CHECK(claw_fan_check(t, fac, fac, fl) == 0, "the firmware's own curve passes");
+        const uint8_t badt[6] = { 45, 55, 55, 75, 85, 95 };
+        CHECK(claw_fan_sane(t, fac) && !claw_fan_sane(badt, fac), "firmware tables checked before they are kept");
+    }
     return fails ? 1 : 0;
 }
 

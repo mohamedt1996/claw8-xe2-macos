@@ -369,6 +369,86 @@ let screenBrightness = ScreenBrightness()
 // Lights: the rings around both sticks and the light under A B X Y, through `clawpad light` (the controller's working
 // memory only; MSI's own setting comes back in Windows and at the next power-on). The choice is set again when
 // ClawKeyboard starts (at login) and after sleep.
+// MARK: fans (MSI Center M's "Advanced" fan speeds)
+// The helper's status carries the firmware's six temperature points per fan, the speeds now, the firmware's own speeds
+// and the floor (ClawFanRules.h in ClawPad: the lower of the firmware's speed and 0 % at 60 C rising to 100 % at 90 C).
+struct FanInfo {
+    var temps: [[Int]] = [[], []], speeds: [[Int]] = [[], []], factory: [[Int]] = [[], []], floor: [[Int]] = [[], []]
+    var custom = false, known = false, rpm = [0, 0], cpu = -1, note = ""
+    var ready: Bool { known && temps.allSatisfy { $0.count == 6 } && factory.allSatisfy { $0.count == 6 } && floor.allSatisfy { $0.count == 6 } }
+}
+/// Six dots per fan over the firmware's temperatures; drag a dot up or down. A dot stays between its neighbours (speeds
+/// only rise), never below the floor, and the last one stays at 100 %; the reason shows under the curve.
+final class FanCurveView: NSView {
+    var temps: [Int] = [], floor: [Int] = [], speeds: [Int] = [], factory: [Int] = []
+    var onChange: ((String) -> Void)?
+    private var drag: Int? = nil
+    override var isFlipped: Bool { false }
+    private var plot: NSRect { bounds.insetBy(dx: 44, dy: 26).offsetBy(dx: 10, dy: 6) }
+    private func x(_ t: Int) -> CGFloat {
+        guard let lo = temps.first, let hi = temps.last, hi > lo else { return plot.minX }
+        return plot.minX + CGFloat(t - lo) / CGFloat(hi - lo) * plot.width
+    }
+    private func y(_ v: Int) -> CGFloat { plot.minY + CGFloat(v) / 100 * plot.height }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(white: 0.12, alpha: 1).setFill(); NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill()
+        guard temps.count == 6, speeds.count == 6 else {
+            ("The fan tables aren't known yet" as NSString).draw(at: NSPoint(x: 20, y: bounds.midY), withAttributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 15)])
+            return
+        }
+        let small: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 12)]
+        for v in stride(from: 0, through: 100, by: 25) {
+            NSColor(white: 1, alpha: 0.08).setStroke(); let g = NSBezierPath(); g.move(to: NSPoint(x: plot.minX, y: y(v))); g.line(to: NSPoint(x: plot.maxX, y: y(v))); g.stroke()
+            ("\(v)%" as NSString).draw(at: NSPoint(x: 6, y: y(v) - 7), withAttributes: small)
+        }
+        for t in temps { ("\(t)°" as NSString).draw(at: NSPoint(x: x(t) - 10, y: 4), withAttributes: small) }
+        if floor.count == 6 {   // the floor: no dot goes into this area
+            let f = NSBezierPath(); f.move(to: NSPoint(x: x(temps[0]), y: plot.minY))
+            for i in 0..<6 { f.line(to: NSPoint(x: x(temps[i]), y: y(floor[i]))) }
+            f.line(to: NSPoint(x: x(temps[5]), y: plot.minY)); f.close()
+            NSColor.systemRed.withAlphaComponent(0.18).setFill(); f.fill()
+        }
+        if factory.count == 6 {
+            let o = NSBezierPath(); o.setLineDash([5, 4], count: 2, phase: 0); o.lineWidth = 1.5
+            for i in 0..<6 { let p = NSPoint(x: x(temps[i]), y: y(factory[i])); i == 0 ? o.move(to: p) : o.line(to: p) }
+            NSColor.secondaryLabelColor.setStroke(); o.stroke()
+        }
+        let c = NSBezierPath(); c.lineWidth = 3
+        for i in 0..<6 { let p = NSPoint(x: x(temps[i]), y: y(speeds[i])); i == 0 ? c.move(to: p) : c.line(to: p) }
+        NSColor.controlAccentColor.setStroke(); c.stroke()
+        for i in 0..<6 {
+            let r = NSRect(x: x(temps[i]) - 11, y: y(speeds[i]) - 11, width: 22, height: 22)
+            (i == drag ? NSColor.white : NSColor.controlAccentColor).setFill(); NSBezierPath(ovalIn: r).fill()
+            ("\(speeds[i])" as NSString).draw(at: NSPoint(x: r.minX - 2, y: r.maxY + 2), withAttributes: small)
+        }
+    }
+    override func mouseDown(with e: NSEvent) {
+        guard temps.count == 6, speeds.count == 6 else { return }
+        let p = convert(e.locationInWindow, from: nil)
+        drag = (0..<6).min { abs(x(temps[$0]) - p.x) < abs(x(temps[$1]) - p.x) }
+        if let d = drag, abs(x(temps[d]) - p.x) > 40 { drag = nil }
+        mouseDragged(with: e)
+    }
+    override func mouseDragged(with e: NSEvent) {
+        guard let d = drag else { return }
+        let p = convert(e.locationInWindow, from: nil)
+        var v = Int(((p.y - plot.minY) / plot.height * 100).rounded()); v = max(0, min(100, v))
+        let want = v
+        var why = ""
+        if d == 5 { v = 100; why = "The hottest point stays at 100 %, so the fan always reaches full speed." }
+        else {
+            let fl = floor.count == 6 ? floor[d] : 0
+            if v < fl { v = fl; why = "Kept at \(fl) %: the lowest allowed at \(temps[d]) °C, so the Claw can't get too hot." }
+            if d > 0 && v < speeds[d - 1] { v = speeds[d - 1]; why = "Kept at \(v) %: a hotter point can't be slower than the one before it." }
+            if v > speeds[d + 1] { v = speeds[d + 1]; why = "Kept at \(v) %: it can't be faster than the next, hotter point. Raise that one first." }
+        }
+        speeds[d] = v
+        onChange?(want == v ? "" : why)
+        needsDisplay = true
+    }
+    override func mouseUp(with e: NSEvent) { drag = nil; needsDisplay = true }
+}
+
 final class ControlsWindow: NSObject {
     let window: NSWindow
     weak var app: App?
@@ -390,6 +470,9 @@ final class ControlsWindow: NSObject {
     private var tdpControl: NSSegmentedControl!
     private var modeControl: NSSegmentedControl!
     private var chargeControl: NSSegmentedControl!
+    private var fanMode: NSSegmentedControl!, fanPick: NSSegmentedControl!, fanCurve: FanCurveView!, fanApply: NSButton!, fanOrig: NSButton!
+    private var fanStatus: NSTextField!, fanWhy: NSTextField!, fanEdit: NSStackView!
+    private var edited: [[Int]] = [[], []]
     private var powerStatus: NSTextField!
 
     var effect: String { get { defaults.string(forKey: "lightEffect") ?? "solid" } set { defaults.set(newValue, forKey: "lightEffect") } }
@@ -443,6 +526,25 @@ final class ControlsWindow: NSObject {
         v.addArrangedSubview(tdpControl); v.addArrangedSubview(modeControl); v.addArrangedSubview(chargeControl)
         powerStatus = NSTextField(labelWithString: ""); powerStatus.font = .systemFont(ofSize: 14); powerStatus.textColor = .secondaryLabelColor
         v.addArrangedSubview(powerStatus)
+        v.addArrangedSubview(label("Fans"))
+        fanMode = NSSegmentedControl(labels: ["Automatic", "Advanced"], trackingMode: .selectOne, target: self, action: #selector(pickFanMode))
+        fanPick = NSSegmentedControl(labels: ["Fan 1", "Fan 2"], trackingMode: .selectOne, target: self, action: #selector(pickFan))
+        for c in [fanMode!, fanPick!] { c.font = .systemFont(ofSize: 16); c.segmentDistribution = .fillEqually }
+        fanMode.selectedSegment = 0; fanPick.selectedSegment = 0
+        fanCurve = FanCurveView(); fanCurve.translatesAutoresizingMaskIntoConstraints = false
+        fanCurve.heightAnchor.constraint(equalToConstant: 230).isActive = true
+        fanCurve.onChange = { [weak self] why in
+            guard let self = self else { return }
+            self.edited[self.fanPick.selectedSegment] = self.fanCurve.speeds
+            self.fanWhy.stringValue = why
+        }
+        fanApply = big("Apply", #selector(applyFans)); fanOrig = big("Original curve", #selector(originalFans))
+        fanWhy = NSTextField(wrappingLabelWithString: ""); fanWhy.font = .systemFont(ofSize: 13); fanWhy.textColor = .systemOrange
+        fanEdit = NSStackView(views: [fanPick, fanCurve, fanWhy, row([fanOrig, fanApply])]); fanEdit.orientation = .vertical; fanEdit.alignment = .leading; fanEdit.spacing = 8
+        for x in [fanPick!, fanCurve!, fanWhy!] as [NSView] { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: fanEdit.widthAnchor).isActive = true }
+        fanStatus = NSTextField(wrappingLabelWithString: ""); fanStatus.font = .systemFont(ofSize: 14); fanStatus.textColor = .secondaryLabelColor
+        v.addArrangedSubview(fanMode); v.addArrangedSubview(fanEdit); v.addArrangedSubview(fanStatus)
+        fanEdit.isHidden = true
         v.addArrangedSubview(label("Controller"))
         mouseButton = big("Mouse (left stick, A click, B right click)", #selector(mouseMode))
         padButton = big("Gamepad (games)", #selector(gamepadMode))
@@ -498,8 +600,54 @@ final class ControlsWindow: NSObject {
         modeControl.selectedSegment = App.modes.firstIndex { $0.0 == a.modeChoice } ?? 0
         chargeControl.selectedSegment = App.charges.firstIndex(of: a.chargeChoice) ?? -1
         powerStatus.stringValue = a.tdpStatus?.title ?? ""
+        refreshFans()
     }
     @objc func pickTdp() { guard let a = app, tdpControl.selectedSegment >= 0 else { return }; a.tdpChoice = App.tdpSteps[tdpControl.selectedSegment]; a.sendPower("pl1=\(a.tdpChoice)"); refreshPower() }
+    func refreshFans() {
+        guard let a = app else { return }
+        let f = a.fan
+        var t = f.cpu >= 0 ? "CPU \(f.cpu) °C" : "Temperature not read"
+        if f.rpm[0] > 0 || f.rpm[1] > 0 { t += ", fan 1 \(f.rpm[0]) rpm, fan 2 \(f.rpm[1]) rpm" }
+        t += f.custom ? ". Your curve is on." : ". The firmware runs the fans."
+        if !f.note.isEmpty && f.note != "your curve" && f.note != "automatic" { t += " " + f.note }
+        fanStatus.stringValue = t
+        fanMode.setEnabled(f.ready || f.custom, forSegment: 1)
+        if !fanEdit.isHidden || f.custom { fanMode.selectedSegment = 1 } else { fanMode.selectedSegment = 0 }
+        if f.ready && edited[0].count != 6 { edited = [f.speeds[0], f.speeds[1]] }   // start from what his Claw holds now
+        if f.ready && fanCurve.temps.isEmpty { loadCurve() }
+    }
+    private func loadCurve() {
+        guard let a = app, a.fan.ready else { return }
+        let i = max(0, fanPick.selectedSegment)
+        fanCurve.temps = a.fan.temps[i]; fanCurve.floor = a.fan.floor[i]; fanCurve.factory = a.fan.factory[i]
+        fanCurve.speeds = edited[i].count == 6 ? edited[i] : a.fan.speeds[i]
+        fanCurve.needsDisplay = true
+    }
+    @objc func pickFanMode() {
+        guard let a = app else { return }
+        if fanMode.selectedSegment == 0 {
+            fanEdit.isHidden = true; fanWhy.stringValue = ""
+            if a.fan.custom { a.sendPower("fan=auto") }   // the firmware's curve, and its tables put back
+        } else {
+            guard a.fan.ready else { fanMode.selectedSegment = 0; return }
+            fanEdit.isHidden = false; loadCurve()          // nothing is written until Apply
+        }
+        content.layoutSubtreeIfNeeded()
+    }
+    @objc func pickFan() { loadCurve(); fanWhy.stringValue = "" }
+    @objc func originalFans() {
+        guard let a = app, a.fan.ready else { return }
+        edited = [a.fan.factory[0], a.fan.factory[1]]
+        // the firmware's top point may be under 100 %; the rules ask for 100 there
+        for i in 0..<2 where edited[i].count == 6 { edited[i][5] = 100 }
+        loadCurve(); fanWhy.stringValue = "The firmware's curve (dashed). Apply to use it, or choose Automatic."
+    }
+    @objc func applyFans() {
+        guard let a = app, edited.allSatisfy({ $0.count == 6 }) else { return }
+        let spec = edited.map { $0.map(String.init).joined(separator: ",") }.joined(separator: "/")
+        a.sendPower("fancurve=" + spec)
+        fanWhy.stringValue = "Sent. If the Claw reads back something else, it goes back to Automatic and says so here."
+    }
     @objc func pickCharge() { guard let a = app, chargeControl.selectedSegment >= 0 else { return }; a.chargeChoice = App.charges[chargeControl.selectedSegment]; a.sendPower("charge=\(a.chargeChoice)"); refreshPower() }
     @objc func pickMode() { guard let a = app, modeControl.selectedSegment >= 0 else { return }; a.modeChoice = App.modes[modeControl.selectedSegment].0; a.sendPower("mode=\(a.modeChoice)"); refreshPower() }
     func show() {
@@ -1344,6 +1492,7 @@ final class App: NSObject, NSApplicationDelegate {
     // HybridPM inside MSI's range and writes what really applies to /var/run/claw/power.status. Cleared at restart.
     var tdpItems: [NSMenuItem] = [], modeItems: [NSMenuItem] = [], chargeItems: [NSMenuItem] = []
     var chargeChoice = ""
+    var fan = FanInfo()
     static let charges = ["60", "80", "100"]
     var tdpStatus: NSMenuItem!
     var tdpChoice = "default", modeChoice = "auto"
@@ -1397,16 +1546,25 @@ final class App: NSObject, NSApplicationDelegate {
             if l.hasPrefix("unavailable:") { tdpStatus.title = "Power limit " + l; return }
             for w in l.split(separator: " ") { let p = w.split(separator: "=", maxSplits: 1); if p.count == 2 { kv[String(p[0])] = String(p[1]) } }
             if l.hasPrefix("note=") { kv["note"] = String(l.dropFirst(5)) }
+            if l.hasPrefix("fan_note=") { kv["fan_note"] = String(l.dropFirst(9)) }
         }
         // what the helper holds (after a restart of this app, the menu shows the helper's choice, not its own default)
         if let c = kv["chosen_pl1"], App.tdpSteps.contains(c), c != tdpChoice { tdpChoice = c; markPower() }
         if let c = kv["chosen_mode"], App.modes.contains(where: { $0.0 == c }), c != modeChoice { modeChoice = c; markPower() }
         if let c = kv["charge"], c != chargeChoice { chargeChoice = c; markPower() }
+        func list(_ k: String) -> [Int] { (kv[k] ?? "").split(separator: ",").compactMap { Int($0) } }
+        var f = FanInfo()
+        for i in 0..<2 { f.temps[i] = list("fan\(i + 1)_temps"); f.speeds[i] = list("fan\(i + 1)_speeds"); f.factory[i] = list("fan\(i + 1)_factory"); f.floor[i] = list("fan\(i + 1)_floor") }
+        f.custom = kv["fan_custom"] == "1"; f.known = kv["fan_known"] == "1"
+        f.rpm = [Int(kv["fan1_rpm"] ?? "") ?? 0, Int(kv["fan2_rpm"] ?? "") ?? 0]; f.cpu = Int(kv["cpu_temp"] ?? "") ?? -1
+        f.note = kv["fan_note"] ?? ""
+        fan = f
         var t = "Power limit now: " + (kv["pl1_now"].map { "\($0) W" } ?? "?")
         if let b = kv["pl2_now"], b != kv["pl1_now"] { t += ", short bursts up to \(b) W" }
         if kv["msr_lock"] == "1" { t += " (locked by the firmware)" }
         if let n = kv["note"] { t += ", " + n }
         if tdpStatus.title != t { tdpStatus.title = t; if let c = controls, c.window.isVisible { c.refreshPower() } }
+        else if let c = controls, c.window.isVisible { c.refreshFans() }
     }
     @objc func togglePowerKey() { powerKey.enabled.toggle(); powerItem.state = powerKey.enabled ? .on : .off }
     var observer: AXObserver?

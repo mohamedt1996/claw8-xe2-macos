@@ -812,6 +812,139 @@ void ClawCharge::publish()
 	}
 }
 
+// ---- fan curves
+#include "ClawFanRules.h"
+static constexpr uint32_t kGetTemp = 0x0D, kGetFan = 0x11, kSetFan = 0x12, kGetAP = 0x19, kSetAP = 0x1A;
+static inline void speedsOf(const uint8_t raw[8], uint8_t sp[6]) { for (int i = 0; i < 6; i++) sp[i] = raw[1 + i]; }   // EC 0x72-0x77
+
+IOReturn ClawCharge::wmamBuf(uint32_t method, const uint8_t in[32], uint8_t out[32])
+{
+	OSNumber *a0 = OSNumber::withNumber(0ULL, 32), *a1 = OSNumber::withNumber(method, 32);
+	OSData *a2 = OSData::withBytes(in, 32);
+	OSObject *args[3] = { a0, a1, a2 }, *res = nullptr;
+	IOReturn r = (a0 && a1 && a2) ? fAcpi->evaluateObject("WMAM", &res, args, 3) : kIOReturnNoMemory;
+	if (a0) a0->release(); if (a1) a1->release(); if (a2) a2->release();
+	if (r == kIOReturnSuccess) {
+		OSData *rd = OSDynamicCast(OSData, res);
+		if (!rd || rd->getLength() < 9) r = kIOReturnUnderrun;
+		else if (((const uint8_t *)rd->getBytesNoCopy())[0] != 1) r = kIOReturnError;   // BL00 = One: the method ran
+		else if (out) memcpy(out, rd->getBytesNoCopy(), rd->getLength() < 32 ? rd->getLength() : 32);
+	}
+	if (res) res->release();
+	return r;
+}
+
+IOReturn ClawCharge::readFans()
+{
+	for (int f = 0; f < 2; f++) {
+		uint8_t in[32] = { (uint8_t)(f + 1) }, out[32] = {};
+		IOReturn r = wmamBuf(kGetFan, in, out);
+		if (r) return r;
+		memcpy(fRaw[f], out + 1, 8);
+		in[0] = (uint8_t)(f + 1); memset(out, 0, sizeof out);
+		if ((r = wmamBuf(kGetTemp, in, out))) return r;
+		// Get_Temperature returns EC 0x69, 0x6F, 0x70, 0x6A-0x6E (fan 2: 0x81, 0x87, 0x88, 0x82-0x86): the points are
+		// bytes 1 and 4-8, as Linux's driver reads them
+		fTemps[f][0] = out[1];
+		for (int i = 1; i < 6; i++) fTemps[f][i] = out[3 + i];
+	}
+	uint8_t in[32] = { 1 }, out[32] = {};
+	IOReturn r = wmamBuf(kGetAP, in, out);
+	if (!r) fCustom = (out[1] & 0x80) != 0;
+	return r;
+}
+
+IOReturn ClawCharge::writeFan(int fan, const uint8_t raw[8])
+{
+	uint8_t in[32] = { (uint8_t)(fan + 1) }, out[32] = {};
+	memcpy(in + 1, raw, 8);
+	return wmamBuf(kSetFan, in, out);
+}
+
+IOReturn ClawCharge::setTablesMode(bool on)
+{
+	uint8_t in[32] = { 1 }, out[32] = {};
+	IOReturn r = wmamBuf(kGetAP, in, out);   // read, change bit 7 of EC 0xD4 only, write the three bytes back
+	if (r) return r;
+	uint8_t w[32] = { 1, (uint8_t)(on ? (out[1] | 0x80) : (out[1] & 0x7F)), out[2], out[3] };
+	return wmamBuf(kSetAP, w, out);
+}
+
+IOReturn ClawCharge::fanAuto(const char *why)
+{
+	IOReturn r = kIOReturnSuccess, r2;
+	if (fFactoryValid)
+		for (int f = 0; f < 2; f++) if ((r2 = writeFan(f, fFactoryRaw[f]))) r = r2;
+	if ((r2 = setTablesMode(false))) r = r2;
+	readFans();
+	if (fFactoryValid && memcmp(fRaw, fFactoryRaw, sizeof fRaw)) r = r ? r : kIOReturnIOError;
+	if (fCustom) r = r ? r : kIOReturnIOError;
+	setProperty("ClawFanNote", why);
+	IOLog("ClawCharge: fans automatic (%s), 0x%x\n", why, r);
+	publishFans(false);
+	return r;
+}
+
+IOReturn ClawCharge::fanCurve(OSArray *curve)
+{
+	if (!fFactoryValid) return kIOReturnNotReady;
+	if (!curve || curve->getCount() != 2) return kIOReturnBadArgument;
+	uint8_t want[2][8];
+	memcpy(want, fRaw, sizeof want);
+	for (int f = 0; f < 2; f++) {
+		OSArray *pts = OSDynamicCast(OSArray, curve->getObject(f));
+		if (!pts || pts->getCount() != 6) return kIOReturnBadArgument;
+		uint8_t sp[6], fac[6], fl[6];
+		for (int i = 0; i < 6; i++) {
+			OSNumber *n = OSDynamicCast(OSNumber, pts->getObject(i));
+			if (!n || n->unsigned32BitValue() > 100) return kIOReturnBadArgument;
+			sp[i] = (uint8_t)n->unsigned32BitValue();
+		}
+		speedsOf(fFactoryRaw[f], fac);
+		if (claw_fan_check(fTemps[f], fac, sp, fl)) return kIOReturnBadArgument;   // the rules, here and not only in the menu
+		for (int i = 0; i < 6; i++) want[f][1 + i] = sp[i];
+	}
+	IOReturn r = kIOReturnSuccess;
+	for (int f = 0; f < 2 && !r; f++) r = writeFan(f, want[f]);
+	if (!r) r = setTablesMode(true);
+	if (!r) r = readFans();
+	if (r || memcmp(fRaw, want, sizeof want) || !fCustom) {
+		fanAuto("the fan tables read back differently: back to automatic");
+		return kIOReturnIOError;
+	}
+	setProperty("ClawFanNote", "your curve");
+	publishFans(false);
+	return kIOReturnSuccess;
+}
+
+void ClawCharge::publishFans(bool live)
+{
+	if (live) readFans();
+	char k[24];
+	for (int f = 0; f < 2; f++) {
+		uint8_t sp[6], fac[6], fl[6];
+		speedsOf(fRaw[f], sp);
+		speedsOf(fFactoryValid ? fFactoryRaw[f] : fRaw[f], fac);
+		claw_fan_check(fTemps[f], fac, fac, fl);
+		snprintf(k, sizeof k, "ClawFan%dTemps", f + 1); setProperty(k, fTemps[f], 6);
+		snprintf(k, sizeof k, "ClawFan%dSpeeds", f + 1); setProperty(k, sp, 6);
+		snprintf(k, sizeof k, "ClawFan%dFactory", f + 1); if (fFactoryValid) setProperty(k, fac, 6); else removeProperty(k);
+		snprintf(k, sizeof k, "ClawFan%dFloor", f + 1); if (fFactoryValid) setProperty(k, fl, 6); else removeProperty(k);
+	}
+	if (fFactoryValid) setProperty("ClawFanFactoryRaw", fFactoryRaw, sizeof fFactoryRaw);
+	setProperty("ClawFanCustom", fCustom ? kOSBooleanTrue : kOSBooleanFalse);
+	setProperty("ClawFanFactoryKnown", fFactoryValid ? kOSBooleanTrue : kOSBooleanFalse);
+	uint8_t in[32] = { 0 }, out[32] = {};
+	if (!wmamBuf(kGetFan, in, out)) {          // fan speed readings: big-endian, RPM = 480000 / reading
+		for (int f = 0; f < 2; f++) {
+			uint32_t v = ((uint32_t)out[1 + 2 * f] << 8) | out[2 + 2 * f];
+			snprintf(k, sizeof k, "ClawFan%dRPM", f + 1); setProperty(k, (uint64_t)(v ? 480000 / v : 0), 32);
+		}
+	}
+	memset(in, 0, sizeof in); memset(out, 0, sizeof out);
+	if (!wmamBuf(kGetTemp, in, out)) setProperty("ClawCPUTemp", (uint64_t)out[1], 32);   // EC 0x68
+}
+
 bool ClawCharge::start(IOService *provider)
 {
 	if (!IOService::start(provider))
@@ -820,6 +953,21 @@ bool ClawCharge::start(IOService *provider)
 	if (!fAcpi)
 		return false;
 	publish();
+	if (readFans() == kIOReturnSuccess) {
+		uint8_t sp0[6], sp1[6];
+		speedsOf(fRaw[0], sp0); speedsOf(fRaw[1], sp1);
+		// the firmware's own tables: only from a start in automatic, and only if they look like fan tables
+		if (!fCustom && claw_fan_sane(fTemps[0], sp0) && claw_fan_sane(fTemps[1], sp1)) {
+			memcpy(fFactoryRaw, fRaw, sizeof fRaw); fFactoryValid = true;
+		}
+		setProperty("ClawFanStartedCustom", fCustom ? kOSBooleanTrue : kOSBooleanFalse);
+		if (fCustom && !fFactoryValid) {         // an earlier run ended badly: back to automatic (the tables stay until clawpower gives the saved ones)
+			setTablesMode(false); readFans();
+			setProperty("ClawFanNote", "started with a curve on: fans set back to automatic");
+		}
+		publishFans(true);
+		IOLog("ClawCharge: fans %s, firmware tables %s\n", fCustom ? "custom" : "automatic", fFactoryValid ? "kept" : "not known");
+	}
 	registerService();
 	IOLog("ClawCharge: MSI WMI found; charge limit %u\n", getProperty("ClawChargeLimit") ? ((OSNumber *)getProperty("ClawChargeLimit"))->unsigned32BitValue() : 0);
 	return true;
@@ -828,11 +976,28 @@ bool ClawCharge::start(IOService *provider)
 IOReturn ClawCharge::setProperties(OSObject *properties)
 {
 	OSDictionary *d = OSDynamicCast(OSDictionary, properties);
-	OSNumber *n = d ? OSDynamicCast(OSNumber, d->getObject("ClawChargeLimit")) : nullptr;
-	if (!n)
+	if (!d)
 		return kIOReturnUnsupported;
 	if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
 		return kIOReturnNotPrivileged;
+	if (d->getObject("ClawFanRefresh")) { publishFans(true); return kIOReturnSuccess; }
+	if (OSString *m = OSDynamicCast(OSString, d->getObject("ClawFanMode"))) {
+		if (!m->isEqualTo("auto")) return kIOReturnBadArgument;
+		return fanAuto("automatic");
+	}
+	if (OSArray *c = OSDynamicCast(OSArray, d->getObject("ClawFanCurve")))
+		return fanCurve(c);
+	if (OSData *fr = OSDynamicCast(OSData, d->getObject("ClawFanFactoryRaw"))) {   // clawpower's saved copy, after a start with a curve on
+		if (fFactoryValid || fr->getLength() != sizeof fFactoryRaw) return kIOReturnNotPermitted;
+		uint8_t raw[2][8], sp[6];
+		memcpy(raw, fr->getBytesNoCopy(), sizeof raw);
+		for (int f = 0; f < 2; f++) { speedsOf(raw[f], sp); if (!claw_fan_sane(fTemps[f], sp)) return kIOReturnBadArgument; }
+		memcpy(fFactoryRaw, raw, sizeof raw); fFactoryValid = true;
+		return fanAuto("firmware tables put back");
+	}
+	OSNumber *n = OSDynamicCast(OSNumber, d->getObject("ClawChargeLimit"));
+	if (!n)
+		return kIOReturnUnsupported;
 	uint32_t v = n->unsigned32BitValue();
 	if (v != 60 && v != 80 && v != 100)
 		return kIOReturnBadArgument;
@@ -840,4 +1005,10 @@ IOReturn ClawCharge::setProperties(OSObject *properties)
 	setProperty("ClawChargeWrite", (uint64_t)r, 32);
 	publish();
 	return r;
+}
+
+void ClawCharge::systemWillShutdown(IOOptionBits specifier)
+{
+	if (fAcpi && fCustom) fanAuto("shutdown or restart");   // the next start runs the firmware's own curve
+	IOService::systemWillShutdown(specifier);
 }

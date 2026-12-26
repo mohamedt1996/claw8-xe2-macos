@@ -45,6 +45,9 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	[ -x /usr/local/bin/clawpad ] && /usr/local/bin/clawpad status 2>&1 | head -30
 	echo "-- interface 2 (ClawPadAux: its descriptors and packets)"
 	ioreg -lw0 -r -c ClawPadAux 2>/dev/null | grep -E '"ClawPad' | cut -c1-2200
+	echo "-- MSI WMI (ClawCharge: charge limit, the firmware's fan tables, temperatures and fan speeds; nothing here writes)"
+	ioreg -lw0 -r -c ClawCharge 2>/dev/null | grep -E '"Claw(Charge|Fan|CPU)' | cut -c1-400
+	[ -x /usr/local/bin/clawpower ] && /usr/local/bin/clawpower status 2>&1 | grep -E '^(fan|cpu_temp|charge)' | head -20
 	echo "-- ClawKeyboard log (menu choices, clawpad answers, controller as mouse)"
 	for f in /Users/*/Library/Logs/ClawKeyboard.log; do [ -f "$f" ] && tail -40 "$f"; done
 	echo "-- kernel log this start (ClawPad, USB HID drivers)"

@@ -162,13 +162,29 @@ public:
 // ABBC0F6A-8EA1-11D1-00A0-C90629100000 interface) writes EC byte 0xD7 = limit | 0x80 through its own WMAM method
 // (method 0x1C, as Linux's msi-wmi-platform does for "charge_control_end_threshold"). Only this: 60, 80 or 100 %,
 // set by root through the ClawChargeLimit property; no other EC access. The EC keeps it (as it does Windows' value).
+// Fan curves (MSI Center M's "Advanced" fan speeds), through the same WMAM: Get_Fan/Set_Fan 0x11/0x12 (subfeature 1 =
+// fan 1, EC 0x71-0x78; 2 = fan 2, 0x89-0x90), Get_Temperature 0x0D (the firmware's temperature points), Get_AP/Set_AP
+// 0x19/0x1A subfeature 1 (EC 0xD4: bit 7 on = the fans follow the tables). Layout as Linux's msi-wmi-platform (Claw
+// quirk dual_fans, restore_curves). Automatic is the default: nothing is written until root sends a curve, which
+// must pass ClawFanRules.h; the firmware's tables are kept (from a start in automatic, or given back by clawpower)
+// and put back with bit 7 cleared on "auto", on a read-back that differs, and at shutdown or restart.
 class ClawCharge : public IOService {
 	OSDeclareDefaultStructors(ClawCharge)
 	class IOACPIPlatformDevice *fAcpi = nullptr;
+	uint8_t fTemps[2][6] = {}, fRaw[2][8] = {}, fFactoryRaw[2][8] = {};
+	bool fFactoryValid = false, fCustom = false;
 	IOReturn wmam(uint32_t method, uint8_t addr, uint8_t value, uint8_t *out);
+	IOReturn wmamBuf(uint32_t method, const uint8_t in[32], uint8_t out[32]);
+	IOReturn readFans();
+	IOReturn writeFan(int fan, const uint8_t raw[8]);
+	IOReturn setTablesMode(bool on);
+	IOReturn fanAuto(const char *why);
+	IOReturn fanCurve(OSArray *curve);
 	void publish();
+	void publishFans(bool live);
 public:
 	IOService *probe(IOService *provider, SInt32 *score) override;
 	bool start(IOService *provider) override;
 	IOReturn setProperties(OSObject *properties) override;
+	void systemWillShutdown(IOOptionBits specifier) override;
 };
