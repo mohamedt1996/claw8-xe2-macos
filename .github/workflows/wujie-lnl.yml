@@ -378,12 +378,14 @@ jobs:
           try {
             powershell -NoProfile -ExecutionPolicy Bypass -File "$env:CLAWMAC_DIR\windows\Make-ClawMacUSB.ps1" -SetMode display -Drive Q: -UpdateDrive -WifiArgs '' -UsbMap on | Out-Host
             if ($LASTEXITCODE) { throw 'Apply on the c8719ac drive failed' }
-            powershell -NoProfile -ExecutionPolicy Bypass -File "$env:CLAWMAC_DIR\windows\Make-ClawMacUSB.ps1" -SetMode display -Drive R: -WifiArgs '' -UsbMap on | Out-Null
-            if ($LASTEXITCODE) { throw 'mode switch on the fresh drive failed' }
+            # the fresh folder (-NoUsb) lacks what the disk build adds (starters, report tools, claw-build.txt):
+            # the same Apply on it gives what a fresh drive has after Apply
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$env:CLAWMAC_DIR\windows\Make-ClawMacUSB.ps1" -SetMode display -Drive R: -UpdateDrive -WifiArgs '' -UsbMap on | Out-Null
+            if ($LASTEXITCODE) { throw 'Apply on the fresh drive failed' }
           } finally { subst Q: /D; subst R: /D }
           # allowed: the build report written when the drive was made, SMBIOS (each drive has its own), Apply's backup
           & $env:CLAWMAC_PYTHON "$env:GITHUB_WORKSPACE\tools\drive-diff.py" "$t\upgraded" "$t\fresh" `
-            CLAW-REPORT.txt CLAW-CHECK.txt smbios.txt EFI/OC/config.plist.bak-update
+            CLAW-REPORT.txt CLAW-CHECK.txt smbios.txt 'EFI/OC/config.plist.bak-*'
           if ($LASTEXITCODE) { throw 'Apply over a c8719ac drive leaves it different from a fresh drive (list above)' }
           Write-Host 'upgrade test ok: Apply over a c8719ac drive gives the same files as a fresh drive of this build'
       - name: Screenshots into the log (base64, for reviewers without artifact access)

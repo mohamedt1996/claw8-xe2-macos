@@ -292,7 +292,10 @@ function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args
     $x = Join-Path $WorkDir 'x'
     if (Test-Path $x) { Remove-Item $x -Recurse -Force }
     Expand-Archive -Path $zip -DestinationPath $x -Force
-    Invoke-Python $py @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'update', '--oc', (Join-Path $root 'EFI\OC'), '--extra-kexts', $x)
+    $ua = @((Join-Path $WujieDir 'adapt_wujie_efi.py'), 'update', '--oc', (Join-Path $root 'EFI\OC'), '--extra-kexts', $x)
+    $dsdt = Join-Path $WorkDir 'acpi\DSDT.aml'          # this machine's dump: the shutdown fixes only where its DSDT has the methods
+    if (Test-Path $dsdt) { $ua += @('--dsdt', $dsdt) }
+    Invoke-Python $py $ua
     Copy-Item (Join-Path $WujieDir 'Claw Setup.command') $root
     $g = Join-Path $root 'claw-gfx'
     if (Test-Path (Join-Path $g 'claw-wujie-gfx.sh')) {      # newer graphics installer; checksum list with macOS paths

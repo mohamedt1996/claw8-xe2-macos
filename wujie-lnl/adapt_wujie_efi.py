@@ -738,8 +738,12 @@ def update_drive(a):
     add_ibt(kexts, a.extra_kexts, ["0037"], notes, warns)   # the Claw 8 AI+'s Bluetooth (BlazarI) firmware and USB ID
     mark_tethering(kexts, notes)
     add_usbmap(cfg, kexts, notes)
-    add_ptswak(cfg, os.path.join(oc, "ACPI"), notes, warns)
-    add_gprw(cfg, os.path.join(oc, "ACPI"), notes)
+    # the shutdown fixes need the Claw's own DSDT methods: checked against its dump when Windows passes one
+    dsdt = open(a.dsdt, "rb").read() if getattr(a, "dsdt", None) and os.path.isfile(a.dsdt) else None
+    skipped = []
+    add_ptswak(cfg, os.path.join(oc, "ACPI"), notes, skipped, dsdt)
+    notes.extend(skipped)
+    add_gprw(cfg, os.path.join(oc, "ACPI"), notes, dsdt)
     mp = os.path.join(oc, "ClawModes.txt")          # a drive from before the USB map: its line, off
     if os.path.isfile(mp):
         text = open(mp, newline="").read()
@@ -802,6 +806,7 @@ def main():
     u = sub.add_parser("update")
     u.add_argument("--oc", required=True, help="EFI\\OC folder of a made drive")
     u.add_argument("--extra-kexts", required=True)
+    u.add_argument("--dsdt", help="the Claw's DSDT.aml (ACPI dump): the shutdown fixes only where its methods are there")
     a = ap.parse_args()
     {"efi": build_efi, "gfx": build_gfx, "mode": set_mode, "update": update_drive}[a.cmd](a)
 
