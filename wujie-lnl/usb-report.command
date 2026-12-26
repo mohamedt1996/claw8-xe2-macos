@@ -48,6 +48,8 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	echo "-- MSI WMI (ClawCharge: charge limit, the firmware's fan tables, temperatures and fan speeds; nothing here writes)"
 	ioreg -lw0 -r -c ClawCharge 2>/dev/null | grep -E '"Claw(Charge|Fan|CPU)' | cut -c1-400
 	[ -x /usr/local/bin/clawpower ] && /usr/local/bin/clawpower status 2>&1 | grep -E '^(fan|cpu_temp|charge)' | head -20
+	echo "-- fingerprint (test): reader settings for the session or stored on it, last lines"
+	[ -f /var/log/ntidd.log ] && grep -E "Claw build|goodixmoc" /var/log/ntidd.log | tail -8
 	echo "-- ClawKeyboard log (menu choices, clawpad answers, controller as mouse)"
 	for f in /Users/*/Library/Logs/ClawKeyboard.log; do [ -f "$f" ] && tail -40 "$f"; done
 	echo "-- kernel log this start (ClawPad, USB HID drivers)"

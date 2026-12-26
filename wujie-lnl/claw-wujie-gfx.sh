@@ -1022,7 +1022,6 @@ fingerprint() {   # on|off|sudo-on|sudo-off|status
 		echo "The lock screen keeps asking for your password: this build keeps nothing made from it."
 		echo "The reader gets its settings for each session; if it refuses that, they are stored on it (ntidd's log says which). The effect on Windows Hello is untested on this Claw.";;
 	off)
-		fp_sudo off
 		# the prints macOS added (tagged by NativeTouchID) come off the reader first; ntidd is started for it if it isn't
 		# running. If that fails, everything stays as it is and off stops here, so they can still be cleared.
 		if [ -f $FP_STAMP ] || [ -x /usr/local/libexec/ntidd ]; then
@@ -1035,8 +1034,9 @@ fingerprint() {   # on|off|sudo-on|sudo-off|status
 				die "the fingers added in macOS couldn't be cleared from the reader (${r:-ntidd did not answer}), so nothing was removed. Restart and turn it off again; or, to remove it anyway (those fingers stay on the reader, unused, until the fingerprint is turned on and off again): sudo CLAW_FP_FORCE_OFF=1 bash claw-wujie-gfx.sh fingerprint off"
 			else warn "fingers added in macOS left on the reader (${r:-ntidd did not answer}); removing the rest as asked"; fi
 		fi
+		fp_sudo off
 		launchctl bootout system/$FP_LABEL 2>/dev/null || true
-		rm -f /Library/LaunchDaemons/$FP_LABEL.plist /usr/local/libexec/ntidd /usr/local/bin/ntidctl /var/run/ntid.sock /var/log/ntidd.log
+		rm -f /Library/LaunchDaemons/$FP_LABEL.plist /usr/local/libexec/ntidd /usr/local/bin/ntidctl /var/run/ntid.sock   # /var/log/ntidd.log stays: it says whether the reader stored the settings
 		rm -rf /var/db/NativeTouchID
 		fp_efi remove
 		rm -f $FP_STAMP
