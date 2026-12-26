@@ -97,6 +97,9 @@ find_idx() { # array key value -> index of the first dict in array whose key equ
 mode_of() {
 	local ba m; ba=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)" 2>/dev/null)
 	ba=$(echo $ba)
+	if [ -n "$(modes_get screen2)" ]; then   # the USB-C screen switch's additions (accel only) aren't a hand edit
+		ba=" $ba "; ba=${ba// -intelxefb_pipeb / }; ba=${ba// clawscreen2=1 / }; ba=${ba// nmxheads=2 / nmxheads=1 }; ba=$(echo $ba)
+	fi
 	for m in safe display accel; do   # set_mode writes base + mode + extra (Wi-Fi and sound options)
 		[ "$ba" = "$(echo $(modes_get base) $(modes_get $m) $(modes_get extra))" ] && { echo $m; return; }
 		[ "$ba" = "$(echo $(modes_get base) $(modes_get $m))" ] && { echo $m; return; }
