@@ -1,12 +1,12 @@
 name: gfx-next
-# The next graphics driver for the Claw, built and not published: yuanshuai2017/intel-gpu-macos-driver's Lunar Lake
+# The next graphics driver for the Claw, built (and published to the gfx-next-latest release only from gfx-next-rel): yuanshuai2017/intel-gpu-macos-driver's Lunar Lake
 # branch at a pinned commit, with that project's own build steps (tools/run-workflow-steps.py runs them unchanged).
 # The result is an artifact for the opt-in graphics update; the driver in use (H3C b9a4df8) stays the default.
 # Licence: PolyForm Noncommercial 1.0.0 with its Required Notice (LICENSE, NOTICE kept in the package).
 on:
   workflow_dispatch:
   push:
-    branches: [wujie-lnl-next, gfx-next]
+    branches: [gfx-next, gfx-next-rel]
     paths: ['gfx-next/**', '.github/workflows/gfx-next.yml', 'tools/run-workflow-steps.py']
 permissions:
   contents: read
@@ -41,6 +41,7 @@ jobs:
           ditto "$E/EFI/OC/Kexts/IntelXe.kext" "$O/EFI/IntelXe.kext"
           for k in IntelXeFB NMXAccel NMXAGDC; do ditto "$R/Extensions/$k.kext" "$O/Library/Extensions/$k.kext"; done
           ditto "$R/GPUBundles/NVMTLDriverLib.bundle" "$O/Library/GPUBundles/NVMTLDriverLib.bundle"
+          test -f "$O/Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/air-runtime/libLLVM.dylib" || { echo "::error::the Metal plugin has no air-runtime/libLLVM.dylib"; exit 1; }
           cp src/LICENSE src/NOTICE "$O/" 2>/dev/null || cp src/LICENSE "$O/"
           for k in "$O/EFI/IntelXe.kext" "$O/Library/Extensions/"*.kext; do
             echo "$(basename "$k") $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$k/Contents/Info.plist")"; done | tee "$O/VERSIONS.txt"
@@ -53,7 +54,32 @@ jobs:
           (cd "$O" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS)
           (cd out && ditto -c -k --norsrc --noextattr --keepParent ClawMac-gfx-next ClawMac-gfx-next.zip)
           ls -l out/ClawMac-gfx-next.zip; cat "$O/VERSIONS.txt"
+          # the feed Claw Update reads (build, size, SHA-256, versions)
+          python3 -c 'import json,sys,os,hashlib; z=sys.argv[1]; print(json.dumps({"build":sys.argv[2],"zip":"ClawMac-gfx-next.zip","sha256":hashlib.sha256(open(z,"rb").read()).hexdigest(),"size":os.path.getsize(z),"versions":"Lunar Lake branch "+sys.argv[3][:7]+", "+", ".join(l.strip() for l in open(sys.argv[4]) if l.strip())}))' \
+            out/ClawMac-gfx-next.zip "${GITHUB_SHA::7}" "$LNL_COMMIT" "$O/VERSIONS.txt" > out/ClawMac-gfx-next.json
+          cat out/ClawMac-gfx-next.json
       - uses: actions/upload-artifact@v4
         with:
-          name: ClawMac-gfx-next-${{ github.sha }}
-          path: out/ClawMac-gfx-next.zip
+          name: ClawMac-gfx-next
+          path: |
+            out/ClawMac-gfx-next.zip
+            out/ClawMac-gfx-next.json
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/gfx-next-rel'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClawMac-gfx-next
+      - name: Release gfx-next-latest
+        run: |
+          notes="Graphics driver update (test) for the MSI Claw 8 AI+, installed only from the Claw Update app with a trial start that undoes itself. Built unmodified from yuanshuai2017/intel-gpu-macos-driver with its own build steps (see SOURCES.txt inside). PolyForm Noncommercial 1.0.0: LICENSE and NOTICE inside; noncommercial use only."
+          gh release view gfx-next-latest >/dev/null 2>&1 || gh release create gfx-next-latest --prerelease --title "Claw graphics update (test)" --notes "$notes"
+          gh release upload gfx-next-latest ClawMac-gfx-next.zip ClawMac-gfx-next.json --clobber
+          gh release edit gfx-next-latest --notes "$notes" --title "Claw graphics update (test), build ${GITHUB_SHA::7}"
