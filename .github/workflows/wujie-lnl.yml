@@ -743,6 +743,7 @@ jobs:
           # graphics update (test) with a stand-in payload: install makes the trial (note armed, Safe copy, trial start file);
           # a start that didn't finish puts today's back; a healthy one keeps it; undo goes back; the EFI ends as it began
           GT=$T/gt; GX=$T/gxp; S=$D/claw-gfx/claw-wujie-gfx.sh; chk test -f "$D/claw-gfx/ClawTrial.efi"
+          : > "$GT"; chmod 666 "$GT"   # the stand-in for the NVRAM note: written by the script (root) and by this test
           mkdir -p "$GX/EFI" "$GX/Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/air-runtime"
           ditto "$D/EFI/OC/Kexts/IntelXe.kext" "$GX/EFI/IntelXe.kext"; echo new > "$GX/EFI/IntelXe.kext/claw-test-new"
           for k in IntelXeFB NMXAccel NMXAGDC; do mkdir -p "$GX/Library/Extensions/$k.kext/Contents"; echo "$k" > "$GX/Library/Extensions/$k.kext/Contents/Info.plist"; done
