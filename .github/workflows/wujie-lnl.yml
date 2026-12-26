@@ -724,6 +724,16 @@ jobs:
           echo | "$A" --cli-tvtest on | tee "$T/tv1.log"; chk test -f "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
           chk test "$(launchctl getenv NVMTL_NO_INTELXEDEC)" = 1; chk plutil -lint "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
           echo | "$A" --cli-tvtest off > /dev/null; chk test ! -e "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"; chk test -z "$(launchctl getenv NVMTL_NO_INTELXEDEC)"
+          # Dock icons: three small apps that open Chrome's app windows, in the Dock and out again
+          echo | CLAW_NO_DOCK_RESTART=1 "$A" --cli-webapps add | tee "$T/web1.log"
+          if grep -q "isn't installed" "$T/web1.log"; then echo "(no Chrome on this runner: add refused as it should)"; else
+            for n in "Apple TV" Netflix "Disney+"; do chk test -x "$HOME/Applications/Claw web apps/$n.app/Contents/MacOS/open-in-chrome"; done
+            chk grep -q -- '--app=https://tv.apple.com' "$HOME/Applications/Claw web apps/Apple TV.app/Contents/MacOS/open-in-chrome"
+            defaults read com.apple.dock persistent-apps | grep -q 'Claw%20web%20apps' || { echo "::error::not in the Dock's list"; exit 1; }
+            echo | CLAW_NO_DOCK_RESTART=1 "$A" --cli-webapps remove > /dev/null
+            chk test ! -e "$HOME/Applications/Claw web apps"
+            if defaults read com.apple.dock persistent-apps | grep -q 'Claw%20web%20apps'; then echo "::error::left in the Dock's list"; exit 1; fi
+          fi
           # Save report: both reports in one zip, the Mac's serial, UUID and user name left out
           mkdir -p "$T/rep"; echo | "$A" --cli-report "$T/rep" | tee "$T/rep.log"; z=$(ls "$T"/rep/ClawMac-report-*.zip | head -1); chk test -n "$z"
           rm -rf "$T/repx"; mkdir "$T/repx"; ditto -x -k "$z" "$T/repx"; ls -R "$T/repx" | head

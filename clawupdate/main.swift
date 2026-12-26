@@ -279,6 +279,68 @@ func setTvTest(_ on: Bool, log: (String) -> Void) -> Int32 {
     log("ok    TV test \(on ? "on: our video decoders kept out of apps opened from now" : "off: our video decoders back for apps opened from now")")
     return 0
 }
+// MARK: Dock icons: Apple TV, Netflix and Disney+ in Chrome's app windows (our own plain icons, not their logos)
+let webApps: [(name: String, url: String, color: NSColor)] = [
+    ("Apple TV", "https://tv.apple.com", NSColor(calibratedWhite: 0.12, alpha: 1)),
+    ("Netflix", "https://www.netflix.com", NSColor(calibratedRed: 0.55, green: 0.05, blue: 0.08, alpha: 1)),
+    ("Disney+", "https://www.disneyplus.com", NSColor(calibratedRed: 0.05, green: 0.15, blue: 0.45, alpha: 1)),
+]
+let webAppsDir = NSHomeDirectory() + "/Applications/Claw web apps"
+func chromePath() -> String? {
+    NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome").map { $0.path + "/Contents/MacOS/Google Chrome" }
+}
+func webAppsOn() -> Bool { FileManager.default.fileExists(atPath: webAppsDir) }
+func webIcon(_ name: String, _ color: NSColor) -> NSImage {
+    let img = NSImage(size: NSSize(width: 512, height: 512))
+    img.lockFocus()
+    color.setFill(); NSBezierPath(roundedRect: NSRect(x: 40, y: 40, width: 432, height: 432), xRadius: 96, yRadius: 96).fill()
+    let st = NSMutableParagraphStyle(); st.alignment = .center
+    let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: name.count > 6 ? 78 : 96, weight: .bold), .foregroundColor: NSColor.white, .paragraphStyle: st]
+    (name as NSString).draw(in: NSRect(x: 50, y: 200, width: 412, height: 120), withAttributes: a)
+    img.unlockFocus()
+    return img
+}
+/// the Dock's own list: our entries are the ones whose path is in webAppsDir
+func dockApps(_ change: ([[String: Any]]) -> [[String: Any]]) {
+    let list = (CFPreferencesCopyAppValue("persistent-apps" as CFString, "com.apple.dock" as CFString) as? [[String: Any]]) ?? []
+    CFPreferencesSetAppValue("persistent-apps" as CFString, change(list) as CFArray, "com.apple.dock" as CFString)
+    CFPreferencesAppSynchronize("com.apple.dock" as CFString)
+    if env["CLAW_NO_DOCK_RESTART"] == nil { _ = run("/usr/bin/killall", ["Dock"]) }
+}
+func isOurs(_ tile: [String: Any]) -> Bool {
+    let u = ((tile["tile-data"] as? [String: Any])?["file-data"] as? [String: Any])?["_CFURLString"] as? String ?? ""
+    return (URL(string: u)?.path ?? u).hasPrefix(webAppsDir)
+}
+func setWebApps(_ on: Bool, log: (String) -> Void) -> Int32 {
+    let fm = FileManager.default
+    if !on {
+        dockApps { $0.filter { !isOurs($0) } }
+        try? fm.removeItem(atPath: webAppsDir)
+        log("ok    Apple TV, Netflix and Disney+ taken out of the Dock and removed"); return 0
+    }
+    guard let chrome = chromePath() else { log("Google Chrome isn't installed: get it from google.com/chrome first, then try again"); return 3 }
+    var tiles: [[String: Any]] = []
+    for w in webApps {
+        let app = webAppsDir + "/\(w.name).app", mac = app + "/Contents/MacOS"
+        try? fm.removeItem(atPath: app)
+        do { try fm.createDirectory(atPath: mac, withIntermediateDirectories: true) } catch { log("could not make \(app): \(error)"); return 1 }
+        let exe = mac + "/open-in-chrome"
+        let script = "#!/bin/sh\n# opens \(w.url) in Google Chrome's own app window (made by Claw Update)\nexec \"\(chrome)\" --app=\(w.url)\n"
+        let info: [String: Any] = ["CFBundleName": w.name, "CFBundleDisplayName": w.name, "CFBundleExecutable": "open-in-chrome",
+                                   "CFBundleIdentifier": "io.github.mohamedt1996.clawweb." + w.name.lowercased().filter { $0.isLetter },
+                                   "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0", "LSUIElement": true]
+        guard (try? script.write(toFile: exe, atomically: true, encoding: .utf8)) != nil,
+              (info as NSDictionary).write(toFile: app + "/Contents/Info.plist", atomically: true) else { log("could not write \(app)"); return 1 }
+        chmod(exe, 0o755)
+        NSWorkspace.shared.setIcon(webIcon(w.name, w.color), forFile: app, options: [])
+        tiles.append(["tile-data": ["file-data": ["_CFURLString": URL(fileURLWithPath: app).absoluteString, "_CFURLStringType": 15],
+                                    "file-label": w.name], "tile-type": "file-tile"])
+    }
+    dockApps { $0.filter { !isOurs($0) } + tiles }
+    log("ok    Apple TV, Netflix and Disney+ are in the Dock; they open in Chrome's app windows")
+    return 0
+}
+
 /// Save report: both reports made now plus the saved ones, one zip on the Desktop, private details left out
 func saveReport(to dir: String, password: String, log: @escaping (String) -> Void) -> Int32 {
     run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" reports-zip \"$1\"", [dir]),
@@ -309,6 +371,9 @@ func cli(_ a: [String]) -> Int32 {
             return gfxInstall(try gfxVerifyAndUnpack(zip: a[2], feed: f, log: say), password: pw, log: say)
         case "--cli-gfx-undo":
             return gfxUndo(password: pw, log: say)
+        case "--cli-webapps":
+            guard a.count >= 2, a[1] == "add" || a[1] == "remove" else { print("usage: --cli-webapps add|remove"); return 2 }
+            return setWebApps(a[1] == "add", log: say)
         case "--cli-report":
             guard a.count >= 2 else { print("usage: --cli-report FOLDER"); return 2 }
             return saveReport(to: a[1], password: pw, log: say)
@@ -333,7 +398,7 @@ func cli(_ a: [String]) -> Int32 {
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-airdrop on|off"); return 2 }
             return setAirdrop(a[1] == "on", password: pw, log: say)
         default:
-            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off | --cli-gfx-install FEED ZIP | --cli-gfx-undo | --cli-report FOLDER (password on stdin)"); return 2
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off | --cli-gfx-install FEED ZIP | --cli-gfx-undo | --cli-report FOLDER | --cli-webapps add|remove (password on stdin)"); return 2
         }
     } catch {
         print("NOT UPDATED: \(error)"); return 1
@@ -387,7 +452,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, gfxBtn: NSButton!, reportBtn: NSButton!
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, gfxBtn: NSButton!, reportBtn: NSButton!, webBtn: NSButton!
     var airdropWanted: Bool?, sdWanted: Bool?, logWanted: Bool?, screenWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
     var pwPanel: NSView!
@@ -420,12 +485,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         screenBtn = bigButton("USB-C screen (test): off", self, #selector(toggleScreen2))
         reclaimBtn = bigButton("Give the installer's space to macOS…", self, #selector(reclaim))
         tvBtn = bigButton("Apple TV test: off", self, #selector(toggleTvTest))
-        gfxBtn = bigButton("Graphics driver update (test)…", self, #selector(gfxUpdate))
+        gfxBtn = bigButton("Graphics update (test)…", self, #selector(gfxUpdate))
+        webBtn = bigButton("TV apps in the Dock…", self, #selector(toggleWebApps))
         let row = NSStackView(views: [undoBtn, checkBtn, reportBtn]); row.distribution = .fillEqually; row.spacing = 16
         // two to a row, so the window fits a 1280x800 screen
         func pair(_ a: NSView, _ b: NSView) -> NSStackView { let r = NSStackView(views: [a, b]); r.distribution = .fillEqually; r.spacing = 16; return r }
         let sw0 = pair(backupBtn, reclaimBtn), sw1 = pair(airdropBtn, sdBtn), sw2 = pair(screenBtn, logBtn)
-        let sw3 = pair(gfxBtn, tvBtn)
+        let sw3 = NSStackView(views: [gfxBtn, tvBtn, webBtn]); sw3.distribution = .fillEqually; sw3.spacing = 16
         restartRow = NSStackView(views: [restartBtn, laterBtn]); restartRow.distribution = .fillEqually; restartRow.spacing = 16; restartRow.isHidden = true
         bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar; bar.isHidden = true
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -467,7 +533,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.gfxBtn, self.reportBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.gfxBtn, self.reportBtn, self.webBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
@@ -486,13 +552,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let sc = screenWanted ?? screen2Running()
         screenBtn.title = sc ? "USB-C screen (test): on, tap to turn off" : "USB-C screen (test): off, tap to turn on"
         screenBtn.isEnabled = !busy && clawmacPresent()
-        tvBtn.title = tvTestOn() ? "Apple TV test: on (our video decoders off), tap to turn off" : "Apple TV test: off, tap to turn on"
+        tvBtn.title = tvTestOn() ? "Apple TV test: on" : "Apple TV test: off"
         tvBtn.isEnabled = !busy
         reportBtn.isEnabled = !busy && clawmacPresent()
+        webBtn.title = webAppsOn() ? "TV apps in the Dock: on" : "TV apps in the Dock…"
+        webBtn.isEnabled = !busy
         if clawmacPresent() {
             let g = gfxState()
-            gfxBtn.title = gfxTrialPending(g.trial) ? "Graphics update: trial start pending (restart, then wait 5 min)"
-                : g.installed ? "Graphics update: installed, tap to go back…" : "Graphics driver update (test)…"
+            gfxBtn.title = gfxTrialPending(g.trial) ? "Graphics update: trial pending"
+                : g.installed ? "Graphics update: on, go back…" : "Graphics update (test)…"
             gfxBtn.isEnabled = !busy && !gfxTrialPending(g.trial)
         } else { gfxBtn.isEnabled = false }
         guard let f = feed else { updateBtn.isEnabled = false; return }
@@ -845,6 +913,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             req.setValue("ClawUpdate", forHTTPHeaderField: "User-Agent")
             s.downloadTask(with: req).resume()
         }
+    }
+    @objc func toggleWebApps() {
+        guard !busy else { return }
+        let on = !webAppsOn()
+        let a = NSAlert()
+        a.messageText = on ? "Put Apple TV, Netflix and Disney+ in the Dock?" : "Take Apple TV, Netflix and Disney+ out of the Dock?"
+        a.informativeText = on ? "Each opens the service's website in its own Google Chrome window, where your account and its copy protection work. The icons are plain ones with the name, not the services' logos. Tap again to take them away."
+                               : "The three icons go from the Dock and their small apps are removed. Chrome and your accounts aren't touched."
+        a.addButton(withTitle: on ? "Add to the Dock" : "Remove"); a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let rc = setWebApps(on, log: log)
+        setStatus(rc == 0 ? (on ? "Apple TV, Netflix and Disney+ are in the Dock." : "Taken out of the Dock.") :
+                  rc == 3 ? "Google Chrome isn't installed. Get it from google.com/chrome first, then tap again." : "Not changed (reason in the list below).",
+                  rc == 0 ? .systemGreen : .systemOrange)
+        refreshButtons()
     }
     @objc func saveReportTapped() {
         guard !busy, clawmacPresent() else { return }

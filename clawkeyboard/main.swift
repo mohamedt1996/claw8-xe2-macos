@@ -8,6 +8,7 @@ import IOKit.hid
 import IOKit.pwr_mgt
 import IOKit.ps
 import Darwin
+import UniformTypeIdentifiers
 
 // MARK: keys
 
@@ -678,6 +679,7 @@ final class ControlsWindow: NSObject {
         mouseButton = big("Mouse (left stick, A click, B right click)", #selector(mouseMode))
         padButton = big("Gamepad (games)", #selector(gamepadMode))
         let r0 = row([mouseButton, padButton]); v.addArrangedSubview(r0)
+        v.addArrangedSubview(big("Buttons: View, Menu, MSI, quick settings, M1, M2…", #selector(openButtons)))
         v.addArrangedSubview(label("Lights"))
         targetControl = NSSegmentedControl(labels: ["Rings and buttons", "Rings only", "Buttons only"], trackingMode: .selectOne,
                                            target: nil, action: nil)
@@ -723,6 +725,7 @@ final class ControlsWindow: NSObject {
     private var content: NSView!
     final class FlippedClip: NSClipView { override var isFlipped: Bool { true } }
 
+    @objc func openButtons() { window.orderOut(nil); buttonsWindow.show() }
     func refreshPower() {
         guard let a = app else { return }
         tdpControl.selectedSegment = App.tdpSteps.firstIndex(of: a.tdpChoice) ?? 0
@@ -1059,6 +1062,7 @@ func touchSelfTest() -> Int32 {
         $0 == ["pass"] }
     fails += touchHandleSelfTest()
     fails += gestureSelfTest()
+    fails += buttonSelfTest()
     return fails == 0 ? 0 : 1
 }
 
@@ -1205,6 +1209,45 @@ struct GestureLogic {
         return out
     }
 }
+/// CI: the button map's press, double press and hold, and today's behaviour as the default
+func buttonSelfTest() -> Int {
+    var fails = 0, got: [String] = [], mouse = false
+    let oldMode = buttonMap.mouseMode, oldRun = buttonMap.run
+    buttonMap.mouseMode = { mouse }; buttonMap.run = { a, b, g, _ in got.append("\(b.rawValue).\(g.rawValue)=\(a)") }
+    buttonMap.resetAll()
+    func spin(_ t: Double) { RunLoop.current.run(until: Date().addingTimeInterval(t)) }
+    func check(_ name: String, _ want: [String]) {
+        if got == want { print("ok    buttons: \(name)") } else { print("FAIL  buttons: \(name): got \(got), want \(want)"); fails += 1 }
+        got = []
+    }
+    buttonMap.edge(.qs, true); spin(0.1); buttonMap.edge(.qs, false); spin(0.1)
+    check("quick-settings press shows the keyboard", ["qs.press=keyboard"])
+    buttonMap.edge(.qs, true); spin(0.7); buttonMap.edge(.qs, false); spin(0.1)
+    check("quick-settings hold opens quick settings", ["qs.hold=quick"])
+    buttonMap.edge(.m1, true); buttonMap.edge(.m1, false); spin(0.1); buttonMap.edge(.m1, true); buttonMap.edge(.m1, false); spin(0.5)
+    check("M1 twice switches mouse / gamepad", ["m1.double=padmode"])
+    buttonMap.edge(.m1, true); buttonMap.edge(.m1, false); spin(0.5)
+    check("M1 once does nothing", [])
+    buttonMap.edge(.m2, true); check("M2 shows the keyboard at once, on the press", ["m2.press=keyboard"]); buttonMap.edge(.m2, false)
+    buttonMap.edge(.view, true); buttonMap.edge(.view, false); spin(0.5)
+    check("View does nothing extra by default", [])
+    buttonMap.set(.view, .press, mouse: false, "mute")
+    buttonMap.edge(.view, true); check("View set to mute in gamepad mode fires at once", ["view.press=mute"]); buttonMap.edge(.view, false)
+    mouse = true; buttonMap.edge(.view, true); buttonMap.edge(.view, false); spin(0.5)
+    check("that choice stays out of mouse mode", [])
+    mouse = false
+    buttonMap.set(.view, .double, mouse: false, "screenshot")
+    buttonMap.edge(.view, true); buttonMap.edge(.view, false); spin(0.5)
+    check("with a double press set, a single press waits and then fires", ["view.press=mute"])
+    buttonMap.edge(.view, true); buttonMap.edge(.view, false); spin(0.1); buttonMap.edge(.view, true); buttonMap.edge(.view, false); spin(0.5)
+    check("double press", ["view.double=screenshot"])
+    buttonMap.set(.qs, .press, mouse: false, "none"); buttonMap.set(.m2, .press, mouse: false, "none")
+    if buttonMap.keyboardReachable(mouse: false) { print("FAIL  buttons: no keyboard button, not noticed"); fails += 1 } else { print("ok    buttons: the page warns when no button shows the keyboard") }
+    buttonMap.resetAll()
+    if !buttonMap.keyboardReachable(mouse: false) || !buttonMap.keyboardReachable(mouse: true) { print("FAIL  buttons: defaults lost the keyboard"); fails += 1 } else { print("ok    buttons: back to defaults") }
+    buttonMap.mouseMode = oldMode; buttonMap.run = oldRun
+    return fails
+}
 func gestureSelfTest() -> Int {
     var fails = 0
     func run(_ name: String, _ frames: [[(Double, Double)]], _ want: [Gesture]) {
@@ -1293,7 +1336,6 @@ let touchGestures = TouchGestures()
 /// A press opens or closes the quick settings, as MSI's overlay does in Windows; games still see the button too.
 final class GuideButton {
     private var manager: IOHIDManager?
-    var onPress: (() -> Void)?
     var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "msiButtonQuickSettings") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "msiButtonQuickSettings") }
@@ -1302,17 +1344,18 @@ final class GuideButton {
         guard manager == nil else { return }
         let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         IOHIDManagerSetDeviceMatching(m, [kIOHIDVendorIDKey: 0x045e, kIOHIDProductIDKey: 0x028e] as CFDictionary)
-        IOHIDManagerRegisterInputValueCallback(m, { ctx, _, _, v in
+        IOHIDManagerRegisterInputValueCallback(m, { _, _, _, v in
             let e = IOHIDValueGetElement(v)
-            guard IOHIDElementGetUsagePage(e) == UInt32(kHIDPage_Button), IOHIDElementGetUsage(e) == 11, IOHIDValueGetIntegerValue(v) != 0 else { return }
-            let g = Unmanaged<GuideButton>.fromOpaque(ctx!).takeUnretainedValue()
-            guard g.enabled else { return }
-            clawLog("MSI button pressed")
-            DispatchQueue.main.async { g.onPress?() }
-        }, Unmanaged.passUnretained(self).toOpaque())
+            guard IOHIDElementGetUsagePage(e) == UInt32(kHIDPage_Button) else { return }
+            // the Xbox 360 report's buttons (X360Descriptor.h): 9 Start (Menu), 10 Back (View), 11 Guide (the MSI button)
+            let b: ClawButton
+            switch IOHIDElementGetUsage(e) { case 9: b = .menu; case 10: b = .view; case 11: b = .msi; default: return }
+            let down = IOHIDValueGetIntegerValue(v) != 0
+            DispatchQueue.main.async { buttonMap.edge(b, down) }
+        }, nil)
         IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
         let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
-        clawLog(String(format: "MSI button: watching (HID open 0x%08x)", r))
+        clawLog(String(format: "front buttons (View, Menu, MSI): watching (HID open 0x%08x)", r))
         manager = m
     }
 }
@@ -1332,8 +1375,6 @@ final class BackButtons {
     var m1: Key? { get { Key(UserDefaults.standard.string(forKey: "m1Key")) } set { UserDefaults.standard.set(newValue?.text, forKey: "m1Key") } }
     var m2: Key? { get { Key(UserDefaults.standard.string(forKey: "m2Key")) } set { UserDefaults.standard.set(newValue?.text, forKey: "m2Key") } }
     var learning: ((Key) -> Void)?
-    var onM1Double: (() -> Void)?, onM2: (() -> Void)?
-    private var lastM1 = Date.distantPast
     private var logged = Set<String>()
     // the stick and trigger axes and the face buttons the pad already has never count as M1 or M2
     static func ordinary(_ k: Key) -> Bool {
@@ -1349,25 +1390,219 @@ final class BackButtons {
         IOHIDManagerRegisterInputValueCallback(m, { ctx, _, _, v in
             let e = IOHIDValueGetElement(v)
             let k = BackButtons.Key(page: IOHIDElementGetUsagePage(e), usage: IOHIDElementGetUsage(e))
-            guard IOHIDValueGetIntegerValue(v) != 0, k.usage != 0, k.usage != 0xFFFFFFFF, !BackButtons.ordinary(k) else { return }
+            guard k.usage != 0, k.usage != 0xFFFFFFFF, !BackButtons.ordinary(k) else { return }
+            let down = IOHIDValueGetIntegerValue(v) != 0
             let me = Unmanaged<BackButtons>.fromOpaque(ctx!).takeUnretainedValue()
-            DispatchQueue.main.async { me.pressed(k) }
+            DispatchQueue.main.async { me.edge(k, down) }
         }, Unmanaged.passUnretained(self).toOpaque())
         IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
         clawLog(String(format: "back buttons: watching (HID open 0x%08x), M1 %@, M2 %@", r, m1?.text ?? "not set", m2?.text ?? "not set"))
         manager = m
     }
-    func pressed(_ k: Key) {
-        if logged.count < 40, logged.insert(k.text).inserted { clawLog("back buttons: input \(k.text)") }   // for the USB report
-        if let l = learning { learning = nil; l(k); return }
-        if k == m1 {
-            let now = Date()
-            if now.timeIntervalSince(lastM1) < 0.45 { lastM1 = .distantPast; clawLog("M1 double press"); onM1Double?() } else { lastM1 = now }
-        } else if k == m2 { clawLog("M2 press"); onM2?() }
+    func edge(_ k: Key, _ down: Bool) {
+        if down, logged.count < 40, logged.insert(k.text).inserted { clawLog("back buttons: input \(k.text)") }   // for the USB report
+        if down, let l = learning { learning = nil; l(k); return }
+        if k == m1 { buttonMap.edge(.m1, down) } else if k == m2 { buttonMap.edge(.m2, down) }
     }
 }
 let backButtons = BackButtons()
+
+// MARK: front and back buttons
+/// The buttons that can be given actions: View and the MSI button (left), Menu and the quick-settings button (right),
+/// M1 and M2 (back). Each has a press, a double press and a hold, set apart for mouse mode and gamepad mode. Nothing is
+/// written to the controller; the actions run here, and in gamepad mode games still see View, Menu and the MSI button
+/// as their own buttons (this app only listens, it can't take a press away from a game).
+enum ClawButton: String, CaseIterable { case view, msi, menu, qs, m1, m2
+    var title: String {
+        switch self { case .view: return "View (left, top)"; case .msi: return "MSI button (left, bottom)"; case .menu: return "Menu (right, top)"
+        case .qs: return "Quick-settings button (right, bottom)"; case .m1: return "M1 (back, left)"; case .m2: return "M2 (back, right)" }
+    }
+}
+enum ClawGesture: String, CaseIterable { case press, double, hold
+    var title: String { switch self { case .press: return "Press"; case .double: return "Double press"; case .hold: return "Hold" } }
+}
+final class ButtonMap {
+    static let actions: [(String, String)] = [
+        ("default", "Its usual job"), ("none", "Nothing"), ("keyboard", "Show or hide the keyboard"), ("quick", "Quick settings"),
+        ("padmode", "Switch mouse / gamepad"), ("screenshot", "Screenshot (to the Desktop)"), ("volup", "Volume up"),
+        ("voldown", "Volume down"), ("mute", "Mute"), ("brightup", "Brightness up"), ("brightdown", "Brightness down"),
+        ("mission", "Mission Control"), ("desktop", "Show desktop"), ("appswitch", "Switch to the last app"),
+        ("playpause", "Play / pause"), ("screenoff", "Screen off"), ("key:esc", "Key: Escape"), ("key:return", "Key: Return"),
+        ("key:space", "Key: Space"), ("key:tab", "Key: Tab"), ("key:cmdq", "Shortcut: quit app (⌘Q)"), ("key:cmdw", "Shortcut: close window (⌘W)"),
+        ("key:fullscreen", "Shortcut: full screen (⌃⌘F)"), ("key:spotlight", "Shortcut: Spotlight (⌘Space)"), ("app", "Open an app…"),
+    ]
+    /// what "its usual job" is: today's behaviour, so nothing changes until he picks something
+    static func usual(_ b: ClawButton, _ g: ClawGesture) -> String {
+        switch (b, g) {
+        case (.msi, .press): return guideButton.enabled ? "quick" : "none"
+        case (.qs, .press): return "keyboard"
+        case (.qs, .hold): return "quick"
+        case (.m1, .double): return "padmode"
+        case (.m2, .press): return "keyboard"
+        default: return "none"
+        }
+    }
+    weak var app: App?
+    private let d = UserDefaults.standard
+    private func key(_ b: ClawButton, _ g: ClawGesture, _ mouse: Bool) -> String { "button.\(b.rawValue).\(mouse ? "mouse" : "pad").\(g.rawValue)" }
+    func stored(_ b: ClawButton, _ g: ClawGesture, mouse: Bool) -> String { d.string(forKey: key(b, g, mouse)) ?? "default" }
+    func set(_ b: ClawButton, _ g: ClawGesture, mouse: Bool, _ a: String) { d.set(a, forKey: key(b, g, mouse)) }
+    func appPath(_ b: ClawButton, _ g: ClawGesture, mouse: Bool) -> String? { d.string(forKey: key(b, g, mouse) + ".app") }
+    func setApp(_ b: ClawButton, _ g: ClawGesture, mouse: Bool, _ path: String) { d.set(path, forKey: key(b, g, mouse) + ".app") }
+    func action(_ b: ClawButton, _ g: ClawGesture, mouse: Bool) -> String {
+        let a = stored(b, g, mouse: mouse); return a == "default" ? ButtonMap.usual(b, g) : a
+    }
+    func resetAll() { for k in d.dictionaryRepresentation().keys where k.hasPrefix("button.") { d.removeObject(forKey: k) } }
+    /// false when no button in that mode shows the keyboard any more (the ⌨ menu still does)
+    func keyboardReachable(mouse: Bool) -> Bool {
+        ClawButton.allCases.contains { b in ClawGesture.allCases.contains { action(b, $0, mouse: mouse) == "keyboard" } }
+    }
+
+    // press, double press, hold: a press with no double or hold action fires at once; otherwise it waits to tell them apart
+    private struct St { var down = false; var held = false; var holdWork: DispatchWorkItem?; var single: DispatchWorkItem?; var t = 0.0 }
+    private var st: [ClawButton: St] = [:]
+    static let holdTime = 0.5, doubleTime = 0.35
+    var mouseMode: () -> Bool = { false }
+    var run: (String, ClawButton, ClawGesture, Bool) -> Void = { _, _, _, _ in }
+    func edge(_ b: ClawButton, _ down: Bool) {
+        let mouse = mouseMode()
+        let pa = action(b, .press, mouse: mouse), da = action(b, .double, mouse: mouse), ha = action(b, .hold, mouse: mouse)
+        var s = st[b] ?? St()
+        if down {
+            guard !s.down else { return }
+            s.down = true; s.held = false
+            if ha != "none" {
+                let w = DispatchWorkItem { [weak self] in
+                    guard let self = self else { return }
+                    self.st[b]?.held = true; self.st[b]?.single?.cancel(); self.st[b]?.single = nil
+                    self.fire(ha, b, .hold, mouse)
+                }
+                s.holdWork = w; DispatchQueue.main.asyncAfter(deadline: .now() + ButtonMap.holdTime, execute: w)
+            }
+            if ha == "none" && da == "none" { st[b] = s; fire(pa, b, .press, mouse); return }   // no waiting
+        } else {
+            guard s.down else { return }
+            s.down = false; s.holdWork?.cancel(); s.holdWork = nil
+            if s.held || (ha == "none" && da == "none") { st[b] = s; return }
+            if da != "none" {
+                if let p = s.single { p.cancel(); s.single = nil; st[b] = s; fire(da, b, .double, mouse); return }
+                let w = DispatchWorkItem { [weak self] in self?.st[b]?.single = nil; self?.fire(pa, b, .press, mouse) }
+                s.single = w; DispatchQueue.main.asyncAfter(deadline: .now() + ButtonMap.doubleTime, execute: w)
+            } else { st[b] = s; fire(pa, b, .press, mouse); return }
+        }
+        st[b] = s
+    }
+    private func fire(_ a: String, _ b: ClawButton, _ g: ClawGesture, _ mouse: Bool) {
+        guard a != "none" else { return }
+        clawLog("button \(b.rawValue) \(g.rawValue) (\(mouse ? "mouse" : "gamepad") mode): \(a)")
+        run(a, b, g, mouse)
+    }
+}
+let buttonMap = ButtonMap()
+
+/// The keys and system keys the actions send
+enum SysKey {
+    static func media(_ k: Int32) {   // NX_KEYTYPE_*: 0 sound up, 1 sound down, 2 brightness up, 3 brightness down, 7 mute, 16 play
+        for down in [true, false] {
+            let flags = NSEvent.ModifierFlags(rawValue: down ? 0xa00 : 0xb00)
+            NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                               subtype: 8, data1: Int((k << 16) | ((down ? 0xa : 0xb) << 8)), data2: -1)?.cgEvent?.post(tap: .cghidEventTap)
+        }
+    }
+    static func combo(_ code: CGKeyCode, _ flags: CGEventFlags) {
+        guard typingAllowed() else { return }
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down); e?.flags = flags; e?.post(tap: .cghidEventTap)
+        }
+    }
+}
+
+/// "Set up buttons": a touch-sized page with a pop-up per button and gesture, for mouse mode and gamepad mode
+final class ButtonsWindow: NSObject {
+    let window: NSWindow
+    private var modePick: NSSegmentedControl!
+    private var pops: [(NSPopUpButton, ClawButton, ClawGesture)] = []
+    private var warn: NSTextField!
+    var mouse: Bool { modePick.selectedSegment == 0 }
+    override init() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 720), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        super.init()
+        window.title = "Buttons"; window.isReleasedWhenClosed = false; window.level = .floating
+        let v = NSStackView(); v.orientation = .vertical; v.alignment = .leading; v.spacing = 12
+        v.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
+        modePick = NSSegmentedControl(labels: ["In mouse mode", "In gamepad mode"], trackingMode: .selectOne, target: self, action: #selector(modeChanged))
+        modePick.font = .systemFont(ofSize: 17); modePick.segmentDistribution = .fillEqually; modePick.selectedSegment = 0
+        v.addArrangedSubview(modePick)
+        let note = NSTextField(wrappingLabelWithString: "Each button can do something on a press, a double press and a hold. In gamepad mode games still see View, Menu and the MSI button as their own buttons, so an action you pick here happens as well. A button with only a press reacts at once; a double press or hold makes its press wait a moment.")
+        note.font = .systemFont(ofSize: 14); note.textColor = .secondaryLabelColor
+        v.addArrangedSubview(note)
+        let head = NSStackView(views: ([NSTextField(labelWithString: "")] as [NSView]) + ClawGesture.allCases.map { g -> NSView in
+            let l = NSTextField(labelWithString: g.title); l.font = .systemFont(ofSize: 15, weight: .semibold); return l })
+        head.distribution = .fillEqually; v.addArrangedSubview(head)
+        for b in ClawButton.allCases {
+            let l = NSTextField(wrappingLabelWithString: b.title); l.font = .systemFont(ofSize: 16, weight: .medium)
+            var cells: [NSView] = [l]
+            for g in ClawGesture.allCases {
+                let p = NSPopUpButton(frame: .zero, pullsDown: false); p.font = .systemFont(ofSize: 15); p.controlSize = .large
+                for a in ButtonMap.actions { p.addItem(withTitle: a.1); p.lastItem?.representedObject = a.0 }
+                p.target = self; p.action = #selector(picked(_:))
+                pops.append((p, b, g)); cells.append(p)
+            }
+            let r = NSStackView(views: cells); r.distribution = .fillEqually; r.spacing = 8
+            r.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            v.addArrangedSubview(r)
+        }
+        warn = NSTextField(wrappingLabelWithString: ""); warn.font = .systemFont(ofSize: 15, weight: .medium); warn.textColor = .systemOrange
+        v.addArrangedSubview(warn)
+        let reset = NSButton(title: "Back to defaults", target: self, action: #selector(resetAll))
+        reset.bezelStyle = .regularSquare; reset.font = .systemFont(ofSize: 17, weight: .medium)
+        reset.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        v.addArrangedSubview(reset)
+        for sub in v.arrangedSubviews { sub.translatesAutoresizingMaskIntoConstraints = false; sub.widthAnchor.constraint(equalTo: v.widthAnchor, constant: -36).isActive = true }
+        let sv = NSScrollView(); let clip = ControlsWindow.FlippedClip(); clip.drawsBackground = false
+        sv.contentView = clip; sv.hasVerticalScroller = true; sv.drawsBackground = false
+        v.translatesAutoresizingMaskIntoConstraints = false; sv.documentView = v
+        v.leadingAnchor.constraint(equalTo: clip.leadingAnchor).isActive = true
+        v.trailingAnchor.constraint(equalTo: clip.trailingAnchor).isActive = true
+        v.topAnchor.constraint(equalTo: clip.topAnchor).isActive = true
+        window.contentView = sv
+    }
+    func show() {
+        modePick.selectedSegment = (buttonMap.app?.stickMouseOn ?? false) ? 0 : 1
+        refresh()
+        if let f = NSScreen.main?.visibleFrame {
+            window.setFrame(NSRect(x: f.minX, y: f.minY, width: min(900, f.width), height: min(720, f.height)), display: true); window.center()
+        }
+        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+    }
+    func refresh() {
+        for (p, b, g) in pops {
+            let a = buttonMap.stored(b, g, mouse: mouse)
+            if let i = p.itemArray.firstIndex(where: { ($0.representedObject as? String) == a }) { p.selectItem(at: i) }
+            if a == "app", let path = buttonMap.appPath(b, g, mouse: mouse) { p.selectedItem?.title = "Open " + ((path as NSString).lastPathComponent as NSString).deletingPathExtension }
+            p.itemArray.first?.title = "Its usual job (\(ButtonMap.actions.first { $0.0 == ButtonMap.usual(b, g) }?.1.lowercased() ?? "nothing"))"
+        }
+        warn.stringValue = buttonMap.keyboardReachable(mouse: mouse) ? "" :
+            "No button shows the keyboard in this mode any more. The ⌨ menu at the top of the screen still does, and so does Back to defaults."
+    }
+    @objc func modeChanged() { refresh() }
+    @objc func picked(_ p: NSPopUpButton) {
+        guard let e = pops.first(where: { $0.0 === p }), let a = p.selectedItem?.representedObject as? String else { return }
+        if a == "app" {
+            let o = NSOpenPanel(); o.directoryURL = URL(fileURLWithPath: "/Applications"); o.allowedContentTypes = [.application]
+            o.level = .floating + 1
+            guard o.runModal() == .OK, let u = o.url else { refresh(); return }
+            buttonMap.setApp(e.1, e.2, mouse: mouse, u.path)
+        }
+        buttonMap.set(e.1, e.2, mouse: mouse, a)
+        clawLog("buttons: \(e.1.rawValue) \(e.2.rawValue) in \(mouse ? "mouse" : "gamepad") mode -> \(a)")
+        refresh()
+    }
+    @objc func resetAll() { buttonMap.resetAll(); clawLog("buttons: back to defaults"); refresh() }
+}
+private var buttonsWindowStore: ButtonsWindow?
+var buttonsWindow: ButtonsWindow { if let w = buttonsWindowStore { return w }; let w = ButtonsWindow(); buttonsWindowStore = w; return w }   // made after NSApp exists
 
 final class TouchScroll {
     private var tap: CFMachPort?
@@ -1629,7 +1864,10 @@ final class App: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         if a.runModal() == .alertFirstButtonReturn { backButtons.learning = nil }
     }
-    @objc func toggleMsiButton() { guideButton.enabled.toggle(); msiItem.state = guideButton.enabled ? .on : .off }
+    @objc func toggleMsiButton() {
+        guideButton.enabled.toggle(); msiItem.state = guideButton.enabled ? .on : .off
+        for m in [true, false] { buttonMap.set(.msi, .press, mouse: m, "default") }   // its usual job follows this switch
+    }
     var touchItem: NSMenuItem!
     @objc func toggleTouchScroll() { touchScroll.enabled.toggle(); touchItem.state = touchScroll.enabled ? .on : .off; clawLog("touch scroll: \(touchScroll.enabled ? "on" : "off")") }
     // MARK: power limit (TDP) and speed mode: requests to the root helper clawpower (com.claw.power), which asks
@@ -1837,17 +2075,12 @@ final class App: NSObject, NSApplicationDelegate {
         buildPowerMenu(m)
         msiItem = m.addItem(withTitle: "MSI button opens quick settings", action: #selector(toggleMsiButton), keyEquivalent: "")
         msiItem.target = self; msiItem.state = guideButton.enabled ? .on : .off
-        guideButton.onPress = { [weak self] in
-            guard let self = self else { return }
-            if self.controls.window.isVisible { self.controls.window.orderOut(nil) } else { self.showControls() }
-        }
+        buttonMap.app = self
+        buttonMap.mouseMode = { [weak self] in self?.stickMouseOn ?? false }
+        buttonMap.run = { [weak self] a, b, g, mouse in self?.runButtonAction(a, b, g, mouse) }
         guideButton.start()
+        m.addItem(withTitle: "Set up buttons (View, Menu, MSI, quick settings, M1, M2)…", action: #selector(showButtons), keyEquivalent: "").target = self
         m.addItem(withTitle: "Set up M1 and M2 (back buttons)…", action: #selector(learnBackButtons), keyEquivalent: "").target = self
-        backButtons.onM1Double = { [weak self] in
-            guard let self = self else { return }
-            if self.stickMouseOn { self.padGamepad() } else { self.padDesktop() }
-        }
-        backButtons.onM2 = { [weak self] in self?.toggleFromKey() }
         backButtons.start()
         gestItem = m.addItem(withTitle: "Touch gestures (test): pinch to zoom, three fingers for Mission Control", action: #selector(toggleGestures), keyEquivalent: "")
         gestItem.target = self; gestItem.state = touchGestures.enabled ? .on : .off
@@ -1904,17 +2137,39 @@ final class App: NSObject, NSApplicationDelegate {
                                  GetApplicationEventTarget(), 0, &hotKeyRef)
         return st
     }
-    var longPress: DispatchWorkItem?, longFired = false
-    func hotKeyDown() {
-        longPress?.cancel(); longFired = false
-        let w = DispatchWorkItem { [weak self] in self?.longFired = true; self?.showControls() }
-        longPress = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: w)
-    }
-    func hotKeyUp() {
-        longPress?.cancel(); longPress = nil
-        if !longFired { toggleFromKey() }
-        longFired = false
+    // the quick-settings button goes through the button map: by default a press shows or hides the keyboard, a hold
+    // opens the quick settings
+    func hotKeyDown() { buttonMap.edge(.qs, true) }
+    func hotKeyUp() { buttonMap.edge(.qs, false) }
+    @objc func showButtons() { buttonsWindow.show() }
+    func runButtonAction(_ a: String, _ b: ClawButton, _ g: ClawGesture, _ mouse: Bool) {
+        switch a {
+        case "keyboard": toggleFromKey()
+        case "quick": if controls.window.isVisible { controls.window.orderOut(nil) } else { showControls() }
+        case "padmode": if stickMouseOn { padGamepad() } else { padDesktop() }
+        case "screenshot": SysKey.combo(CGKeyCode(kVK_ANSI_3), [.maskCommand, .maskShift])
+        case "volup": SysKey.media(0)
+        case "voldown": SysKey.media(1)
+        case "mute": SysKey.media(7)
+        case "brightup": SysKey.media(2)
+        case "brightdown": SysKey.media(3)
+        case "playpause": SysKey.media(16)
+        case "mission": SysKey.combo(CGKeyCode(kVK_UpArrow), [.maskControl])
+        case "desktop": SysKey.combo(CGKeyCode(kVK_F3), [.maskCommand])
+        case "appswitch": SysKey.combo(CGKeyCode(kVK_Tab), [.maskCommand])
+        case "screenoff": let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset"); p.arguments = ["displaysleepnow"]; try? p.run()
+        case "key:esc": SysKey.combo(CGKeyCode(kVK_Escape), [])
+        case "key:return": SysKey.combo(CGKeyCode(kVK_Return), [])
+        case "key:space": SysKey.combo(CGKeyCode(kVK_Space), [])
+        case "key:tab": SysKey.combo(CGKeyCode(kVK_Tab), [])
+        case "key:cmdq": SysKey.combo(CGKeyCode(kVK_ANSI_Q), [.maskCommand])
+        case "key:cmdw": SysKey.combo(CGKeyCode(kVK_ANSI_W), [.maskCommand])
+        case "key:fullscreen": SysKey.combo(CGKeyCode(kVK_ANSI_F), [.maskCommand, .maskControl])
+        case "key:spotlight": SysKey.combo(CGKeyCode(kVK_Space), [.maskCommand])
+        case "app":
+            if let path = buttonMap.appPath(b, g, mouse: mouse) { NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: .init()) }
+        default: break
+        }
     }
     func toggleFromKey() {
         if panel.isVisible { hiddenByUser = true; hide() } else { hiddenByUser = false; show() }
