@@ -351,7 +351,6 @@ def build_efi(a):
     notes.append("kexts: removed " + ", ".join(REMOVED_KEXTS) + "; the Wujie AirportItlwm build off (no BE201 "
                  "firmware) and its A840 DMA patch off")
 
-    add_ibt(kexts, a.extra_kexts, ["0037"], notes, warns)   # the Claw 8 AI+'s Bluetooth (BlazarI)
     mark_tethering(kexts, notes)
     add_usbmap(cfg, kexts, notes)
     vi = os.path.join(kexts, "VoodooI2C.kext", "Contents", "Info.plist")
@@ -736,6 +735,7 @@ def update_drive(a):
         shutil.rmtree(os.path.join(kexts, "ClawPad.kext"), ignore_errors=True)
         shutil.copytree(pad, os.path.join(kexts, "ClawPad.kext"))
         notes.append("controller: ClawPad.kext refreshed")
+    add_ibt(kexts, a.extra_kexts, ["0037"], notes, warns)   # the Claw 8 AI+'s Bluetooth (BlazarI) firmware and USB ID
     mark_tethering(kexts, notes)
     add_usbmap(cfg, kexts, notes)
     add_ptswak(cfg, os.path.join(oc, "ACPI"), notes, warns)

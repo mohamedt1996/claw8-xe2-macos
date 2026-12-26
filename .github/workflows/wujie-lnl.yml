@@ -355,6 +355,37 @@ jobs:
           Write-Host 'earlier build failed result cleared by Apply; this build failed result kept'
           Write-Host 'window test ok: drive made, mode switched to display, report saved, Wi-Fi test applied, offline installer added, Apply again left it alone, new serial set'
           "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content "$env:RUNNER_TEMP\dp2.txt"; diskpart /s "$env:RUNNER_TEMP\dp2.txt" | Out-Null
+      - name: Apply over a drive made by build c8719ac (the one on his drive) equals a drive made fresh by this build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CLAWMAC_PYTHON = "$env:CLAWMAC_DIR\python\python.exe"
+          $env:CLAWMAC_EXTRA_KEXTS_ZIP = "$env:RUNNER_TEMP\xk\ClawMac-extra-kexts.zip"   # this run's drivers for both (c8719ac's are gone)
+          $acpi = "$env:RUNNER_TEMP\acpi"; $work = "$env:USERPROFILE\ClawMac"; $t = "$env:RUNNER_TEMP\upg"
+          $sha = 'c8719ac86817e9076d22b41bdfe6d4474a482369'
+          git -C $env:GITHUB_WORKSPACE fetch -q --depth 1 origin $sha
+          git -C $env:GITHUB_WORKSPACE worktree add -f "$t\c8719ac" $sha | Out-Null
+          function Make-Folder([string]$script, [string]$dest) {
+            if (Test-Path "$work\usb") { Remove-Item "$work\usb" -Recurse -Force }
+            powershell -NoProfile -ExecutionPolicy Bypass -File $script -Variant wujie -NoUsb -AcpiDump $acpi | Out-Null
+            if ($LASTEXITCODE) { throw "$script -NoUsb failed" }
+            Copy-Item "$work\usb" $dest -Recurse
+          }
+          Make-Folder "$t\c8719ac\windows\Make-ClawMacUSB.ps1" "$t\upgraded"
+          Make-Folder "$env:CLAWMAC_DIR\windows\Make-ClawMacUSB.ps1" "$t\fresh"
+          # what the window's Apply runs (Display, USB map on, no Wi-Fi test); the fresh one gets the same mode and options
+          subst Q: "$t\upgraded"; subst R: "$t\fresh"
+          try {
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$env:CLAWMAC_DIR\windows\Make-ClawMacUSB.ps1" -SetMode display -Drive Q: -UpdateDrive -WifiArgs '' -UsbMap on | Out-Host
+            if ($LASTEXITCODE) { throw 'Apply on the c8719ac drive failed' }
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$env:CLAWMAC_DIR\windows\Make-ClawMacUSB.ps1" -SetMode display -Drive R: -WifiArgs '' -UsbMap on | Out-Null
+            if ($LASTEXITCODE) { throw 'mode switch on the fresh drive failed' }
+          } finally { subst Q: /D; subst R: /D }
+          # allowed: the build report written when the drive was made, SMBIOS (each drive has its own), Apply's backup
+          & $env:CLAWMAC_PYTHON "$env:GITHUB_WORKSPACE\tools\drive-diff.py" "$t\upgraded" "$t\fresh" `
+            CLAW-REPORT.txt CLAW-CHECK.txt smbios.txt EFI/OC/config.plist.bak-update
+          if ($LASTEXITCODE) { throw 'Apply over a c8719ac drive leaves it different from a fresh drive (list above)' }
+          Write-Host 'upgrade test ok: Apply over a c8719ac drive gives the same files as a fresh drive of this build'
       - name: Screenshots into the log (base64, for reviewers without artifact access)
         if: always()
         shell: pwsh
