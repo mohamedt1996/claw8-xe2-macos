@@ -43,10 +43,12 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	else echo "clawpad not installed"; fi
 	echo "-- controller driver (clawpad status: reads, input packets, last packet, pointer mode)"
 	[ -x /usr/local/bin/clawpad ] && /usr/local/bin/clawpad status 2>&1 | head -30
+	echo "-- interface 2 (ClawPadAux: its descriptors and packets)"
+	ioreg -lw0 -r -c ClawPadAux 2>/dev/null | grep -E '"ClawPad' | cut -c1-2200
 	echo "-- ClawKeyboard log (menu choices, clawpad answers, controller as mouse)"
 	for f in /Users/*/Library/Logs/ClawKeyboard.log; do [ -f "$f" ] && tail -40 "$f"; done
 	echo "-- kernel log this start (ClawPad, USB HID drivers)"
-	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "ClawPad" OR eventMessage CONTAINS "IOUSBHostHIDDevice" OR eventMessage CONTAINS "AppleUserHIDDevice"' 2>/dev/null | tail -40
+	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "ClawPad" OR eventMessage CONTAINS "ClawPad" OR eventMessage CONTAINS "IOUSBHostHIDDevice" OR eventMessage CONTAINS "AppleUserHIDDevice"' 2>/dev/null | tail -40
 	echo; echo "== clock (the Claw started some times with the date months off)"
 	date; date -u; sysctl -n kern.boottime
 	systemsetup -getusingnetworktime 2>/dev/null; systemsetup -getnetworktimeserver 2>/dev/null

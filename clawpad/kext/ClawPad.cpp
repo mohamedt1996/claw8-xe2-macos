@@ -640,3 +640,122 @@ bool ClawPadMode::start(IOService *provider)
 	IOService::stop(provider);
 	return false;      // nothing to keep: the controller reconnects in the new mode
 }
+
+// ---------------------------------------------------------------- ClawPadAux (interface 2, read only)
+OSDefineMetaClassAndStructors(ClawPadAux, IOService)
+
+bool ClawPadAux::start(IOService *provider)
+{
+	if (!IOService::start(provider))
+		return false;
+	fIntf = OSDynamicCast(IOUSBHostInterface, provider);
+	if (!fIntf || !fIntf->open(this)) {
+		fIntf = nullptr;
+		return false;
+	}
+	const StandardUSB::ConfigurationDescriptor *cfg = fIntf->getConfigurationDescriptor();
+	const StandardUSB::InterfaceDescriptor *ifd = fIntf->getInterfaceDescriptor();
+	if (cfg) {   // the whole configuration: every interface and endpoint of the pad
+		uint16_t len = OSSwapLittleToHostInt16(cfg->wTotalLength);
+		if (OSData *d = OSData::withBytes(cfg, len < 1024 ? len : 1024)) { setProperty("ClawPadConfigDescriptor", d); d->release(); }
+	}
+	if (ifd) {
+		uint8_t rd[512] = {};
+		StandardUSB::DeviceRequest req;
+		req.bmRequestType = 0x81;                     // device to host, standard, interface
+		req.bRequest = 6;                             // GET_DESCRIPTOR
+		req.wValue = 0x2200;                          // HID report descriptor
+		req.wIndex = ifd->bInterfaceNumber;
+		req.wLength = sizeof(rd);
+		uint32_t done = 0;
+		IOReturn r = fIntf->deviceRequest(req, rd, done, 500);
+		setProperty("ClawPadReportDescriptorRead", (uint64_t)r, 32);
+		if (r == kIOReturnSuccess && done)
+			if (OSData *d = OSData::withBytes(rd, done)) { setProperty("ClawPadReportDescriptor", d); d->release(); }
+		IOLog("ClawPadAux: interface %u report descriptor: 0x%08x, %u bytes\n", ifd->bInterfaceNumber, r, done);
+	}
+	const StandardUSB::EndpointDescriptor *ep = nullptr;
+	while (cfg && ifd && (ep = StandardUSB::getNextEndpointDescriptor(cfg, ifd, ep)))
+		if (StandardUSB::getEndpointType(ep) == kEndpointTypeInterrupt && StandardUSB::getEndpointDirection(ep) == kEndpointDirectionIn && !fIn)
+			fIn = fIntf->copyPipe(StandardUSB::getEndpointAddress(ep));
+	fBuf = fIntf->createIOBuffer(kIODirectionIn, 64);
+	if (!fIn || !fBuf) {
+		setProperty("ClawPadAuxNoInput", true);
+		registerService();
+		return true;          // the descriptors are still worth showing
+	}
+	fDone.owner = this;
+	fDone.action = readDone;
+	setProperty("ClawPadPackets", 0ULL, 32);
+	queueRead();
+	registerService();
+	return true;
+}
+
+IOReturn ClawPadAux::queueRead()
+{
+	if (fStopping || !fIn || !fBuf)
+		return kIOReturnNotReady;
+	return fIn->io(fBuf, (uint32_t)fBuf->getCapacity(), &fDone, 0);
+}
+
+void ClawPadAux::readDone(void *owner, void *param, IOReturn status, uint32_t bytes)
+{
+	static_cast<ClawPadAux *>(owner)->handleRead(status, bytes);
+}
+
+void ClawPadAux::handleRead(IOReturn status, uint32_t bytes)
+{
+	if (fStopping || status == kIOReturnNoDevice)
+		return;
+	if (status != kIOReturnSuccess) {
+		setProperty("ClawPadLastReadError", (uint64_t)status, 32);
+		if (++fErrors > 8)
+			return;
+		queueRead();
+		return;
+	}
+	fErrors = 0;
+	const uint8_t *in = static_cast<const uint8_t *>(fBuf->getBytesNoCopy());
+	if (++fPackets <= 8 || (fPackets & 255) == 0) {
+		setProperty("ClawPadPackets", fPackets, 32);
+		if (OSData *d = OSData::withBytes(in, bytes < 32 ? bytes : 32)) { setProperty("ClawPadLastPacket", d); d->release(); }
+		if (fPackets <= 4)
+			IOLog("ClawPadAux: packet %u, %u bytes: %02x %02x %02x %02x %02x %02x %02x %02x\n", fPackets, bytes,
+			      in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7]);
+	}
+	queueRead();
+}
+
+bool ClawPadAux::willTerminate(IOService *provider, IOOptionBits options)
+{
+	fStopping = true;
+	if (fIn)
+		fIn->abort();
+	return IOService::willTerminate(provider, options);
+}
+
+bool ClawPadAux::didTerminate(IOService *provider, IOOptionBits options, bool *defer)
+{
+	return IOService::didTerminate(provider, options, defer);
+}
+
+void ClawPadAux::teardown()
+{
+	fStopping = true;
+	if (fIn) {
+		fIn->abort();
+		OSSafeReleaseNULL(fIn);
+	}
+	OSSafeReleaseNULL(fBuf);
+	if (fIntf) {
+		fIntf->close(this);
+		fIntf = nullptr;
+	}
+}
+
+void ClawPadAux::stop(IOService *provider)
+{
+	teardown();
+	IOService::stop(provider);
+}

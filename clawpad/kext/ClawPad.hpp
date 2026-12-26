@@ -133,3 +133,27 @@ public:
 	OSNumber *newPrimaryUsageNumber() const override;
 	OSNumber *newPrimaryUsagePageNumber() const override;
 };
+
+// Interface 2 of 0db0:1901: a HID interface macOS cannot start ("failed to parse report descriptor", his b96354a
+// report), probably where MSI's desktop mode sends keyboard and mouse input. This reads it instead, passes nothing on,
+// and shows in ioreg what it is: its report descriptor, packets counted, the last packet (for the next fix).
+class ClawPadAux : public IOService {
+	OSDeclareDefaultStructors(ClawPadAux)
+
+	IOUSBHostInterface *fIntf = nullptr;
+	IOUSBHostPipe *fIn = nullptr;
+	IOBufferMemoryDescriptor *fBuf = nullptr;
+	IOUSBHostCompletion fDone = {};
+	volatile bool fStopping = false;
+	uint32_t fPackets = 0, fErrors = 0;
+	static void readDone(void *owner, void *param, IOReturn status, uint32_t bytes);
+	void handleRead(IOReturn status, uint32_t bytes);
+	IOReturn queueRead();
+	void teardown();
+
+public:
+	bool start(IOService *provider) override;
+	void stop(IOService *provider) override;
+	bool willTerminate(IOService *provider, IOOptionBits options) override;
+	bool didTerminate(IOService *provider, IOOptionBits options, bool *defer) override;
+};
