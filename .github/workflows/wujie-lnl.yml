@@ -615,6 +615,13 @@ jobs:
           chk test "$(ba "$D")" = "$ba0"
           echo | "$A" --cli-sdcard off | tee "$T/sd2.log"
           python3 tools/drive-diff.py "$D/EFI" "$T/sd0" 'OC/config.plist.bak-*'
+          # one-tap backup, then restore after a change: the EFI comes back as it was
+          mkdir -p "$T/bkdest"; echo | "$A" --cli-backup "$T/bkdest" | tee "$T/bk.log"; chk grep -q 'keep it private' "$T/bk.log"
+          bk=$(ls -d "$T"/bkdest/ClawMac-backup-*/ | head -1); chk test -f "$bk/RESTORE.txt"; chk test -f "$bk/EFI/OC/config.plist"
+          (cd "$bk" && chk shasum -a 256 -c --quiet SHA256SUMS)
+          ditto "$D/EFI" "$T/bk0"; echo changed >> "$D/EFI/OC/ClawModes.txt"
+          sudo env CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" bash "$D/claw-gfx/claw-wujie-gfx.sh" restore-backup "$bk"
+          python3 tools/drive-diff.py "$D/EFI" "$T/bk0" 'OC/config.plist.bak-*'
           # the tools step the app runs after the drive update (left out above): apps swapped into /Applications,
           # brightness helper and report job installed; a second run finds them up to date; force swaps over them
           sudo env CLAW_CLAWMAC="$D" bash "$D/claw-gfx/claw-wujie-gfx.sh" tools | tee "$T/t1.log"

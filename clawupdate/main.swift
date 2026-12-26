@@ -184,6 +184,11 @@ func setSdcard(_ on: Bool, password: String, log: @escaping (String) -> Void) ->
     run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" sdcard \"$1\"", [on ? "on" : "off"]),
         stdin: (password + "\n").data(using: .utf8), onLine: log).0
 }
+/// One-tap backup of the setup to a folder he picks: EFI (with his serials), graphics driver, tools; never uploaded.
+func backupSetup(to dir: String, password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" backup \"$1\"", [dir]),
+        stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
 func restartNow() { _ = run("/usr/bin/osascript", ["-e", "tell application \"loginwindow\" to «event aevtrrst»"]) }
 
 // MARK: command line (tests): --cli-check FEED.json | --cli-update FEED.json ZIP | --cli-undo; password on stdin
@@ -203,6 +208,9 @@ func cli(_ a: [String]) -> Int32 {
             return installPayload(p, password: pw, log: say)
         case "--cli-undo":
             return undoLast(password: pw, log: say)
+        case "--cli-backup":
+            guard a.count >= 2 else { print("usage: --cli-backup FOLDER"); return 2 }
+            return backupSetup(to: a[1], password: pw, log: say)
         case "--cli-sdcard":
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-sdcard on|off"); return 2 }
             return setSdcard(a[1] == "on", password: pw, log: say)
@@ -210,7 +218,7 @@ func cli(_ a: [String]) -> Int32 {
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-airdrop on|off"); return 2 }
             return setAirdrop(a[1] == "on", password: pw, log: say)
         default:
-            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off (password on stdin)"); return 2
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER (password on stdin)"); return 2
         }
     } catch {
         print("NOT UPDATED: \(error)"); return 1
@@ -264,7 +272,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!
     var airdropWanted: Bool?, sdWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
     var pwPanel: NSView!
@@ -291,6 +299,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         laterBtn = bigButton("Later", self, #selector(later))
         airdropBtn = bigButton("AirDrop (test): off", self, #selector(toggleAirdrop))
         sdBtn = bigButton("microSD reader (test): off", self, #selector(toggleSdcard))
+        backupBtn = bigButton("Back up my setup…", self, #selector(backup))
         let row = NSStackView(views: [undoBtn, checkBtn]); row.distribution = .fillEqually; row.spacing = 16
         restartRow = NSStackView(views: [restartBtn, laterBtn]); restartRow.distribution = .fillEqually; restartRow.spacing = 16; restartRow.isHidden = true
         bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar; bar.isHidden = true
@@ -299,11 +308,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         logView.isEditable = false; logView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.autoresizingMask = [.width]; logView.textColor = .secondaryLabelColor; logView.backgroundColor = NSColor(white: 0.08, alpha: 1)
-        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, airdropBtn, sdBtn, restartRow, scroll])
+        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, backupBtn, airdropBtn, sdBtn, restartRow, scroll])
         mainStack.orientation = .vertical; mainStack.alignment = .leading; mainStack.spacing = 18
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(mainStack)
-        for v in [updateBtn!, row, airdropBtn!, sdBtn!, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
+        for v in [updateBtn!, row, backupBtn!, airdropBtn!, sdBtn!, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
         NSLayoutConstraint.activate([
             mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 36),
             mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -36),
@@ -333,7 +342,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
@@ -345,6 +354,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let sd = sdWanted ?? sdcardRunning()
         sdBtn.title = sd ? "microSD reader (test): on, tap to turn off" : "microSD reader (test): off, tap to turn on"
         sdBtn.isEnabled = !busy && clawmacPresent()
+        backupBtn.isEnabled = !busy && clawmacPresent()
         guard let f = feed else { updateBtn.isEnabled = false; return }
         updateBtn.isEnabled = !busy && clawmacPresent() && !needsWindows(f)
         updateBtn.title = installedBuild() == f.build ? "Install build \(f.build) again" : "Update to build \(f.build)"
@@ -493,6 +503,29 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 DispatchQueue.main.async { self.airdropWanted = on; self.restartRow.isHidden = false }
                 self.setStatus(on ? "AirDrop is on from the next restart. Turn on Bluetooth and Wi-Fi, then look for AirDrop in the Finder." : "AirDrop is off from the next restart.", .systemGreen)
+                self.setBusy(false)
+            }
+        }
+    }
+    @objc func backup() {
+        guard !busy else { return }
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
+        p.message = "Pick where the backup goes, best a USB stick or another disk. Nothing is erased or uploaded."
+        p.prompt = "Back up here"
+        guard p.runModal() == .OK, let dir = p.url?.path else { return }
+        let a = NSAlert()
+        a.messageText = "Back up the Claw's setup to \(dir)?"
+        a.informativeText = "It copies the drive's EFI folder (with your Mac serial numbers, so keep the backup private), the graphics driver and the Claw tools into a new folder there, with RESTORE.txt on how to put them back. Nothing on the Claw changes."
+        a.addButton(withTitle: "Back up"); a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        askPassword("Your Mac password, to read the EFI") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true); self.setStatus("Backing up…", .labelColor)
+            DispatchQueue.global().async {
+                let rc = backupSetup(to: dir, password: pw, log: self.log)
+                self.setStatus(rc == 0 ? "Backup done. RESTORE.txt in the new folder says how to put it back." : "The backup did not finish (the reason is below).",
+                               rc == 0 ? .systemGreen : .systemRed)
                 self.setBusy(false)
             }
         }

@@ -34,7 +34,7 @@ CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
-POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
@@ -853,6 +853,42 @@ fingerprint() {   # on|off|sudo-on|sudo-off|status
 	*) die "fingerprint on|off|sudo-on|sudo-off|status";;
 	esac
 }
+# One-tap backup of the setup, to a folder he picks (never uploaded): the EFI (with his serial numbers), the graphics
+# driver in /Library and the drive's tools, with RESTORE.txt. "restore-backup <folder>" puts them back.
+backup_setup() {   # <destination folder>
+	local dest=${1:?destination folder} out
+	[ -d "$dest" ] || die "no folder $dest"
+	out="$dest/ClawMac-backup-$(date +%Y%m%d-%H%M%S)"
+	mkdir -p "$out/Library/Extensions" "$out/Library/GPUBundles" || die "can't write to $dest"
+	efi_mount
+	ditto "$MNT/EFI" "$out/EFI" || { efi_unmount; rm -rf "$out"; die "could not copy the EFI: no backup made"; }
+	efi_unmount
+	local k; for k in $KEXTS; do [ -d "/Library/Extensions/$k" ] && ditto "/Library/Extensions/$k" "$out/Library/Extensions/$k"; done
+	for k in NVMTLDriverLib.bundle nvmtl nvmtl-allow.txt; do [ -e "/Library/GPUBundles/$k" ] && ditto "/Library/GPUBundles/$k" "$out/Library/GPUBundles/$k"; done
+	ditto "$HERE" "$out/claw-gfx" 2>/dev/null || true
+	cp "$CLAWMAC_ROOT/claw-build.txt" "$out/" 2>/dev/null || true
+	cat > "$out/RESTORE.txt" <<TXT
+ClawMac backup, $(date '+%Y-%m-%d %H:%M'), build $(cat "$CLAWMAC_ROOT/claw-build.txt" 2>/dev/null || echo unknown).
+Holds: the drive's EFI folder (OpenCore, its settings and YOUR SERIAL NUMBERS: keep it private, don't upload it),
+the graphics driver from /Library (IntelXeFB, NMXAccel, NMXAGDC, the Metal libraries) and the drive's tools.
+Restore in macOS: Terminal, then
+  sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh restore-backup "<this folder>"
+and restart. If macOS doesn't start: in Windows, copy this folder's EFI over the drive's EFI partition (ClawMacSetup's
+Safe mode also gets you to a desktop).
+TXT
+	(cd "$out" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
+	ok "backup in $out ($(du -sh "$out" | cut -f1)); it holds your serial numbers, so keep it private"
+}
+restore_backup() {   # <ClawMac-backup folder>
+	local b=${1:?backup folder} k
+	[ -d "$b/EFI/OC" ] && [ -f "$b/SHA256SUMS" ] || die "$b is not a ClawMac backup"
+	(cd "$b" && shasum -a 256 -c --quiet SHA256SUMS) || die "the backup's files are damaged: nothing changed"
+	efi_restore "$b"
+	for k in $KEXTS; do [ -d "$b/Library/Extensions/$k" ] && { rm -rf "/Library/Extensions/$k"; ditto "$b/Library/Extensions/$k" "/Library/Extensions/$k"; chown -R root:wheel "/Library/Extensions/$k"; }; done
+	for k in NVMTLDriverLib.bundle nvmtl nvmtl-allow.txt; do [ -e "$b/Library/GPUBundles/$k" ] && { rm -rf "/Library/GPUBundles/$k"; ditto "$b/Library/GPUBundles/$k" "/Library/GPUBundles/$k"; }; done
+	[ -n "${CLAW_EFI_DIR:-}" ] || aux_kc || warn "kernel extension collection not rebuilt"
+	ok "restored from $b: restart the Claw"
+}
 efi_restore() {   # [backup folder]: the newest efi-backups entry back onto the EFI
 	local bk=${1:-}
 	# Undo means the last update: the backups taken before an AirDrop switch are left out (that switch undoes itself)
@@ -901,6 +937,8 @@ apply-update) need_root; apply_update "${POS:?update folder}";;
 airdrop) [ "${POS:-status}" = status ] || need_root; airdrop "${POS:-status}";;
 fingerprint) [ "${POS:-status}" = status ] || need_root; fingerprint "${POS:-status}";;
 sdcard) [ "${POS:-status}" = status ] || need_root; sdcard "${POS:-status}";;
+backup) need_root; backup_setup "${POS:?destination folder}";;
+restore-backup) need_root; restore_backup "${POS:?backup folder}";;
 efi-restore) need_root; efi_restore "$POS";;
 gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist
