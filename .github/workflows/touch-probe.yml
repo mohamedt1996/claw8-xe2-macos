@@ -299,7 +299,8 @@ jobs:
           # a CLAWMAC partition that macOS has not mounted (as before a login), with no claw-gfx folder on it
           hdiutil create -size 64m -fs MS-DOS -volname CLAWMAC -layout MBRSPUD "$t/cm.dmg" >/dev/null
           dev=$(hdiutil attach -nomount "$t/cm.dmg" | awk 'NR==1{print $1}'); diskutil list "$dev"
-          [ ! -d /Volumes/CLAWMAC ]
+          sleep 3; diskutil unmountDisk "$dev" >/dev/null 2>&1 || true; sleep 2   # a logged-in runner auto-mounts it
+          [ ! -d /Volumes/CLAWMAC ] || { echo "CLAWMAC still mounted before the job"; mount | grep CLAWMAC; exit 1; }
           # a report script that hangs must not stop the check
           printf 'sleep 600\n' | sudo tee /usr/local/share/claw/usb-report.command >/dev/null
           start=$(date +%s)
