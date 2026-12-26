@@ -650,7 +650,7 @@ struct TouchLogic {
 /// CI: the sequences his Claw produces, from the upstream driver's timing
 func touchSelfTest() -> Int32 {
     var fails = 0
-    func check(_ name: String, _ steps: [(TouchEv, Double, CGFloat, CGFloat)], _ want: (Set<String>) -> Bool, enabled: Bool = true, touch: Bool = true) {
+    func check(_ name: String, _ steps: [(TouchEv, Double, CGFloat, CGFloat)], enabled: Bool = true, touch: Bool = true, _ want: (Set<String>) -> Bool) {
         var l = TouchLogic(); l.enabled = enabled
         var seen = Set<String>()
         for (ev, t, x, y) in steps {
