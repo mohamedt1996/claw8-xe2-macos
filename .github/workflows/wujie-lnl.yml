@@ -673,7 +673,6 @@ jobs:
         run: |
           set -euo pipefail
           chk() { "$@" || { echo "::error::check failed: $*"; exit 1; }; }
-          G="sudo env CLAW_RECLAIM_POWER_OK=1 bash wujie-lnl/claw-wujie-gfx.sh reclaim"
           hdiutil create -size 8g -type SPARSE -layout NONE -o "$RUNNER_TEMP/claw" >/dev/null
           D=$(hdiutil attach -nomount "$RUNNER_TEMP/claw.sparseimage" | head -1 | awk '{print $1}')
           diskutil partitionDisk "$D" GPT ExFAT CLAWMAC 500M APFS MACOS 3G ExFAT MACINSTALL R
@@ -681,13 +680,11 @@ jobs:
           S=$(diskutil list "$D" | awk '/Apple_APFS/{print $NF}' | head -1)
           C=$(diskutil list | awk -v s="$S" '$0 ~ "Physical Store " s {print prev} {prev=$0}' | head -1)
           echo "store $S container $C"
-          diskutil list -plist "$D" > "$RUNNER_TEMP/l.plist"; plutil -extract AllDisksAndPartitions.0.Partitions.3.VolumeName raw -o - "$RUNNER_TEMP/l.plist" || plutil -p "$RUNNER_TEMP/l.plist" | head -60
-          diskutil info -plist "$S" > "$RUNNER_TEMP/i.plist"; plutil -extract ParentWholeDisk raw -o - "$RUNNER_TEMP/i.plist"; plutil -extract PartitionMapPartitionOffset raw -o - "$RUNNER_TEMP/i.plist" || true
           size() { diskutil info -plist "$S" | plutil -extract TotalSize raw -o - -; }
           s0=$(size)
           M=$(diskutil info -plist "$(diskutil list "$D" | awk '/MACINSTALL/{print $NF}')" | plutil -extract MountPoint raw -o - -)
           mkfile -n 50m "$M/InstallAssistant.pkg"; touch "$M/.DS_Store"; echo x > "$M/my-notes.txt"
-          export CLAW_RECLAIM_STORE=$S
+          G="sudo env CLAW_RECLAIM_POWER_OK=1 CLAW_RECLAIM_STORE=$S bash wujie-lnl/claw-wujie-gfx.sh reclaim"   # sudo drops exported variables
           $G status | tee st1.log; chk grep -q 'MACINSTALL' st1.log; chk grep -q 'other files' st1.log
           if $G run > r1.log 2>&1; then echo "::error::ran with a file of his in MACINSTALL"; cat r1.log; exit 1; fi
           cat r1.log; chk grep -q 'nothing changed' r1.log; chk test "$(size)" = "$s0"
