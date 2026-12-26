@@ -904,7 +904,7 @@ func gestureSelfTest() -> Int {
         let ok = got == want; if !ok { fails += 1 }
         print("gesture \(ok ? "ok" : "FAIL"): \(name) \(got)")
     }
-    run("pinch out", [[(0.4, 0.5), (0.6, 0.5)], [(0.35, 0.5), (0.65, 0.5)], [(0.3, 0.5), (0.7, 0.5)]], [.zoomIn])
+    run("pinch out", [[(0.4, 0.5), (0.6, 0.5)], [(0.35, 0.5), (0.65, 0.5)], [(0.3, 0.5), (0.7, 0.5)]], [.zoomIn, .zoomIn])   // keeps zooming as the fingers spread
     run("pinch in", [[(0.3, 0.5), (0.7, 0.5)], [(0.4, 0.5), (0.6, 0.5)]], [.zoomOut])
     run("two fingers still", [[(0.4, 0.5), (0.6, 0.5)], [(0.41, 0.5), (0.6, 0.5)]], [])
     run("three up once", [[(0.4, 0.8), (0.5, 0.8), (0.6, 0.8)], [(0.4, 0.6), (0.5, 0.6), (0.6, 0.6)], [(0.4, 0.3), (0.5, 0.3), (0.6, 0.3)]], [.missionControl])
