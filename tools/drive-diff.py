@@ -76,9 +76,9 @@ for r in sorted(set(fa) | set(fb)):
         if not out:
             continue
         msg = "differs: %s\n      " % r + "\n      ".join(out[:40])
-    elif loose and r.endswith("ClawModes.txt") and [l for l in open(fa[r]).read().replace("\r", "").splitlines() if not l.startswith(MODE_LINES)] == \
-            [l for l in open(fb[r]).read().replace("\r", "").splitlines() if not l.startswith(MODE_LINES)]:
-        continue
+    elif loose and r.endswith("ClawModes.txt") and sorted(l for l in open(fa[r]).read().replace("\r", "").splitlines() if l.strip() and not l.startswith(MODE_LINES)) == \
+            sorted(l for l in open(fb[r]).read().replace("\r", "").splitlines() if l.strip() and not l.startswith(MODE_LINES)):
+        continue   # key=value lines: their order doesn't matter (an update adds new kext lines at the end)
     else:
         msg = "differs: %s" % r
         try:
