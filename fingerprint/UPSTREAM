@@ -1,4 +1,8 @@
 # Fingerprint (test): NativeTouchID by lzhoang2801 (BSD-3-Clause), built in CI without its lock-screen keybag cache
 NTID_URL=https://github.com/lzhoang2801/NativeTouchID
 NTID_COMMIT=66f27aaa73efe59d89ecb5b3184b353a89b340c4
-# Lilu: the SDK of the newest acidanthera release; the drive runs Lilu 1.7.3
+# pinned build tools, so the tested build is the one that ships (the drive runs Lilu 1.7.3, compatible from 1.2.0)
+LILU_SDK_URL=https://github.com/acidanthera/Lilu/releases/download/1.7.2/Lilu-1.7.2-DEBUG.zip
+LILU_SDK_SHA256=e95df95d82e8b151047abf359ecd9c853755c59293e19dfcc3907da8fbd8cf89
+MKSDK_URL=https://github.com/acidanthera/MacKernelSDK
+MKSDK_COMMIT=3f750085caa17ec3a7880f11c11bf4f48cd6a164

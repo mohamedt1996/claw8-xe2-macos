@@ -21,11 +21,10 @@ jobs:
           git init -q ntid && git -C ntid fetch -q --depth 1 "$NTID_URL" "$NTID_COMMIT" && git -C ntid checkout -q FETCH_HEAD
           git -C ntid submodule update --init --depth 1 || true
           test "$(git -C ntid rev-parse HEAD)" = "$NTID_COMMIT"
-          # the SDK of the newest Lilu release (headers and libraries; the drive's Lilu is 1.7.3, compatible from 1.2.0)
-          url=$(gh api repos/acidanthera/Lilu/releases/latest --jq '.assets[] | select(.name | endswith("-DEBUG.zip")) | .browser_download_url')
-          echo "Lilu SDK: $url"; echo "$url" > lilu.txt; curl -fsSL -o lilu.zip "$url"
+          curl -fsSL -o lilu.zip "$LILU_SDK_URL"; echo "$LILU_SDK_SHA256  lilu.zip" | shasum -a 256 -c
+          echo "$LILU_SDK_URL" > lilu.txt
           unzip -q lilu.zip -d lilu && cp -R lilu/Lilu.kext ntid/Lilu.kext
-          git clone -q --depth 1 https://github.com/acidanthera/MacKernelSDK ntid/MacKernelSDK
+          git init -q ntid/MacKernelSDK && git -C ntid/MacKernelSDK fetch -q --depth 1 "$MKSDK_URL" "$MKSDK_COMMIT" && git -C ntid/MacKernelSDK checkout -q FETCH_HEAD
           python3 fingerprint/patch-no-keybag-cache.py ntid
       - name: Build
         run: |
@@ -54,3 +53,44 @@ jobs:
         with:
           name: ClawMac-fingerprint-${{ github.sha }}
           path: out/ClawMac-fingerprint.zip
+  onoff:
+    # the switch on a test drive: on (kext, EFI entry, daemon), sudo on, then off leaves nothing behind
+    needs: build
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClawMac-fingerprint-${{ github.sha }}
+      - name: On, then off
+        run: |
+          set -euo pipefail
+          chk() { "$@" || { echo "::error::check failed: $*"; exit 1; }; }
+          D=$RUNNER_TEMP/clawmac; mkdir -p "$D/EFI/OC/Kexts/Lilu.kext/Contents/MacOS" "$D/claw-gfx" "$D/efi-backups"
+          C=$D/EFI/OC/config.plist
+          plutil -create xml1 "$C"
+          plutil -insert Kernel -dictionary "$C"; plutil -insert Kernel.Add -array "$C"
+          plutil -insert Kernel.Add.0 -dictionary "$C"
+          plutil -insert Kernel.Add.0.BundlePath -string Lilu.kext "$C"; plutil -insert Kernel.Add.0.Enabled -bool true "$C"
+          plutil -insert NVRAM -dictionary "$C"; plutil -insert NVRAM.Add -dictionary "$C"
+          printf 'base=-v\naccel=x\nextra=\nladder=done:1\n' > "$D/EFI/OC/ClawModes.txt"
+          cp wujie-lnl/claw-wujie-gfx.sh "$D/claw-gfx/"
+          (cd "$D/claw-gfx" && ditto -x -k "$GITHUB_WORKSPACE/ClawMac-fingerprint.zip" . && mv ClawMac-fingerprint fingerprint)
+          ditto "$D/EFI" "$RUNNER_TEMP/efi0"
+          test ! -e /etc/pam.d/sudo_local || { echo "runner has a sudo_local already"; cat /etc/pam.d/sudo_local; }
+          G="sudo env CLAW_CLAWMAC=$D CLAW_EFI_DIR=$D bash $D/claw-gfx/claw-wujie-gfx.sh"
+          $G fingerprint on | tee on.log
+          chk test -f "$D/EFI/OC/Kexts/NativeTouchID.kext/Contents/MacOS/NativeTouchID"
+          chk test "$(plutil -extract Kernel.Add.1.BundlePath raw "$C")" = NativeTouchID.kext
+          chk test -x /usr/local/libexec/ntidd; chk test -x /usr/local/bin/ntidctl; chk test -f /Library/LaunchDaemons/com.lzhoang2801.ntidd.plist
+          chk grep -q 'keeps nothing made from it' on.log
+          $G fingerprint sudo-on; chk grep -q pam_tid.so /etc/pam.d/sudo_local
+          $G fingerprint status || true
+          $G fingerprint off | tee off.log
+          for f in /usr/local/libexec/ntidd /usr/local/bin/ntidctl /Library/LaunchDaemons/com.lzhoang2801.ntidd.plist /var/db/NativeTouchID \
+                   /etc/pam.d/sudo_local /usr/local/share/claw/fingerprint-on /usr/local/share/claw/fingerprint-sudo-local \
+                   "$D/EFI/OC/Kexts/NativeTouchID.kext"; do chk test ! -e "$f"; done
+          if sudo launchctl print system/com.lzhoang2801.ntidd >/dev/null 2>&1; then echo "::error::daemon still loaded"; exit 1; fi
+          python3 tools/drive-diff.py "$D/EFI" "$RUNNER_TEMP/efi0" 'OC/config.plist.bak-*'
+          ls "$D/efi-backups"
+          echo "RESULT: fingerprint on, sudo on, off: nothing left (kext, EFI entry, daemon, ntidctl, state, sudo_local)"
