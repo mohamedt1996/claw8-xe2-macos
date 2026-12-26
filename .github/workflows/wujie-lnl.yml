@@ -123,13 +123,11 @@ jobs:
           set -euo pipefail
           git init -q wujie; git -C wujie fetch -q --depth 1 "$WUJIE_URL" "$WUJIE_COMMIT"; git -C wujie checkout -q FETCH_HEAD
           mkdir -p ibtfw
-          lfw() {   # linux-firmware's upstream (GitLab), then kernel.org
-            curl -sfL --retry 3 -o "$2" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/$1" ||
-              curl -sfL --retry 3 -o "$2" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$1"
-          }
-          for f in iml.sfi usb.sfi usb.ddc; do lfw "intel/ibt-0190-0291-$f" "ibtfw/ibt-0190-0291-$f"; done
-          lfw LICENCE.ibt_firmware ibtfw/LICENCE.ibt_firmware
-          shasum -a 256 ibtfw/* | tee ibtfw/SHA256.txt
+          # the firmware is kept in the repository (third_party/linux-firmware, with its licence): the firmware
+          # sites limit downloads
+          mkdir -p ibtfw && cp third_party/linux-firmware/intel/ibt-0190-0291-* third_party/linux-firmware/LICENCE.ibt-firmware ibtfw/
+          (cd third_party/linux-firmware && shasum -a 256 -c SHA256.txt)
+          cp third_party/linux-firmware/SHA256.txt ibtfw/SHA256.txt
           python3 -m pip install -q zopfli 2>/dev/null || python3 -m pip install -q --break-system-packages zopfli || python3 -m pip install -q --user zopfli
           python3 tools/patch-ibt-blazari.py wujie/EFI/OC/Kexts/IntelBluetoothFirmware.kext ibtfw ibt-patched/IntelBluetoothFirmware.kext
           strings ibt-patched/IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware | grep -c 'ibt-0190-0291'
@@ -156,7 +154,7 @@ jobs:
             clawkeyboard/build/ClawKeyboard.app out/x/
           if [ -d ibt-patched/IntelBluetoothFirmware.kext ]; then
             cp -R ibt-patched/IntelBluetoothFirmware.kext out/x/; cp ibtfw/SHA256.txt out/x/ibt-0190-0291-SHA256.txt
-            cp ibtfw/LICENCE.ibt_firmware out/x/
+            cp ibtfw/LICENCE.ibt-firmware out/x/
             cp wujie/LICENSES/* out/x/ 2>/dev/null || true
           fi
           cp eric/LICENSE out/x/AirportItlwm-LICENSE.txt; cp eric/iwlwifi-firmware-license out/x/iwlwifi-firmware-license.txt
