@@ -547,6 +547,279 @@ extension NSColor {
     }
 }
 
+// MARK: touch: drag to scroll
+// The touchscreen (VoodooI2C) moves the pointer to the finger, clicks on lift after a tap, sends a right click after a
+// 0.5 s hold, and holds the left button once the finger leaves a small zone around where it landed (upstream
+// VoodooI2CTouchscreenHIDEventDriver). Its events are digitizer points (mouse event subtype "tablet point"), unlike a
+// mouse or ClawKeyboard's stick pointer. Here, with "Touch: drag to scroll" on:
+//  - a finger that starts moving within 0.3 s of landing scrolls what is under it, and glides on after a flick;
+//  - a finger held still 0.3 s or more, then moved, drags (scroll bars, sliders, windows, files, text), and the press
+//    is made where the finger landed, not where the pointer had followed it to (his Dec 26 note: drag started beside
+//    the file);
+//  - after the 0.5 s right click, moving the finger closes that menu and drags from where the finger landed;
+//  - taps, double taps, hold and lift (right click) and two-finger gestures pass unchanged, and so does anything
+//    over ClawKeyboard's own windows. TouchLogic is the decision part, tested by `ClawKeyboard --test-touch` in CI.
+enum TouchEv { case moved, leftDown, leftDragged, leftUp, rightDown, rightUp }
+enum TouchAct: Equatable {
+    case pass, swallow
+    case passAt(CGPoint)                 // the event, moved to this point (and the pointer with it)
+    case scroll(Double, Double, Int64)   // dx, dy, phase: 1 began, 2 changed, 4 ended
+    case glide(Double, Double)           // flick speed, points per second
+    case stopGlide
+    case replayClick                     // the held press and this release, as they came (a tap)
+    case left(Int, CGPoint)              // our own left button: 0 down, 1 dragged, 2 up
+    case escape                          // closes the right-click menu
+    case log(String)
+}
+struct TouchLogic {
+    enum Mode { case idle, pending, scroll, drag, menu, menuDrag }
+    var enabled = true
+    var fingerDown = false
+    var start = CGPoint.zero, last = CGPoint.zero, lastMove = CGPoint.zero
+    var touchDown = 0.0, lastTouch = 0.0, lastT = 0.0
+    var vx = 0.0, vy = 0.0
+    var mode = Mode.idle
+    static let scrollWithin = 0.30, slop = 4.0, menuMove = 12.0, stale = 10.0
+
+    mutating func feed(_ ev: TouchEv, touch: Bool, at p: CGPoint, t: Double, overOwn: Bool = false) -> [TouchAct] {
+        guard touch, enabled else { return [.pass] }
+        if fingerDown && t - lastTouch > TouchLogic.stale { fingerDown = false; mode = .idle }
+        defer { lastTouch = t }
+        switch ev {
+        case .moved:
+            // after the right click no button is down, so a lift shows only as a long pause or a jump to a new place
+            if mode == .menu && (t - lastTouch > 2.0 || hypot(p.x - lastMove.x, p.y - lastMove.y) > 80) { fingerDown = false; mode = .idle }
+            lastMove = p
+            if !fingerDown {
+                fingerDown = true; start = p; touchDown = t; mode = .idle
+                return [.stopGlide, .pass]
+            }
+            if mode == .menu && hypot(p.x - start.x, p.y - start.y) > TouchLogic.menuMove {
+                mode = .menuDrag
+                return [.escape, .left(0, start), .left(1, p), .swallow, .log("touch: drag after the right click, from where the finger landed")]
+            }
+            if mode == .menuDrag { return [.left(1, p), .swallow] }
+            return [.pass]
+        case .rightDown:
+            if fingerDown && mode == .idle { mode = .menu }
+            return [.pass]
+        case .rightUp:
+            return [.pass]
+        case .leftDown:
+            if mode == .menu || mode == .menuDrag { return [.swallow] }          // the driver's click on lift
+            if overOwn || !fingerDown { mode = .drag; return [.pass] }
+            if t - touchDown < TouchLogic.scrollWithin {
+                mode = .pending; last = p; lastT = t; vx = 0; vy = 0
+                return [.swallow]
+            }
+            mode = .drag
+            let d = hypot(p.x - start.x, p.y - start.y)
+            return [.passAt(start), .log(String(format: "touch: drag pressed where the finger landed, %.0f pt from the pointer", d))]
+        case .leftDragged:
+            switch mode {
+            case .pending:
+                if hypot(p.x - last.x, p.y - last.y) < TouchLogic.slop { return [.swallow] }
+                mode = .scroll
+                let dx = Double(p.x - last.x), dy = Double(p.y - last.y), dt = max(t - lastT, 0.001)
+                vx = dx / dt; vy = dy / dt; last = p; lastT = t
+                return [.scroll(0, 0, 1), .scroll(dx, dy, 2), .swallow]
+            case .scroll:
+                let dx = Double(p.x - last.x), dy = Double(p.y - last.y), dt = max(t - lastT, 0.001)
+                vx = 0.6 * dx / dt + 0.4 * vx; vy = 0.6 * dy / dt + 0.4 * vy; last = p; lastT = t
+                return [.scroll(dx, dy, 2), .swallow]
+            case .menuDrag: return [.left(1, p), .swallow]
+            default: return [.pass]
+            }
+        case .leftUp:
+            let m = mode
+            fingerDown = false; mode = .idle
+            switch m {
+            case .pending: return [.replayClick, .swallow]
+            case .scroll:
+                var a: [TouchAct] = [.scroll(0, 0, 4), .swallow]
+                if t - lastT < 0.08 && hypot(vx, vy) > 150 { a.insert(.glide(vx, vy), at: 1) }
+                return a
+            case .menu: return [.swallow]
+            case .menuDrag: return [.left(2, p), .swallow]
+            default: return [.pass]
+            }
+        }
+    }
+}
+
+/// CI: the sequences his Claw produces, from the upstream driver's timing
+func touchSelfTest() -> Int32 {
+    var fails = 0
+    func check(_ name: String, _ steps: [(TouchEv, Double, CGFloat, CGFloat)], _ want: (Set<String>) -> Bool, enabled: Bool = true, touch: Bool = true) {
+        var l = TouchLogic(); l.enabled = enabled
+        var seen = Set<String>()
+        for (ev, t, x, y) in steps {
+            for a in l.feed(ev, touch: touch, at: CGPoint(x: x, y: y), t: t) {
+                switch a {
+                case .pass: seen.insert("pass")
+                case .swallow: seen.insert("swallow")
+                case .passAt(let p): seen.insert("passAt \(Int(p.x)),\(Int(p.y))")
+                case .scroll(_, let dy, let ph): seen.insert("scroll\(ph)"); if ph == 2 && dy > 0 { seen.insert("scrollDown") }
+                case .glide: seen.insert("glide")
+                case .stopGlide: break
+                case .replayClick: seen.insert("click")
+                case .left(let k, let p): seen.insert("left\(k) \(Int(p.x)),\(Int(p.y))")
+                case .escape: seen.insert("escape")
+                case .log: break
+                }
+            }
+        }
+        let ok = want(seen)
+        print((ok ? "ok    " : "FAIL  ") + name + ": " + seen.sorted().joined(separator: ", "))
+        if !ok { fails += 1 }
+    }
+    // quick drag: lands at (100,100), moves down; the driver presses ~50 ms after leaving its zone
+    check("quick drag scrolls (and glides)", [(.moved, 0, 100, 100), (.moved, 0.05, 100, 110), (.moved, 0.08, 100, 130),
+        (.leftDown, 0.13, 100, 130), (.leftDragged, 0.15, 100, 160), (.leftDragged, 0.17, 100, 200), (.leftUp, 0.18, 100, 200)]) {
+        $0.contains("scroll1") && $0.contains("scrollDown") && $0.contains("scroll4") && $0.contains("glide") && !$0.contains("click") }
+    // silent hold: one event when the finger lands, nothing for 0.4 s, then it moves
+    check("silent hold then move drags from where it landed", [(.moved, 0, 300, 300), (.moved, 0.40, 300, 320), (.moved, 0.42, 300, 340),
+        (.leftDown, 0.47, 300, 340), (.leftDragged, 0.50, 300, 380), (.leftUp, 0.60, 300, 380)]) {
+        $0.contains("passAt 300,300") && !$0.contains("scroll1") }
+    // 0.7 s hold: the driver's right click at 0.5 s, then a move only hovers, and it clicks on lift
+    check("0.7 s hold then move drags", [(.moved, 0, 500, 500), (.rightDown, 0.5, 500, 500), (.rightUp, 0.52, 500, 500),
+        (.moved, 0.7, 500, 520), (.moved, 0.75, 500, 560), (.leftDown, 0.9, 500, 560), (.leftUp, 0.91, 500, 560)]) {
+        $0.contains("escape") && $0.contains("left0 500,500") && $0.contains("left1 500,560") && $0.contains("left2 500,560") }
+    check("hold, right click, silent 1 s, then move drags", [(.moved, 0, 500, 500), (.rightDown, 0.5, 500, 500), (.rightUp, 0.52, 500, 500),
+        (.moved, 1.5, 500, 520), (.moved, 1.55, 500, 560), (.leftDown, 1.7, 500, 560), (.leftUp, 1.71, 500, 560)]) {
+        $0.contains("escape") && $0.contains("left0 500,500") && $0.contains("left2 500,560") }
+    check("after a right click, a new touch elsewhere is a new touch", [(.moved, 0, 500, 500), (.rightDown, 0.5, 500, 500), (.rightUp, 0.52, 500, 500),
+        (.moved, 1.0, 900, 100), (.leftDown, 1.13, 900, 100), (.leftUp, 1.14, 900, 100)]) { $0.contains("click") && !$0.contains("escape") }
+    check("hold and lift is a right click", [(.moved, 0, 50, 50), (.rightDown, 0.5, 50, 50), (.rightUp, 0.52, 50, 50)]) {
+        !$0.contains("escape") && !$0.contains("swallow") }
+    // tap: lift after 0.08 s, the driver clicks 50 ms later (inside the 0.3 s window: held, then given back)
+    check("tap clicks", [(.moved, 0, 10, 10), (.leftDown, 0.13, 10, 10), (.leftUp, 0.14, 10, 10)]) { $0.contains("click") && !$0.contains("scroll1") }
+    check("double tap clicks twice", [(.moved, 0, 10, 10), (.leftDown, 0.13, 10, 10), (.leftUp, 0.14, 10, 10),
+        (.moved, 0.25, 10, 10), (.leftDown, 0.33, 10, 10), (.leftUp, 0.34, 10, 10)]) { $0.contains("click") && !$0.contains("scroll1") }
+    check("slow tap passes", [(.moved, 0, 10, 10), (.leftDown, 0.45, 10, 10), (.leftUp, 0.46, 10, 10)]) { $0.contains("passAt 10,10") && !$0.contains("click") }
+    check("two fingers and mouse events pass", [(.moved, 0, 1, 1), (.leftDown, 0.1, 1, 1), (.leftDragged, 0.2, 1, 50), (.leftUp, 0.3, 1, 50)], touch: false) {
+        $0 == ["pass"] }
+    check("off: today's behaviour", [(.moved, 0, 1, 1), (.leftDown, 0.1, 1, 1), (.leftDragged, 0.2, 1, 50), (.leftUp, 0.3, 1, 50)], enabled: false) {
+        $0 == ["pass"] }
+    return fails == 0 ? 0 : 1
+}
+
+final class TouchScroll {
+    private var tap: CFMachPort?
+    private var logic = TouchLogic()
+    private var heldDown: CGEvent?
+    private var glideTimer: Timer?
+    private var gx = 0.0, gy = 0.0, lastLoc = CGPoint.zero
+    private var loggedSubtypes = 0
+    var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "touchScroll") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "touchScroll"); logic.enabled = newValue }
+    }
+    static let phaseField = CGEventField(rawValue: 99)!      // kCGScrollWheelEventScrollPhase
+    static let momentumField = CGEventField(rawValue: 123)!  // kCGScrollWheelEventMomentumPhase
+
+    func start() {
+        guard tap == nil else { return }
+        logic.enabled = enabled
+        var mask: CGEventMask = 0
+        for ty in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .rightMouseUp] { mask |= 1 << ty.rawValue }
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
+                                callback: { _, type, event, info in
+                                    let t = Unmanaged<TouchScroll>.fromOpaque(info!).takeUnretainedValue()
+                                    return t.handle(type, event)
+                                }, userInfo: me)
+        guard let tap = tap else { clawLog("touch scroll: no event tap (Accessibility permission off?)"); return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0), .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        clawLog("touch scroll: event tap on")
+    }
+
+    private func overOwnWindow(_ p: CGPoint) -> Bool {
+        let h = NSScreen.screens.first?.frame.height ?? 0
+        let q = NSPoint(x: p.x, y: h - p.y)
+        return NSApp.windows.contains { $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(q) }
+    }
+
+    func handle(_ type: CGEventType, _ e: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }
+            return Unmanaged.passUnretained(e)
+        }
+        if e.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid()) { return Unmanaged.passUnretained(e) }
+        let sub = e.getIntegerValueField(.mouseEventSubtype)
+        if loggedSubtypes < 6 && (type == .leftMouseDown || type == .mouseMoved) {
+            loggedSubtypes += 1; clawLog("touch scroll: \(type == .leftMouseDown ? "press" : "move") event subtype \(sub) (1 = touch)")
+        }
+        let ev: TouchEv
+        switch type {
+        case .mouseMoved: ev = .moved
+        case .leftMouseDown: ev = .leftDown
+        case .leftMouseDragged: ev = .leftDragged
+        case .leftMouseUp: ev = .leftUp
+        case .rightMouseDown: ev = .rightDown
+        case .rightMouseUp: ev = .rightUp
+        default: return Unmanaged.passUnretained(e)
+        }
+        let touch = sub == Int64(CGEventMouseSubtype.tabletPoint.rawValue)
+        let p = e.location
+        let own = (ev == .leftDown) && touch && overOwnWindow(p)
+        var out: Unmanaged<CGEvent>? = Unmanaged.passUnretained(e)
+        for a in logic.feed(ev, touch: touch, at: p, t: ProcessInfo.processInfo.systemUptime, overOwn: own) {
+            switch a {
+            case .pass: break
+            case .swallow: out = nil
+            case .passAt(let q): CGWarpMouseCursorPosition(q); e.location = q
+            case .scroll(let dx, let dy, let ph): lastLoc = p; postScroll(dx, dy, phase: ph, momentum: 0)
+            case .glide(let x, let y): startGlide(x, y)
+            case .stopGlide: stopGlide()
+            case .replayClick:
+                if let d = heldDown { d.post(tap: .cgSessionEventTap) }
+                e.copy()?.post(tap: .cgSessionEventTap)
+            case .left(let k, let q):
+                let ty: CGEventType = k == 0 ? .leftMouseDown : k == 1 ? .leftMouseDragged : .leftMouseUp
+                if k == 0 { CGWarpMouseCursorPosition(q) }
+                CGEvent(mouseEventSource: nil, mouseType: ty, mouseCursorPosition: q, mouseButton: .left)?.post(tap: .cgSessionEventTap)
+            case .escape:
+                for down in [true, false] { CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down)?.post(tap: .cgSessionEventTap) }
+            case .log(let s): clawLog(s)
+            }
+        }
+        if ev == .leftDown { heldDown = out == nil ? e.copy() : nil }
+        return out
+    }
+
+    private func postScroll(_ dx: Double, _ dy: Double, phase: Int64, momentum: Int64) {
+        guard let s = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                              wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0) else { return }
+        s.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        s.setIntegerValueField(TouchScroll.phaseField, value: phase)
+        s.setIntegerValueField(TouchScroll.momentumField, value: momentum)
+        s.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: dy)
+        s.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: dx)
+        s.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(dy.rounded()))
+        s.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(dx.rounded()))
+        s.location = lastLoc
+        s.post(tap: .cgSessionEventTap)
+    }
+    // glide after a flick: the speed falls off by 5% a frame at 60 Hz, as a phone's list does
+    private func startGlide(_ x: Double, _ y: Double) {
+        stopGlide()
+        gx = x; gy = y
+        var first = true
+        glideTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] t in
+            guard let self = self else { t.invalidate(); return }
+            self.gx *= 0.95; self.gy *= 0.95
+            if hypot(self.gx, self.gy) < 25 { self.postScroll(0, 0, phase: 0, momentum: 3); t.invalidate(); self.glideTimer = nil; return }
+            self.postScroll(self.gx / 60, self.gy / 60, phase: 0, momentum: first ? 1 : 2); first = false
+        }
+    }
+    private func stopGlide() {
+        if let g = glideTimer { g.invalidate(); glideTimer = nil; postScroll(0, 0, phase: 0, momentum: 3) }
+    }
+}
+let touchScroll = TouchScroll()
+
 // MARK: power button: screen off and on, as a Mac's short press
 // One press puts the screen to sleep (backlight fully off: the brightness helper sets the panel's PWM to 0 while the
 // display sleeps) and the next press, or a touch, wakes it. The Claw itself keeps running: real sleep is not
@@ -611,6 +884,8 @@ final class App: NSObject, NSApplicationDelegate {
     var mouseItem: NSMenuItem!
     var padItem: NSMenuItem!
     var powerItem: NSMenuItem!
+    var touchItem: NSMenuItem!
+    @objc func toggleTouchScroll() { touchScroll.enabled.toggle(); touchItem.state = touchScroll.enabled ? .on : .off; clawLog("touch scroll: \(touchScroll.enabled ? "on" : "off")") }
     @objc func togglePowerKey() { powerKey.enabled.toggle(); powerItem.state = powerKey.enabled ? .on : .off }
     var observer: AXObserver?
     var observedPid: pid_t = 0
@@ -652,6 +927,9 @@ final class App: NSObject, NSApplicationDelegate {
         padItem = m.addItem(withTitle: "Controller: gamepad (for games)", action: #selector(padGamepad), keyEquivalent: "")
         padItem.target = self
         m.addItem(withTitle: "Controller: MSI desktop mode (firmware)", action: #selector(padFirmwareDesktop), keyEquivalent: "").target = self
+        touchItem = m.addItem(withTitle: "Touch: drag to scroll (hold still first to drag)", action: #selector(toggleTouchScroll), keyEquivalent: "")
+        touchItem.target = self; touchItem.state = touchScroll.enabled ? .on : .off
+        touchScroll.start()
         powerItem = m.addItem(withTitle: "Power button turns the screen off and on", action: #selector(togglePowerKey), keyEquivalent: "")
         powerItem.target = self; powerItem.state = powerKey.enabled ? .on : .off
         powerKey.start()
@@ -677,6 +955,7 @@ final class App: NSObject, NSApplicationDelegate {
         }
 
         let hk = registerHotKey()
+        if CommandLine.arguments.contains("--test-touch") { exit(touchSelfTest()) }   // CI: touch decisions
         if CommandLine.arguments.contains("--check-hotkey") {     // CI: the hot key registers on this macOS
             print("hot key \(hotKeyCode): \(hk == noErr ? "registered" : "error \(hk)")"); exit(hk == noErr ? 0 : 1)
         }

@@ -105,6 +105,7 @@ jobs:
           codesign -v clawkeyboard/build/ClawKeyboard.app
           codesign -d -r- clawkeyboard/build/ClawKeyboard.app 2>&1 | tee /dev/stderr | grep -q 'designated => identifier "io.github.mohamedt1996.clawkeyboard"'
           perl -e 'alarm 60; exec @ARGV' clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard --check-hotkey   # quick-settings button (F16)
+          perl -e 'alarm 60; exec @ARGV' clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard --test-touch   # touch: scroll, drag, taps, right click
           clawpad/build/clawbright selftest || { echo "::error::clawbright limits"; exit 1; }
           clawpad/build/clawbright info || true   # no IntelXeFB on the runner: says so
           # lights: reports as Linux hid-msi, Handheld Daemon and Handheld Companion build them (firmware 0230: address 0x024a)
@@ -113,6 +114,8 @@ jobs:
           [ "$(CLAWPAD_DRY=0230 clawpad/build/clawpad light rainbow | wc -l | tr -d ' ')" = 4 ]
           CLAWPAD_DRY=0230 clawpad/build/clawpad light breathe rings=00FF00 | cut -c1-28 | grep -q '^0f00003c2101026e240002' || { echo "::error::second breathe frame not at 0x026e"; exit 1; }
           [ "$(CLAWPAD_DRY=0211 clawpad/build/clawpad light off | cut -c13-16)" = 01fa ] || { echo "::error::old firmware address"; exit 1; }
+          clawpad/build/clawpad status || true   # no controller on the runner: says ClawPad is not running
+          nm clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad | grep -q 'ClawPad11pointerTick' || { echo "::error::pointer mode missing"; exit 1; }
       - name: Probe Apple's images (recovery the tool downloads; full installers in Apple's catalog)
         continue-on-error: true
         run: |
