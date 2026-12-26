@@ -198,6 +198,14 @@ func setBootlog(_ on: Bool, password: String, log: @escaping (String) -> Void) -
         stdin: (password + "\n").data(using: .utf8), onLine: log).0
 }
 /// USB-C screen (test): the second framebuffer in accel mode; the first start with it is a trial the Claw checks itself.
+/// The installer's space back for macOS: "reclaim status" needs no password (it only reads and mounts MACINSTALL read-only)
+func reclaimStatus() -> (Int32, String) {
+    run("/bin/bash", [clawmac + "/claw-gfx/claw-wujie-gfx.sh", "reclaim", "status"])
+}
+func reclaimRun(password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" reclaim run", []),
+        stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
 func screen2Running() -> Bool {
     run("/usr/sbin/sysctl", ["-n", "kern.bootargs"]).1.split(whereSeparator: { $0 == " " || $0 == "\n" }).contains("-intelxefb_pipeb")
 }
@@ -224,6 +232,8 @@ func cli(_ a: [String]) -> Int32 {
             return installPayload(p, password: pw, log: say)
         case "--cli-undo":
             return undoLast(password: pw, log: say)
+        case "--cli-reclaim":
+            return reclaimRun(password: pw, log: say)
         case "--cli-screen2":
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-screen2 on|off"); return 2 }
             return setScreen2(a[1] == "on", password: pw, log: say)
@@ -240,7 +250,7 @@ func cli(_ a: [String]) -> Int32 {
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-airdrop on|off"); return 2 }
             return setAirdrop(a[1] == "on", password: pw, log: say)
         default:
-            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off (password on stdin)"); return 2
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim (password on stdin)"); return 2
         }
     } catch {
         print("NOT UPDATED: \(error)"); return 1
@@ -294,7 +304,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!
     var airdropWanted: Bool?, sdWanted: Bool?, logWanted: Bool?, screenWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
     var pwPanel: NSView!
@@ -324,7 +334,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         backupBtn = bigButton("Back up my setup…", self, #selector(backup))
         logBtn = bigButton("Boot messages: on", self, #selector(toggleBootlog))
         screenBtn = bigButton("USB-C screen (test): off", self, #selector(toggleScreen2))
+        reclaimBtn = bigButton("Give the installer's space to macOS…", self, #selector(reclaim))
         let row = NSStackView(views: [undoBtn, checkBtn]); row.distribution = .fillEqually; row.spacing = 16
+        // two to a row, so the window fits a 1280x800 screen
+        func pair(_ a: NSView, _ b: NSView) -> NSStackView { let r = NSStackView(views: [a, b]); r.distribution = .fillEqually; r.spacing = 16; return r }
+        let sw0 = pair(backupBtn, reclaimBtn), sw1 = pair(airdropBtn, sdBtn), sw2 = pair(screenBtn, logBtn)
         restartRow = NSStackView(views: [restartBtn, laterBtn]); restartRow.distribution = .fillEqually; restartRow.spacing = 16; restartRow.isHidden = true
         bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar; bar.isHidden = true
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -332,11 +346,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         logView.isEditable = false; logView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.autoresizingMask = [.width]; logView.textColor = .secondaryLabelColor; logView.backgroundColor = NSColor(white: 0.08, alpha: 1)
-        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, backupBtn, airdropBtn, sdBtn, screenBtn, logBtn, restartRow, scroll])
+        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, sw0, sw1, sw2, restartRow, scroll])
         mainStack.orientation = .vertical; mainStack.alignment = .leading; mainStack.spacing = 18
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(mainStack)
-        for v in [updateBtn!, row, backupBtn!, airdropBtn!, sdBtn!, screenBtn!, logBtn!, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
+        for v in [updateBtn!, row, sw0, sw1, sw2, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
         NSLayoutConstraint.activate([
             mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 36),
             mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -36),
@@ -366,7 +380,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
@@ -574,6 +588,36 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let rc = setBootlog(on, password: pw, log: self.log)
                 if rc == 0 { DispatchQueue.main.async { self.logWanted = on; self.restartRow.isHidden = false } }
                 self.setStatus(rc == 0 ? "Done: it takes effect at the next restart." : "Not changed (the reason is below).", rc == 0 ? .systemGreen : .systemRed)
+                self.setBusy(false)
+            }
+        }
+    }
+    @objc func reclaim() {
+        guard !busy else { return }
+        let (rc, out) = reclaimStatus()
+        let lines = out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard rc == 0, lines.contains(where: { $0.contains("MACINSTALL") || $0.contains("free space after macOS") }) else {
+            let a = NSAlert(); a.messageText = "Nothing to give back"
+            a.informativeText = lines.joined(separator: "\n").replacingOccurrences(of: "ok    ", with: "").replacingOccurrences(of: "note  ", with: "")
+            a.runModal(); return
+        }
+        let blocked = lines.contains { $0.contains("other files") }
+        let a = NSAlert()
+        a.messageText = blocked ? "MACINSTALL holds other files" : "Give the installer's space to macOS?"
+        a.informativeText = lines.map { $0.replacingOccurrences(of: "ok    ", with: "").replacingOccurrences(of: "warn  ", with: "")
+                                         .replacingOccurrences(of: "note  ", with: "") }.joined(separator: "\n")
+            + (blocked ? "\n\nMove those files off it first; nothing was changed."
+               : "\n\nThis removes MACINSTALL, the part with Apple's macOS installer, and adds its space to Macintosh HD. It is also your offline way to reinstall macOS: after this, a reinstall needs the download again. EFI, CLAWMAC and Macintosh HD stay as they are. Plug the Claw in first; it takes a few minutes.")
+        if !blocked { a.addButton(withTitle: "Give it to macOS") }
+        a.addButton(withTitle: blocked ? "OK" : "Cancel")
+        guard !blocked, a.runModal() == .alertFirstButtonReturn else { if blocked { a.runModal() }; return }
+        askPassword("Your Mac password, to change the drive's parts") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true); self.setStatus("Giving the installer's space to macOS…", .labelColor)
+            DispatchQueue.global().async {
+                let rc = reclaimRun(password: pw, log: self.log)
+                self.setStatus(rc == 0 ? "Done: Macintosh HD has the installer's space." : "Not finished: the line below says what state the drive is in.",
+                               rc == 0 ? .systemGreen : .systemRed)
                 self.setBusy(false)
             }
         }

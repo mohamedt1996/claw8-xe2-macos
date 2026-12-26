@@ -21,6 +21,8 @@
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #include <IOKit/IOKitLib.h>
+#include <IOKit/ps/IOPowerSources.h>
+#include <IOKit/ps/IOPSKeys.h>
 #include <CoreFoundation/CoreFoundation.h>
 #endif
 
@@ -257,6 +259,28 @@ static void apply(void) {
             int r = charge_set(atoi(line + 7));
             if (r == -2) snprintf(note, sizeof note, "no charge-limit driver (ClawPad.kext, update the drive)");
             else if (r) snprintf(note, sizeof note, "the charge limit was not changed");
+        } else if (!strcmp(line, "shutdown=critical")) {
+            // ClawKeyboard's safe shutdown, if macOS's own didn't happen: only when the battery says so itself
+            int pct = -1, ac = 1, chg = 0;
+            CFTypeRef info = IOPSCopyPowerSourcesInfo();
+            CFArrayRef list = info ? IOPSCopyPowerSourcesList(info) : NULL;
+            for (CFIndex i = 0; list && i < CFArrayGetCount(list); i++) {
+                CFDictionaryRef d = IOPSGetPowerSourceDescription(info, CFArrayGetValueAtIndex(list, i));
+                if (!d) continue;
+                CFStringRef t = CFDictionaryGetValue(d, CFSTR(kIOPSTypeKey));
+                if (!t || CFStringCompare(t, CFSTR(kIOPSInternalBatteryType), 0)) continue;
+                int cur = -1, mx = 100; CFNumberRef n;
+                if ((n = CFDictionaryGetValue(d, CFSTR(kIOPSCurrentCapacityKey)))) CFNumberGetValue(n, kCFNumberIntType, &cur);
+                if ((n = CFDictionaryGetValue(d, CFSTR(kIOPSMaxCapacityKey)))) CFNumberGetValue(n, kCFNumberIntType, &mx);
+                pct = mx > 0 && cur >= 0 ? cur * 100 / mx : -1;
+                CFStringRef st2 = CFDictionaryGetValue(d, CFSTR(kIOPSPowerSourceStateKey));
+                ac = st2 && !CFStringCompare(st2, CFSTR(kIOPSACPowerValue), 0);
+                CFBooleanRef c = CFDictionaryGetValue(d, CFSTR(kIOPSIsChargingKey)); chg = c && CFBooleanGetValue(c);
+            }
+            if (list) CFRelease(list);
+            if (info) CFRelease(info);
+            if (!ac && !chg && pct >= 0 && pct <= 5) { fan_auto(); sync(); execl("/sbin/shutdown", "shutdown", "-h", "now", (char *)NULL); }
+            snprintf(note, sizeof note, "safe shutdown refused: the battery reads %d %%%s", pct, ac ? ", plugged in" : "");
         } else if (!strcmp(line, "fan=auto")) {
             if (fan_auto()) snprintf(note, sizeof note, "the fans did not go back to automatic: see ClawPad in the USB report");
         } else if (!strncmp(line, "fancurve=", 9)) {
@@ -291,11 +315,12 @@ static int follow(void) {
     fan_start();
     struct sigaction sa = { 0 }; sa.sa_handler = on_stop; sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
     write_status("");
-    struct stat st; time_t last = 0; int tick = 0;
-    if (!lstat(REQ, &st)) last = st.st_mtime;   // a request from before a restart of the helper isn't applied again (a curve stays off)
+    struct stat st; long long last = 0; int tick = 0;
+#define STAMP(st) ((long long)(st).st_mtimespec.tv_sec * 1000000000LL + (st).st_mtimespec.tv_nsec + ((long long)(st).st_size << 40))
+    if (!lstat(REQ, &st)) last = STAMP(st);   // a request from before a restart of the helper isn't applied again (a curve stays off)
     for (;;) {
         if (stop_now) { fan_auto(); return 0; }   // the helper stops (shutdown, unload, update): the firmware's curve
-        if (!lstat(REQ, &st) && st.st_mtime != last) { last = st.st_mtime; apply(); }
+        if (!lstat(REQ, &st) && STAMP(st) != last) { last = STAMP(st); apply(); }
         else if (++tick % 3 == 0) { fan_refresh(); write_status(""); }   // temperature and fan speed for the quick panel
         sleep(1);
     }

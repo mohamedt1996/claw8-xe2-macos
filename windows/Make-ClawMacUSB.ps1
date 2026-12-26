@@ -351,6 +351,9 @@ function Add-OfflineInstaller {
             $files = @(Get-ChildItem -Force "$($mac.DriveLetter):\" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $sys -and $_.Name -notlike '._*' })
             if ($files.Count) { throw "The MACOS part holds files ($(@($files | Select-Object -First 5 | ForEach-Object Name) -join ', ')): nothing changed." }
             Ok "MACOS part is empty ($($mv.FileSystem), $([math]::Round($mac.Size / 1GB)) GB)"
+        } elseif (-not $inst -and "$($mac.GptType)" -match '7c3457ef-0000-11aa-aa11-00306543ecac') {
+            # macOS is installed and its space was given back (Claw Update): never recreate that part
+            throw "macOS is installed on this drive (APFS) and it has no MACINSTALL part: nothing changed. Reinstall from macOS, or make the drive again."
         } else {
             Warn "The MACOS part is not readable from Windows ($(if ($mv) { $mv.FileSystem } else { 'no Windows file system' }); the macOS installer may have erased it as APFS). Recreating it, as confirmed."
         }

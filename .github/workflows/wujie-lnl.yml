@@ -662,8 +662,47 @@ jobs:
           sudo launchctl print system/com.claw.brightness | head -12 || true
           echo "RESULT: Claw Update (app) from f753461's state kept boot-args (accel), ladder=done:1 and serials, backed up the EFI, put the BlazarI Bluetooth driver on, equals Windows Apply apart from the mode, is idempotent, refuses during a test, undo restores; AirDrop switch on/off changes only -itlawdl"
 
+  reclaim:
+    # the installer's space back for macOS, on a disk image laid out as the Claw's drive (EFI, CLAWMAC, MACOS as APFS,
+    # MACINSTALL): an unexpected file refuses, a failed resize leaves free space and a second run finishes it
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reclaim on a disk image
+        run: |
+          set -euo pipefail
+          chk() { "$@" || { echo "::error::check failed: $*"; exit 1; }; }
+          G="sudo env CLAW_RECLAIM_POWER_OK=1 bash wujie-lnl/claw-wujie-gfx.sh reclaim"
+          hdiutil create -size 8g -type SPARSE -layout NONE -o "$RUNNER_TEMP/claw" >/dev/null
+          D=$(hdiutil attach -nomount "$RUNNER_TEMP/claw.sparseimage" | head -1 | awk '{print $1}')
+          diskutil partitionDisk "$D" GPT ExFAT CLAWMAC 500M APFS MACOS 3G ExFAT MACINSTALL R
+          diskutil list "$D"
+          S=$(diskutil list "$D" | awk '/Apple_APFS/{print $NF}' | head -1)
+          C=$(diskutil list | awk -v s="$S" '$0 ~ "Physical Store " s {print prev} {prev=$0}' | head -1)
+          echo "store $S container $C"
+          size() { diskutil info -plist "$S" | plutil -extract TotalSize raw -o - -; }
+          s0=$(size)
+          M=$(diskutil info -plist "$(diskutil list "$D" | awk '/MACINSTALL/{print $NF}')" | plutil -extract MountPoint raw -o - -)
+          mkfile -n 50m "$M/InstallAssistant.pkg"; touch "$M/.DS_Store"; echo x > "$M/my-notes.txt"
+          export CLAW_RECLAIM_STORE=$S
+          $G status | tee st1.log; chk grep -q 'MACINSTALL' st1.log; chk grep -q 'other files' st1.log
+          if $G run > r1.log 2>&1; then echo "::error::ran with a file of his in MACINSTALL"; cat r1.log; exit 1; fi
+          cat r1.log; chk grep -q 'nothing changed' r1.log; chk test "$(size)" = "$s0"
+          rm "$M/my-notes.txt"
+          if sudo env CLAW_RECLAIM_POWER_OK=1 CLAW_RECLAIM_FAIL_RESIZE=1 CLAW_RECLAIM_STORE=$S bash wujie-lnl/claw-wujie-gfx.sh reclaim run > r2.log 2>&1; then echo "::error::a failed resize said ok"; exit 1; fi
+          cat r2.log; chk grep -q 'MACINSTALL removed' r2.log; chk grep -q "didn't grow" r2.log
+          diskutil list "$D"; chk sh -c '! diskutil list "$0" | grep -q MACINSTALL' "$D"
+          $G status | tee st2.log; chk grep -q 'free space after macOS' st2.log
+          $G run | tee r3.log; chk grep -q 'grew' r3.log
+          s1=$(size); echo "APFS part $s0 -> $s1"; chk test "$s1" -gt "$((s0 + 4000000000))"
+          $G run | tee r4.log; chk grep -q 'nothing to reclaim' r4.log
+          diskutil list "$D" | tee final.txt; chk grep -q CLAWMAC final.txt; chk grep -q EFI final.txt
+          diskutil apfs list | grep -A6 "$S" | head -20
+          hdiutil detach "$D" -force >/dev/null
+          echo "RESULT: unexpected file refused, failed resize left free space, second run grew APFS, third run did nothing"
   publish:
-    needs: [check, kexts, exe, mac-update]
+    needs: [check, kexts, exe, mac-update, reclaim]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/wujie-lnl')
     runs-on: ubuntu-24.04
     permissions:

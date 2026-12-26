@@ -34,7 +34,7 @@ CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
-POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog|screen2) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
@@ -749,6 +749,96 @@ airdrop() {   # on|off|status
 	echo "Restart the Claw to use it. With AirDrop on, Wi-Fi stays connected but can slow down during a transfer; if it drops, turn Wi-Fi off and on. 'airdrop off' (Claw Update) takes it out."
 	efi_unmount
 }
+# The installer's space back for macOS: MACINSTALL (Apple's full installer, put there by ClawMacSetup) is taken off
+# and macOS's APFS container grows into its space. Only when: MACINSTALL is on the same disk as the running macOS,
+# directly after its APFS part, holds nothing but Apple's installer, the disk's map verifies, and the Claw is plugged
+# in or above half charged. EFI, CLAWMAC and Macintosh HD stay as they are. A resize that fails leaves free space
+# after the APFS part (macOS runs as before): "reclaim run" again does only the resize.
+# CLAW_RECLAIM_STORE (tests): the APFS part to use in place of the running system's.
+RC_JUNK='^(\.fseventsd|\.Spotlight-V100|\.Trashes|\.TemporaryItems|\.DS_Store|\.DocumentRevisions-V100|\.VolumeIcon\.icns|\.apdisk|System Volume Information|\$RECYCLE\.BIN|\._.*)$'
+RC_OK='^(InstallAssistant\.pkg|InstallAssistant\.pkg\.part|InstallAssistant\.pkg\.download|Install macOS.*\.app)$'
+rc_plist() { plutil -extract "${2//:/.}" raw -o - - <<<"$1" 2>/dev/null; }   # raw: a value, or an array's count
+rc_find() {   # sets RC_STORE RC_DISK RC_NEXT RC_NEXTNAME RC_NEXTSIZE RC_FREE (bytes of free space right after the APFS part)
+	local info cont i n id
+	RC_STORE=${CLAW_RECLAIM_STORE:-}
+	if [ -z "$RC_STORE" ]; then
+		cont=$(diskutil info -plist / 2>/dev/null); cont=$(rc_plist "$cont" APFSContainerReference)
+		[ -n "$cont" ] || { echo "the running macOS isn't on APFS"; return 1; }
+		info=$(diskutil apfs list -plist "$cont" 2>/dev/null)
+		RC_STORE=$(rc_plist "$info" Containers:0:PhysicalStores:0:DeviceIdentifier)
+	fi
+	[ -n "$RC_STORE" ] || { echo "no APFS part found"; return 1; }
+	RC_DISK=$(rc_plist "$(diskutil info -plist "$RC_STORE")" ParentWholeDisk)
+	info=$(diskutil list -plist "$RC_DISK" 2>/dev/null)
+	n=$(rc_plist "$info" AllDisksAndPartitions:0:Partitions); n=${n:-0}
+	RC_NEXT=""; RC_NEXTNAME=""; RC_NEXTSIZE=0; RC_FREE=0
+	for ((i = 0; i < n; i++)); do
+		id=$(rc_plist "$info" AllDisksAndPartitions:0:Partitions:$i:DeviceIdentifier)
+		if [ "$id" = "$RC_STORE" ] && [ $((i + 1)) -lt $n ]; then
+			RC_NEXT=$(rc_plist "$info" AllDisksAndPartitions:0:Partitions:$((i + 1)):DeviceIdentifier)
+			RC_NEXTNAME=$(rc_plist "$info" AllDisksAndPartitions:0:Partitions:$((i + 1)):VolumeName)
+			RC_NEXTSIZE=$(rc_plist "$info" AllDisksAndPartitions:0:Partitions:$((i + 1)):Size)
+		fi
+	done
+	# free space right after the store: the disk's end or the next part's start minus the store's end
+	local so ss end nx
+	so=$(rc_plist "$(diskutil info -plist "$RC_STORE")" PartitionMapPartitionOffset); ss=$(rc_plist "$(diskutil info -plist "$RC_STORE")" TotalSize)
+	end=$((so + ss))
+	if [ -n "$RC_NEXT" ]; then nx=$(rc_plist "$(diskutil info -plist "$RC_NEXT")" PartitionMapPartitionOffset)
+	else nx=$(rc_plist "$(diskutil info -plist "$RC_DISK")" TotalSize); nx=$((nx - 20480)); fi   # the backup GPT at the end
+	RC_FREE=$((nx - end)); [ $RC_FREE -lt 0 ] && RC_FREE=0
+	return 0
+}
+rc_gb() { awk -v b="$1" 'BEGIN { printf "%.1f GB", b / 1e9 }'; }
+rc_power_ok() {
+	[ -n "${CLAW_RECLAIM_POWER_OK:-}" ] && return 0
+	local p; p=$(pmset -g batt 2>/dev/null)
+	grep -q "AC Power" <<<"$p" && return 0
+	local pc; pc=$(grep -o '[0-9]*%' <<<"$p" | head -1 | tr -d %)
+	[ -n "$pc" ] && [ "$pc" -ge 50 ]
+}
+reclaim() {   # status|run
+	local what=$1 mp files extra r
+	rc_find || die "can't find the macOS part: nothing changed"
+	if [ -z "$RC_NEXT" ] || [ "$RC_NEXTNAME" != MACINSTALL ]; then
+		if [ "$RC_FREE" -gt 1000000000 ]; then
+			[ "$what" = status ] && { ok "free space after macOS: $(rc_gb $RC_FREE), ready to add (an earlier resize didn't finish)"; return 0; }
+		else
+			ok "no MACINSTALL part after macOS: nothing to reclaim"; ls -d /Applications/Install\ macOS*.app 2>/dev/null | sed 's/^/  note  leftover installer app: /'
+			return 0
+		fi
+	fi
+	if [ "$RC_NEXTNAME" = MACINSTALL ]; then
+		mp=$(rc_plist "$(diskutil info -plist "$RC_NEXT")" MountPoint)
+		if [ -z "$mp" ]; then diskutil mount readOnly "$RC_NEXT" >/dev/null 2>&1; mp=$(rc_plist "$(diskutil info -plist "$RC_NEXT")" MountPoint); fi
+		[ -n "$mp" ] || die "can't open MACINSTALL ($RC_NEXT) to look inside: nothing changed"
+		files=$(ls -A "$mp" 2>/dev/null)
+		extra=$(grep -Ev "$RC_JUNK" <<<"$files" | grep -Ev "$RC_OK" | grep -v '^$' || true)
+		if [ "$what" = status ]; then
+			ok "MACINSTALL $RC_NEXT, $(rc_gb $RC_NEXTSIZE), right after macOS ($RC_STORE) on $RC_DISK"
+			grep -Ev "$RC_JUNK" <<<"$files" | grep -v '^$' | sed 's/^/  holds /'
+			[ -n "$extra" ] && warn "it holds other files: they would be lost, so it won't be removed"
+			ls -d /Applications/Install\ macOS*.app 2>/dev/null | sed 's/^/  note  leftover installer app: /'
+			return 0
+		fi
+		need_root
+		[ -z "$extra" ] || die "MACINSTALL holds other files ($(echo $extra | cut -c1-120)): nothing changed"
+		rc_power_ok || die "plug the Claw in (or charge it above 50 %) first: nothing changed"
+		diskutil verifyDisk "$RC_DISK" >/dev/null 2>&1 || die "the disk's partition map didn't verify: nothing changed"
+		diskutil unmount force "$RC_NEXT" >/dev/null 2>&1
+		diskutil eraseVolume free none "$RC_NEXT" >/dev/null 2>&1 || die "MACINSTALL couldn't be removed: nothing changed (it is still there)"
+		ok "MACINSTALL removed: $(rc_gb $RC_NEXTSIZE) free right after macOS"
+		rc_find >/dev/null
+	fi
+	[ "$what" = run ] || return 0
+	need_root
+	rc_power_ok || die "plug the Claw in (or charge it above 50 %) first: the free space stays, macOS runs as before"
+	if [ -n "${CLAW_RECLAIM_FAIL_RESIZE:-}" ]; then r=1; else diskutil apfs resizeContainer "$RC_STORE" 0 2>&1 | tail -5; r=${PIPESTATUS[0]}; fi
+	if [ "$r" != 0 ]; then
+		die "macOS's part didn't grow. The drive: EFI, CLAWMAC and macOS as before, $(rc_gb $RC_FREE) free after macOS, MACINSTALL gone. macOS works; press the button again later to try the resize again"
+	fi
+	ok "macOS's part grew into the installer's space"
+}
 # USB-C screen (test): off by default; "on" makes the next start a trial (screen2=try). At that start the report job
 # checks the desktop like the Accel test does: healthy keeps it (screen2=on), anything else turns it off and restarts.
 screen2() {   # on|off|status|check
@@ -1015,6 +1105,7 @@ fingerprint) [ "${POS:-status}" = status ] || need_root; fingerprint "${POS:-sta
 sdcard) [ "${POS:-status}" = status ] || need_root; sdcard "${POS:-status}";;
 bootlog) [ "${POS:-status}" = status ] || need_root; bootlog "${POS:-status}";;
 screen2) [ "${POS:-status}" = status ] || need_root; screen2 "${POS:-status}";;
+reclaim) reclaim "${POS:-status}";;
 backup) need_root; backup_setup "${POS:?destination folder}";;
 restore-backup) need_root; restore_backup "${POS:?backup folder}";;
 efi-restore) need_root; efi_restore "$POS";;

@@ -6,6 +6,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 import IOKit.hid
 import IOKit.pwr_mgt
+import IOKit.ps
 import Darwin
 
 // MARK: keys
@@ -365,10 +366,126 @@ final class ScreenBrightness {
 }
 let screenBrightness = ScreenBrightness()
 
+// MARK: battery
+// What Windows shows and does, done the macOS way: the battery's state for the quick panel, separate power settings for
+// plugged in and on battery (his own pick in the panel is kept for the power source it was made on), and three
+// switches: 60 Hz on battery (test, off), a battery saver at 20 % (off) and a safe shutdown before the battery is empty
+// (on: a visible minute to cancel or plug in, and only after three low readings a minute apart, on battery, not charging).
+struct BatteryState {
+    var present = false, onAC = true, charging = false, percent = -1, minutesLeft = -1
+    var watts = 0.0, cycles = -1, maxmAh = -1, designmAh = -1, voltage = 0
+    var text: String {
+        guard present else { return "No battery reading" }
+        var t = "\(percent) %"
+        if onAC { t += charging ? ", charging" : ", plugged in" } else { t += ", on battery" }
+        if abs(watts) >= 0.1 { t += String(format: ", %@ %.1f W", watts >= 0 ? "in" : "out", abs(watts)) }
+        if minutesLeft > 0 { t += ", about \(minutesLeft / 60) h \(minutesLeft % 60) min " + (onAC ? "to full" : "left") }
+        if maxmAh > 0 && designmAh > 0 { t += ". Health \(maxmAh * 100 / designmAh) % (\(maxmAh) of \(designmAh) mAh)" }
+        if cycles >= 0 { t += ", \(cycles) cycles" }
+        return t
+    }
+}
+func readBattery() -> BatteryState {
+    var b = BatteryState()
+    if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+       let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] {
+        for ps in list {
+            guard let d = IOPSGetPowerSourceDescription(info, ps)?.takeUnretainedValue() as? [String: Any],
+                  (d[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType else { continue }
+            b.present = true
+            let cur = d[kIOPSCurrentCapacityKey] as? Int ?? -1, mx = d[kIOPSMaxCapacityKey] as? Int ?? 100
+            b.percent = mx > 0 && cur >= 0 ? cur * 100 / mx : -1
+            b.onAC = (d[kIOPSPowerSourceStateKey] as? String) == kIOPSACPowerValue
+            b.charging = d[kIOPSIsChargingKey] as? Bool ?? false
+            let tl = (b.onAC ? d[kIOPSTimeToFullChargeKey] : d[kIOPSTimeToEmptyKey]) as? Int ?? -1
+            b.minutesLeft = tl
+        }
+    }
+    let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+    if svc != 0 {
+        func num(_ k: String) -> Int? { (IORegistryEntryCreateCFProperty(svc, k as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue }
+        let v = num("Voltage") ?? 0, a = num("InstantAmperage") ?? num("Amperage") ?? 0
+        b.voltage = v
+        let amp = a > 0x7FFFFFFF ? a - 0x100000000 : (a > 0x7FFF && a <= 0xFFFF ? a - 0x10000 : a)   // signed, however it's stored
+        b.watts = Double(v) * Double(amp) / 1_000_000
+        b.cycles = num("CycleCount") ?? -1
+        b.maxmAh = num("AppleRawMaxCapacity") ?? num("NominalChargeCapacity") ?? -1
+        b.designmAh = num("DesignCapacity") ?? -1
+        if let ext = num("ExternalConnected") { b.onAC = b.onAC || ext != 0 }
+        IOObjectRelease(svc)
+    }
+    return b
+}
+
+/// 60 Hz on battery, the highest rate plugged in: only the refresh rate changes, never the size he chose.
+enum Refresh {
+    static func modes(_ d: CGDirectDisplayID) -> [CGDisplayMode] {
+        (CGDisplayCopyAllDisplayModes(d, [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary) as? [CGDisplayMode]) ?? []
+    }
+    static func same(_ a: CGDisplayMode, _ b: CGDisplayMode) -> Bool {
+        a.width == b.width && a.height == b.height && a.pixelWidth == b.pixelWidth && a.pixelHeight == b.pixelHeight
+    }
+    /// the mode at this size with the rate wanted: 60, or the highest
+    static func target(_ d: CGDirectDisplayID, low: Bool) -> CGDisplayMode? {
+        guard let cur = CGDisplayCopyDisplayMode(d) else { return nil }
+        let same = modes(d).filter { Self.same($0, cur) && $0.refreshRate > 0 }
+        return low ? same.first { abs($0.refreshRate - 60) < 1 } : same.max { $0.refreshRate < $1.refreshRate }
+    }
+    static func available() -> Bool { target(CGMainDisplayID(), low: true) != nil && target(CGMainDisplayID(), low: false).map { $0.refreshRate > 61 } == true }
+    @discardableResult static func set(low: Bool) -> String {
+        let d = CGMainDisplayID()
+        guard let cur = CGDisplayCopyDisplayMode(d), let m = target(d, low: low) else { return "no \(low ? "60 Hz" : "higher") mode at this size" }
+        if abs(cur.refreshRate - m.refreshRate) < 1 { return "already \(Int(m.refreshRate.rounded())) Hz" }
+        var cfg: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&cfg) == .success else { return "display busy" }
+        CGConfigureDisplayWithDisplayMode(cfg, d, m, nil)
+        let r = CGCompleteDisplayConfiguration(cfg, .forSession)
+        return r == .success ? "\(Int(m.refreshRate.rounded())) Hz" : "the display refused \(Int(m.refreshRate.rounded())) Hz (\(r.rawValue))"
+    }
+}
+
 // MARK: controller and lights window (big touch targets)
 // Lights: the rings around both sticks and the light under A B X Y, through `clawpad light` (the controller's working
 // memory only; MSI's own setting comes back in Windows and at the next power-on). The choice is set again when
 // ClawKeyboard starts (at login) and after sleep.
+/// A minute on screen before the safe shutdown: Cancel, or plugging in, stops it.
+final class ShutdownCountdown: NSObject {
+    weak var app: App?
+    private var panel: NSPanel!, label: NSTextField!, timer: Timer?, left = 60, forced: DispatchWorkItem?
+    init(app: App) { self.app = app }
+    func start() {
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 620, height: 220), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.title = "Battery almost empty"; panel.level = .screenSaver; panel.isFloatingPanel = true
+        label = NSTextField(wrappingLabelWithString: ""); label.font = .systemFont(ofSize: 20, weight: .medium)
+        let b = NSButton(title: "Cancel, I'll plug in", target: self, action: #selector(cancelPressed)); b.font = .systemFont(ofSize: 18)
+        let v = NSStackView(views: [label, b]); v.orientation = .vertical; v.spacing = 18; v.edgeInsets = NSEdgeInsets(top: 24, left: 24, bottom: 24, right: 24)
+        panel.contentView = v; panel.center(); panel.orderFrontRegardless()
+        update()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.step() }
+        clawLog("battery: safe shutdown countdown started")
+    }
+    private func update() { label.stringValue = "The battery is at \(app?.battery.percent ?? 0) %. The Claw shuts down safely in \(left) seconds, so the USB drive isn't cut off mid-write. Plug in or press Cancel to keep going." }
+    private func step() {
+        left -= 1; update()
+        guard left <= 0 else { return }
+        timer?.invalidate(); timer = nil
+        label.stringValue = "Shutting down…"
+        clawLog("battery: safe shutdown now")
+        // macOS's own shutdown (apps can save); the helper's, after its own battery check, if that hasn't happened in a minute
+        var err: NSDictionary?
+        NSAppleScript(source: "tell application \"loginwindow\" to «event aevtshut»")?.executeAndReturnError(&err)
+        if let e = err { clawLog("battery: loginwindow shutdown: \(e)") }
+        let w = DispatchWorkItem { [weak self] in self?.app?.sendPower("shutdown=critical") }
+        forced = w; DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: w)
+    }
+    @objc func cancelPressed() { cancel(reason: "cancelled") }
+    func cancel(reason: String) {
+        timer?.invalidate(); timer = nil; forced?.cancel(); panel?.orderOut(nil)
+        clawLog("battery: safe shutdown \(reason)")
+        app?.countdown = nil
+    }
+}
+
 // MARK: fans (MSI Center M's "Advanced" fan speeds)
 // The helper's status carries the firmware's six temperature points per fan, the speeds now, the firmware's own speeds
 // and the floor (ClawFanRules.h in ClawPad: the lower of the firmware's speed and 0 % at 60 C rising to 100 % at 90 C).
@@ -472,6 +589,7 @@ final class ControlsWindow: NSObject {
     private var chargeControl: NSSegmentedControl!
     private var fanMode: NSSegmentedControl!, fanPick: NSSegmentedControl!, fanCurve: FanCurveView!, fanApply: NSButton!, fanOrig: NSButton!
     private var fanStatus: NSTextField!, fanWhy: NSTextField!, fanEdit: NSStackView!
+    private var battText: NSTextField!, battChecks: [(NSButton, String, Bool)] = []
     private var edited: [[Int]] = [[], []]
     private var powerStatus: NSTextField!
 
@@ -544,6 +662,17 @@ final class ControlsWindow: NSObject {
         for x in [fanPick!, fanCurve!, fanWhy!] as [NSView] { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: fanEdit.widthAnchor).isActive = true }
         fanStatus = NSTextField(wrappingLabelWithString: ""); fanStatus.font = .systemFont(ofSize: 14); fanStatus.textColor = .secondaryLabelColor
         v.addArrangedSubview(fanMode); v.addArrangedSubview(fanEdit); v.addArrangedSubview(fanStatus)
+        v.addArrangedSubview(label("Battery"))
+        battText = NSTextField(wrappingLabelWithString: ""); battText.font = .systemFont(ofSize: 15)
+        v.addArrangedSubview(battText)
+        for (title, key, def) in [("Separate power settings on battery (what you pick is kept for plugged in or battery)", "batteryProfiles", true),
+                                  ("60 Hz on battery, full rate plugged in (test)", "refreshOnBattery", false),
+                                  ("Battery saver at 20 %: Battery mode, 12 W, dimmer screen", "batterySaver", false),
+                                  ("Shut down safely at 4 %, with a minute to cancel", "safeShutdown", true)] {
+            let b = NSButton(checkboxWithTitle: title, target: self, action: #selector(battFlag(_:)))
+            b.font = .systemFont(ofSize: 15); b.identifier = NSUserInterfaceItemIdentifier(key)
+            battChecks.append((b, key, def)); v.addArrangedSubview(b)
+        }
         fanEdit.isHidden = true
         v.addArrangedSubview(label("Controller"))
         mouseButton = big("Mouse (left stick, A click, B right click)", #selector(mouseMode))
@@ -600,9 +729,24 @@ final class ControlsWindow: NSObject {
         modeControl.selectedSegment = App.modes.firstIndex { $0.0 == a.modeChoice } ?? 0
         chargeControl.selectedSegment = App.charges.firstIndex(of: a.chargeChoice) ?? -1
         powerStatus.stringValue = a.tdpStatus?.title ?? ""
-        refreshFans()
+        refreshFans(); refreshBattery()
     }
-    @objc func pickTdp() { guard let a = app, tdpControl.selectedSegment >= 0 else { return }; a.tdpChoice = App.tdpSteps[tdpControl.selectedSegment]; a.sendPower("pl1=\(a.tdpChoice)"); refreshPower() }
+    @objc func pickTdp() { guard let a = app, tdpControl.selectedSegment >= 0 else { return }; a.tdpChoice = App.tdpSteps[tdpControl.selectedSegment]; a.sendPower("pl1=\(a.tdpChoice)", user: true); refreshPower() }
+    func refreshBattery() {
+        guard let a = app else { return }
+        var t = a.battery.text
+        if a.saverActive { t += ". Battery saver is on." }
+        battText.stringValue = t
+        for (b, key, def) in battChecks { b.state = a.flag(key, def) ? .on : .off }
+        if let r = battChecks.first(where: { $0.1 == "refreshOnBattery" })?.0 { r.isEnabled = Refresh.available() || a.flag("refreshOnBattery", false) }
+    }
+    @objc func battFlag(_ b: NSButton) {
+        guard let key = b.identifier?.rawValue, let a = app else { return }
+        UserDefaults.standard.set(b.state == .on, forKey: key)
+        clawLog("battery: \(key) \(b.state == .on ? "on" : "off")")
+        if key == "refreshOnBattery" { clawLog("refresh: " + Refresh.set(low: b.state == .on && !a.battery.onAC)) }
+        a.batteryTick()
+    }
     func refreshFans() {
         guard let a = app else { return }
         let f = a.fan
@@ -649,7 +793,7 @@ final class ControlsWindow: NSObject {
         fanWhy.stringValue = "Sent. If the Claw reads back something else, it goes back to Automatic and says so here."
     }
     @objc func pickCharge() { guard let a = app, chargeControl.selectedSegment >= 0 else { return }; a.chargeChoice = App.charges[chargeControl.selectedSegment]; a.sendPower("charge=\(a.chargeChoice)"); refreshPower() }
-    @objc func pickMode() { guard let a = app, modeControl.selectedSegment >= 0 else { return }; a.modeChoice = App.modes[modeControl.selectedSegment].0; a.sendPower("mode=\(a.modeChoice)"); refreshPower() }
+    @objc func pickMode() { guard let a = app, modeControl.selectedSegment >= 0 else { return }; a.modeChoice = App.modes[modeControl.selectedSegment].0; a.sendPower("mode=\(a.modeChoice)", user: true); refreshPower() }
     func show() {
         refreshMode()
         refreshPower()
@@ -1520,6 +1664,7 @@ final class App: NSObject, NSApplicationDelegate {
         let b = m.addItem(withTitle: "Speed mode", action: nil, keyEquivalent: ""); m.setSubmenu(mode, for: b)
         markPower()
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.readPowerStatus() }
+        startBattery()
         readPowerStatus()
     }
     func markPower() {
@@ -1527,13 +1672,80 @@ final class App: NSObject, NSApplicationDelegate {
         for it in modeItems { it.state = (it.representedObject as? String) == modeChoice ? .on : .off }
         for it in chargeItems { it.state = (it.representedObject as? String) == chargeChoice ? .on : .off }
     }
-    @objc func pickTdp(_ it: NSMenuItem) { tdpChoice = it.representedObject as? String ?? "default"; sendPower("pl1=\(tdpChoice)") }
+    @objc func pickTdp(_ it: NSMenuItem) { tdpChoice = it.representedObject as? String ?? "default"; sendPower("pl1=\(tdpChoice)", user: true) }
     @objc func pickCharge(_ it: NSMenuItem) { chargeChoice = it.representedObject as? String ?? "100"; sendPower("charge=\(chargeChoice)") }
-    @objc func pickMode(_ it: NSMenuItem) { modeChoice = it.representedObject as? String ?? "auto"; sendPower("mode=\(modeChoice)") }
+    @objc func pickMode(_ it: NSMenuItem) { modeChoice = it.representedObject as? String ?? "auto"; sendPower("mode=\(modeChoice)", user: true) }
     /// only the value that changed: the helper keeps the other one (and says what it holds in its status)
+    // MARK: battery (App)
+    var battery = BatteryState()
+    var lastOnAC: Bool? = nil
+    var saverActive = false, saverPrior: (String, String, Double)? = nil
+    var lowReadings = 0, lastLowAt = Date.distantPast, shutdownArmed = true
+    var countdown: ShutdownCountdown?
+    var psSource: CFRunLoopSource?
+    func flag(_ k: String, _ def: Bool) -> Bool { UserDefaults.standard.object(forKey: k) as? Bool ?? def }
+    func startBattery() {
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        if let src = IOPSNotificationCreateRunLoopSource({ c in
+            DispatchQueue.main.async { Unmanaged<App>.fromOpaque(c!).takeUnretainedValue().batteryTick() }
+        }, ctx)?.takeRetainedValue() {
+            CFRunLoopAddSource(CFRunLoopGetMain(), src, .defaultMode); psSource = src
+        }
+        Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.batteryTick() }
+        batteryTick()
+    }
+    func profileKey(_ what: String) -> String { "profile.\(battery.onAC ? "ac" : "bat").\(what)" }
+    func batteryTick() {
+        battery = readBattery()
+        guard battery.present else { return }
+        if lastOnAC != battery.onAC {
+            let first = lastOnAC == nil
+            lastOnAC = battery.onAC
+            clawLog("battery: \(battery.onAC ? "plugged in" : "on battery"), \(battery.percent) %")
+            if !first && flag("batteryProfiles", true) {     // the settings he picked for this power source, if any
+                if let t = UserDefaults.standard.string(forKey: profileKey("pl1")), t != tdpChoice { tdpChoice = t; sendPower("pl1=\(t)", user: false) }
+                if let m = UserDefaults.standard.string(forKey: profileKey("mode")), m != modeChoice { modeChoice = m; sendPower("mode=\(m)", user: false) }
+            }
+            if flag("refreshOnBattery", false) { clawLog("refresh: " + Refresh.set(low: !battery.onAC)) }
+            if battery.onAC { countdown?.cancel(reason: "plugged in"); shutdownArmed = true; lowReadings = 0 }
+        }
+        // battery saver: Battery mode, at most 12 W, the screen at most 40 %; back as it was when plugged in or at 25 %
+        if flag("batterySaver", false) && !battery.onAC && battery.percent >= 0 && battery.percent <= 20 && !saverActive {
+            saverActive = true; saverPrior = (tdpChoice, modeChoice, screenBrightness.level)
+            clawLog("battery saver: on at \(battery.percent) %")
+            sendPower("mode=battery", user: false)
+            if tdpChoice == "default" || (Int(tdpChoice) ?? 99) > 12 { sendPower("pl1=12", user: false) }
+            if screenBrightness.level > 0.4 { screenBrightness.set(0.4) }
+        } else if saverActive && (battery.onAC || battery.percent >= 25 || !flag("batterySaver", false)) {
+            saverActive = false
+            if let p = saverPrior { sendPower("pl1=\(p.0)", user: false); sendPower("mode=\(p.1)", user: false); if screenBrightness.level < p.2 { screenBrightness.set(p.2) } }
+            clawLog("battery saver: off")
+        }
+        // safe shutdown: three readings at 4 % or less, a minute apart, on battery and not charging, with a voltage read
+        let low = flag("safeShutdown", true) && !battery.onAC && !battery.charging && battery.percent >= 0 && battery.percent <= 4 && battery.voltage > 0
+        if !low { lowReadings = 0; if battery.percent > 6 { shutdownArmed = true } }
+        else if Date().timeIntervalSince(lastLowAt) >= 55 { lowReadings += 1; lastLowAt = Date(); clawLog("battery: low reading \(lowReadings) (\(battery.percent) %, \(battery.voltage) mV)") }
+        if low && lowReadings >= 3 && shutdownArmed && countdown == nil {
+            shutdownArmed = false
+            countdown = ShutdownCountdown(app: self); countdown?.start()
+        }
+        if let c = controls, c.window.isVisible { c.refreshBattery() }
+    }
+    func sendPower(_ line: String, user: Bool) {
+        if user && flag("batteryProfiles", true) {
+            if line.hasPrefix("pl1=") { UserDefaults.standard.set(String(line.dropFirst(4)), forKey: profileKey("pl1")) }
+            if line.hasPrefix("mode=") { UserDefaults.standard.set(String(line.dropFirst(5)), forKey: profileKey("mode")) }
+        }
+        sendPower(line)
+    }
+    var powerQueue: [String] = [], powerQueueAt = Date.distantPast
     func sendPower(_ line: String) {
         markPower()
-        let req = line + "\n"
+        // lines sent close together go in one file (the helper reads the whole file once per change)
+        if Date().timeIntervalSince(powerQueueAt) > 3 { powerQueue = [] }
+        let key = line.split(separator: "=").first.map(String.init) ?? line
+        powerQueue.removeAll { $0.hasPrefix(key + "=") }; powerQueue.append(line); powerQueueAt = Date()
+        let req = powerQueue.joined(separator: "\n") + "\n"
         do { try req.write(toFile: "/var/run/claw/power.req", atomically: true, encoding: .utf8); clawLog("power: asked \(line)") }
         catch { tdpStatus.title = "Power limit: the helper isn't running (run Claw Setup or Claw Update)"; clawLog("power: \(error)") }
     }

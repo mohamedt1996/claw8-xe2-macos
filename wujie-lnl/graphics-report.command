@@ -65,6 +65,8 @@ O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/nu
   log show --last ${mins}m --style compact --predicate '(process == "WindowServer" AND (eventMessage CONTAINS[c] "display" OR eventMessage CONTAINS[c] "Presentment" OR eventMessage CONTAINS[c] "Metal" OR eventMessage CONTAINS[c] "framebuffer" OR eventMessage CONTAINS[c] "crash" OR eventMessage CONTAINS[c] "assert")) OR subsystem == "com.apple.iopresentment" OR subsystem == "com.apple.CoreDisplay"' 2>/dev/null | head -300
   echo "== WindowServer / Metal errors, last 24 h"
   log show --last 24h --style compact --predicate '(process == "WindowServer" OR eventMessage CONTAINS[c] "MTL") AND messageType == error' 2>/dev/null | tail -150
+  echo "== protected video (TV app, Safari, Netflix and the like), last 24 h: copy protection or a missing pixel format?"
+  log show --last 24h --style compact --predicate '(process == "TV" OR process CONTAINS "WebKit" OR process == "Safari" OR process == "VTDecoderXPCService" OR process == "mediaplaybackd" OR process == "coremediad" OR process == "fairplayd" OR process == "FairPlayHelper") AND (eventMessage CONTAINS[c] "FairPlay" OR eventMessage CONTAINS[c] "fpd" OR eventMessage CONTAINS[c] "DRM" OR eventMessage CONTAINS[c] "HDCP" OR eventMessage CONTAINS[c] "protected" OR eventMessage CONTAINS[c] "pixel format" OR eventMessage CONTAINS[c] "XR10" OR eventMessage CONTAINS[c] "BGRA10" OR eventMessage CONTAINS[c] "sandbox" OR eventMessage CONTAINS[c] "NVMTLDriverLib" OR messageType == fault)' 2>/dev/null | tail -150
 } > "$O" 2>&1
 echo "Graphics report saved to $O"
 echo "-- driver:"; kmutil showloaded 2>/dev/null | grep -i -e intelxe -e nmx | awk '{print $NF}' | head
