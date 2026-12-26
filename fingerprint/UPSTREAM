@@ -1,0 +1,4 @@
+# Fingerprint (test): NativeTouchID by lzhoang2801 (BSD-3-Clause), built in CI without its lock-screen keybag cache
+NTID_URL=https://github.com/lzhoang2801/NativeTouchID
+NTID_COMMIT=66f27aaa73efe59d89ecb5b3184b353a89b340c4
+LILU_VERSION=1.7.3

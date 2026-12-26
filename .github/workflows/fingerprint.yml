@@ -1,0 +1,52 @@
+name: fingerprint
+# Fingerprint (test) build: NativeTouchID without its lock-screen keybag cache. Artifact only, never published here.
+on:
+  workflow_dispatch:
+  push:
+    branches: [wujie-lnl-next]
+    paths: ['fingerprint/**', '.github/workflows/fingerprint.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch NativeTouchID, Lilu SDK and MacKernelSDK
+        run: |
+          set -euo pipefail
+          . fingerprint/UPSTREAM
+          git init -q ntid && git -C ntid fetch -q --depth 1 "$NTID_URL" "$NTID_COMMIT" && git -C ntid checkout -q FETCH_HEAD
+          git -C ntid submodule update --init --depth 1 || true
+          test "$(git -C ntid rev-parse HEAD)" = "$NTID_COMMIT"
+          curl -fsSL -o lilu.zip "https://github.com/acidanthera/Lilu/releases/download/$LILU_VERSION/Lilu-$LILU_VERSION-DEBUG.zip"
+          unzip -q lilu.zip -d lilu && cp -R lilu/Lilu.kext ntid/src/Lilu.kext
+          git clone -q --depth 1 https://github.com/acidanthera/MacKernelSDK ntid/src/MacKernelSDK
+          python3 fingerprint/patch-no-keybag-cache.py ntid/src
+      - name: Build
+        run: |
+          set -euo pipefail
+          cd ntid/src
+          xcodebuild -project NativeTouchID.xcodeproj -alltargets -configuration Release ARCHS=x86_64 \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO SYMROOT="$PWD/build" | tail -40
+          ls -R build/Release | head -40
+      - name: Check and pack
+        run: |
+          set -euo pipefail
+          . fingerprint/UPSTREAM
+          R=ntid/src/build/Release; O=out/ClawMac-fingerprint; mkdir -p "$O"
+          cp -R "$R/NativeTouchID.kext" "$O/"; cp "$R/ntidd" "$R/ntidctl" "$O/"
+          cp ntid/src/NativeTouchID/daemon/com.lzhoang2801.ntidd.plist "$O/"
+          cp ntid/LICENSE* "$O/" 2>/dev/null || true
+          K="$O/NativeTouchID.kext/Contents/MacOS/NativeTouchID"
+          file "$K" "$O/ntidd" "$O/ntidctl"
+          strings "$K" | grep -q 'lock-screen keybag cache left out' || { echo "::error::patch not in the kext"; exit 1; }
+          "$O/ntidd" --list-sensors || true
+          printf '%s\n' "NativeTouchID $NTID_URL $NTID_COMMIT (BSD-3-Clause), lock-screen keybag cache left out" \
+            "Lilu $LILU_VERSION DEBUG SDK; built by $GITHUB_REPOSITORY $GITHUB_SHA" > "$O/SOURCES.txt"
+          (cd "$O" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS)
+          (cd out && ditto -c -k --keepParent ClawMac-fingerprint ClawMac-fingerprint.zip)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClawMac-fingerprint-${{ github.sha }}
+          path: out/ClawMac-fingerprint.zip
