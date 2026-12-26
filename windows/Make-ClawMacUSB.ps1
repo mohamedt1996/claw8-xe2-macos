@@ -303,9 +303,11 @@ function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args
     if (Test-Path (Join-Path $g 'claw-wujie-gfx.sh')) {      # newer graphics installer; checksum list with macOS paths
         Copy-Item (Join-Path $WujieDir 'claw-wujie-gfx.sh') $g
         if (Test-Path (Join-Path $x 'clawpad')) { Copy-Item (Join-Path $x 'clawpad') $g -Force }   # 'Claw Setup' installs newer ones
-        if (Test-Path (Join-Path $x 'ClawKeyboard.app')) {
-            Remove-Item (Join-Path $g 'ClawKeyboard.app') -Recurse -Force -ErrorAction SilentlyContinue
-            Copy-Item (Join-Path $x 'ClawKeyboard.app') $g -Recurse
+        foreach ($app in 'ClawKeyboard.app', 'ClawUpdate.app') {
+            if (Test-Path (Join-Path $x $app)) {
+                Remove-Item (Join-Path $g $app) -Recurse -Force -ErrorAction SilentlyContinue
+                Copy-Item (Join-Path $x $app) $g -Recurse
+            }
         }
         $src = Join-Path $g 'SOURCES.txt'
         if (Test-Path $src) { [IO.File]::WriteAllText($src, ([IO.File]::ReadAllText($src) -replace '\\', '/')) }

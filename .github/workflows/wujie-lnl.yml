@@ -88,6 +88,16 @@ jobs:
           fi
           # ClawPad's vtable holds its own didTerminate (macOS 26's IOHIDDevice one ran on ClawPad: shutdown panic)
           nm clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad | grep -q ' T __ZN7ClawPad12didTerminateEP9IOServicejPb' || { echo "::error::ClawPad::didTerminate missing"; exit 1; }
+      - name: ClawUpdate.app (Claw Update)
+        run: |
+          make -C clawupdate
+          codesign -d -r- clawupdate/build/ClawUpdate.app 2>&1 | grep -q 'designated => identifier "io.github.mohamedt1996.clawupdate"'
+          # feed parsing and the Windows-only check, without the network
+          printf '{"build":"abcdef1","zip":"ClawMac-update.zip","sha256":"%064d","size":5,"pins":["no-such-pin"]}' 0 > /tmp/feed.json
+          echo | CLAW_CLAWMAC=/tmp/nodrive clawupdate/build/ClawUpdate.app/Contents/MacOS/ClawUpdate --cli-check /tmp/feed.json | tee /tmp/cc.txt
+          grep -q 'latest: abcdef1  needs Windows: yes' /tmp/cc.txt
+          printf '{"build":"abcdef1","zip":"../x.zip","sha256":"00","size":5}' > /tmp/bad.json
+          if echo | clawupdate/build/ClawUpdate.app/Contents/MacOS/ClawUpdate --cli-check /tmp/bad.json; then echo "::error::bad feed accepted"; exit 1; fi
       - name: ClawKeyboard.app
         run: |
           make -C clawkeyboard
@@ -148,6 +158,7 @@ jobs:
             diff <(xcrun $v "$O" | tail -n +2) <(xcrun $v "$P" | tail -n +2) >/dev/null || { echo "::error::$v differs after the firmware swap"; exit 1; }
           done
           otool -l "$P" | grep -A5 -E 'segname __(DATA|LINKEDIT)$' | head -14
+          python3 tools/ibt_fwcheck.py "$P" ibtfw "$O"   # as the kext reads it: _fwNumber = 3, all three found
           # the kernel's own linker on the Wujie's and on ours (an auxiliary kernel collection, built to a file only)
           for k in wujie/EFI/OC/Kexts/IntelBluetoothFirmware.kext ibt-patched/IntelBluetoothFirmware.kext; do
             rm -rf kc && mkdir kc && cp -R "$k" kc/
@@ -161,7 +172,7 @@ jobs:
           set -eu
           mkdir -p out/x
           cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
-            clawkeyboard/build/ClawKeyboard.app out/x/
+            clawkeyboard/build/ClawKeyboard.app clawupdate/build/ClawUpdate.app out/x/
           if [ -d ibt-patched/IntelBluetoothFirmware.kext ]; then
             cp -R ibt-patched/IntelBluetoothFirmware.kext out/x/; cp ibtfw/SHA256.txt out/x/ibt-0190-0291-SHA256.txt
             cp ibtfw/LICENCE.ibt-firmware out/x/
@@ -172,6 +183,8 @@ jobs:
             "$ERIC_URL" "$ERIC_COMMIT" "$GITHUB_SHA" > out/x/SOURCES.txt
           (cd out/x && zip -qry ../ClawMac-extra-kexts.zip .)
           unzip -l out/ClawMac-extra-kexts.zip | tail -3
+          rm -rf /tmp/xkc && mkdir /tmp/xkc && unzip -q out/ClawMac-extra-kexts.zip -d /tmp/xkc
+          python3 tools/ibt_fwcheck.py "$(find /tmp/xkc -path '*IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware')" ibtfw
       - name: ClawMac-update.zip (update the drive from macOS, no Windows round)
         run: |
           set -euo pipefail
@@ -179,6 +192,7 @@ jobs:
           cp -R out/x "$U/x"
           rsync -a --exclude test --exclude __pycache__ wujie-lnl/ "$U/wujie-lnl/"
           cp wujie-lnl/claw-update.command "$U/Claw Update.command"; cp wujie-lnl/claw-update.command "$U/u"
+          cp tools/ibt_fwcheck.py "$U/ibt_fwcheck.py"   # apply-update refuses a Bluetooth driver that would find no firmware
           echo "${GITHUB_SHA::7}" > "$U/claw-build.txt"
           # macOS has no Python of its own (only a stub that asks for Xcode's tools): a relocatable CPython for the
           # adapter, python-build-standalone (PSF licence, in python/lib/python3.12/LICENSE.txt)
@@ -190,10 +204,20 @@ jobs:
           (cd "$U" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
           (cd out/u && ditto -c -k --keepParent ClawMac-update ../ClawMac-update.zip)
           ls -l out/ClawMac-update.zip
+          # the feed Claw Update reads: build, size and SHA-256 of the zip, and the graphics pins (a build with other pins
+          # needs ClawMacSetup in Windows, and the app says so before anything is downloaded)
+          h3c=$(sed -n 's/^H3C_COMMIT=//p' wujie-lnl/UPSTREAM | tr -d '\r'); up=$(sed -n 's/^UPSTREAM_ZIP_URL=//p' wujie-lnl/UPSTREAM | tr -d '\r')
+          python3 -c 'import json,sys,os,hashlib; z=sys.argv[1]; print(json.dumps({"build":sys.argv[2],"zip":"ClawMac-update.zip","sha256":hashlib.sha256(open(z,"rb").read()).hexdigest(),"size":os.path.getsize(z),"pins":[p for p in sys.argv[3:] if p],"notes":""}))' \
+            out/ClawMac-update.zip "${GITHUB_SHA::7}" "$h3c" "$up" > out/ClawMac-update.json
+          cat out/ClawMac-update.json
+          (cd clawupdate/build && ditto -c -k --keepParent ClawUpdate.app ../../out/ClawUpdate.zip)
       - uses: actions/upload-artifact@v4
         with:
           name: ClawMac-update
-          path: out/ClawMac-update.zip
+          path: |
+            out/ClawMac-update.zip
+            out/ClawMac-update.json
+            out/ClawUpdate.zip
       - uses: actions/upload-artifact@v4
         with:
           name: ClawMac-extra-kexts
@@ -324,6 +348,7 @@ jobs:
           if (-not (Test-Path "${c}:\EFI\OC\ACPI\SSDT-GPRW.aml") -or $cfg -notmatch 'SSDT-GPRW' -or $cfg -notmatch 'GPRW to XPRW' -or $cfg -notmatch '_PTS to ZPTS') { throw 'shutdown fix incomplete on the drive (SSDT-GPRW or a rename missing)' }
           if ((Get-Content "${c}:\EFI\OC\ClawModes.txt") -match '^accel=.*-intelxefb_pipeb') { throw 'accel mode still has -intelxefb_pipeb' }
           if (-not (Select-String -Path "${c}:\EFI\OC\Kexts\IntelBluetoothFirmware.kext\Contents\MacOS\IntelBluetoothFirmware" -Pattern 'ibt-0190-0291-usb.sfi' -SimpleMatch -Quiet)) { throw 'IntelBluetoothFirmware on the drive has no BlazarI firmware (ibt-0190-0291)' }
+          python tools\ibt_fwcheck.py "${c}:\EFI\OC\Kexts\IntelBluetoothFirmware.kext\Contents\MacOS\IntelBluetoothFirmware" third_party\linux-firmware\intel; if ($LASTEXITCODE) { throw 'Bluetooth driver on the drive would find no firmware' }
           if ((Get-Content -Raw "${c}:\EFI\OC\Kexts\IntelBluetoothFirmware.kext\Contents\Info.plist") -notmatch '<integer>55</integer>') { throw 'IntelBluetoothFirmware does not match 8087:0037' }
           foreach ($f in 'claw-gfx\clawpad', 'claw-gfx\ClawKeyboard.app\Contents\MacOS\ClawKeyboard', 'EFI\OC\Kexts\ClawPad.kext\Contents\MacOS\ClawPad') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
           foreach ($f in 'install-macos.command', 'i', 'Install macOS.terminal', 'wifi-report.command', 'usb-report.command', 'USB report.terminal', 'Claw Sound.command', 'Claw Sound back.command', 'New serial.command', 'tools\macserial', 'finish-setup.command', 'Finish setup.terminal', 'login-keyboard.command', 'Login keyboard.terminal', 'graphics-report.command', 'Graphics report.terminal', 'Controller mouse.command', 'Controller gamepad.command', 'claw-build.txt') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
@@ -459,6 +484,12 @@ jobs:
         with:
           name: upgrade-test
           path: ${{ runner.temp }}/ut
+      - uses: actions/download-artifact@v4   # f753461's drivers: the Bluetooth driver on his drive now (firmware count 0)
+        with:
+          name: ClawMac-extra-kexts
+          path: ${{ runner.temp }}/f753461
+          run-id: 51907633259
+          github-token: ${{ github.token }}
       - name: Claw Update in macOS over a c8719ac drive with Accel working keeps serials, mode and Accel, and equals Apply from Windows
         run: |
           set -euo pipefail
@@ -470,20 +501,50 @@ jobs:
           acc=$(sed -n 's/^accel=//p' "$M" | tail -1)
           grep -v -e '^kext.ClawUSBMap.kext=' -e '^extra=' -e '^accel=' -e '^accelbase=' -e '^ladder' "$M" > "$T/m"
           grep -e '^kext.ClawUSBMap.kext=' -e '^extra=' "$W" >> "$T/m"
-          printf 'accelbase=%s\naccel=%s nmxgamma=0 -intelxefb_novrr\nladder=done:2\nladdergen=2\n' "$acc" "$acc" >> "$T/m"; cp "$T/m" "$M"
+          printf 'accelbase=%s\naccel=%s\nladder=done:1\nladdergen=2\n' "$acc" "$acc" >> "$T/m"; cp "$T/m" "$M"   # his: step 1 kept
+          # his drive's Bluetooth driver is f753461's, which finds no firmware (_fwNumber 0)
+          (cd "$T/f753461" && unzip -q -o ClawMac-extra-kexts.zip -d k)
+          K=$D/EFI/OC/Kexts/IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware
+          cp "$T/f753461/k/IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware" "$K"
+          if python3 tools/ibt_fwcheck.py "$K" 2>/dev/null; then echo "::error::f753461's Bluetooth driver should fail the check"; exit 1; fi
           sudo env CLAW_EFI_DIR="$D" bash "$G" mode accel
           ba0=$(ba "$D"); acc0=$(sed -n 's/^accel=//p' "$M" | tail -1); echo "before: $ba0"
           ditto "$D" "$T/before"
           # Claw Update as he runs it: from the downloaded update folder (his drive's c8719ac files have no Claw Update)
           export CLAW_DSDT="$T/ut/acpi/DSDT.aml"   # the Windows test PC's DSDT, which its Apply checked the shutdown fixes against
-          CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$P/Claw Update.command" | tee "$T/u.log"
-          grep -q "the update's files are complete" "$T/u.log"; grep -q 'EFI backed up' "$T/u.log"; grep -q 'boot-args unchanged' "$T/u.log"
+          export CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 CLAW_NO_TOOLS=1
+          A=$P/x/ClawUpdate.app/Contents/MacOS/ClawUpdate
+          Z=$T/mu/ClawMac-update.zip; F=$T/mu/ClawMac-update.json; cat "$F"
+          # a damaged download changes nothing: cut short, then one byte different
+          head -c 1000000 "$Z" > "$T/cut.zip"
+          if echo | "$A" --cli-update "$F" "$T/cut.zip"; then echo "::error::cut-off download installed"; exit 1; fi
+          cp "$Z" "$T/bad.zip"; printf 'X' | dd of="$T/bad.zip" bs=1 seek=5000 conv=notrunc 2>/dev/null
+          if echo | "$A" --cli-update "$F" "$T/bad.zip"; then echo "::error::damaged download installed"; exit 1; fi
+          diff -r -x reports "$T/before" "$D"
+          # Claw Update app as he uses it (password through sudo's pipe; the runner needs none)
+          echo | "$A" --cli-update "$F" "$Z" | tee "$T/u.log"
+          grep -q 'download checked' "$T/u.log"; grep -q 'EFI backed up' "$T/u.log"; grep -q 'boot-args unchanged' "$T/u.log"
+          grep -q 'updated EFI complete' "$T/u.log"; [ ! -e "$D/EFI/OC.new" ] && [ ! -e "$D/EFI/OC.old" ]
+          grep -q 'Claw Update app' "$D/reports/claw-update.log" || grep -q 'download checked' "$D/reports/claw-update.log"
+          python3 tools/ibt_fwcheck.py "$K" third_party/linux-firmware/intel
+          [ "$(sed -n 's/^ladder=//p' "$M" | tail -1)" = done:1 ] && [ "$(sed -n 's/^laddergen=//p' "$M" | tail -1)" = 2 ]
+          [ -d "$D/claw-gfx/ClawUpdate.app" ]
+          # not enough room on the EFI partition: refused before anything is written
+          ditto "$D" "$T/d0"; ditto "$T/d0" "$T/d0b"
+          if CLAW_CLAWMAC="$T/d0" CLAW_EFI_DIR="$T/d0" CLAW_EFI_FREE_KB=1000 bash "$P/Claw Update.command" > "$T/u0.log" 2>&1; then echo "::error::updated without room"; exit 1; fi
+          grep -q 'MB free' "$T/u0.log"; diff -r "$T/d0b/EFI" "$T/d0/EFI"
+          # a power cut between the two renames: OC.old and a checked OC.new; the next run puts the checked one in place
+          ditto "$D" "$T/d1"; mv "$T/d1/EFI/OC" "$T/d1/EFI/OC.old"; ditto "$T/d1/EFI/OC.old" "$T/d1/EFI/OC.new"; : > "$T/d1/EFI/OC.new/.claw-checked"
+          sudo env CLAW_EFI_DIR="$T/d1" bash "$G" ladder state; [ -f "$T/d1/EFI/OC/config.plist" ] && [ ! -e "$T/d1/EFI/OC/.claw-checked" ]
+          # Gatekeeper: what macOS says of the app downloaded with Safari's quarantine flag (he allows it once)
+          ditto "$P/x/ClawUpdate.app" "$T/q/Claw Update.app"; xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$T/q/Claw Update.app"
+          spctl --assess --type execute -vv "$T/q/Claw Update.app" 2>&1 || true
           [ "$(ba "$D")" = "$ba0" ] || { echo "boot-args changed: $(ba "$D")"; exit 1; }
-          [ "$(sed -n 's/^ladder=//p' "$M" | tail -1)" = done:2 ]; [ "$(sed -n 's/^accel=//p' "$M" | tail -1)" = "$acc0" ]
+          [ "$(sed -n 's/^accel=//p' "$M" | tail -1)" = "$acc0" ]
           b=$(ls -d "$D"/efi-backups/*/ | tail -1); diff -r "$T/before/EFI" "$b/EFI"
-          strings "$D/EFI/OC/Kexts/IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware" | grep -q ibt-0190-0291-usb.sfi
           grep -q '<integer>55</integer>' "$D/EFI/OC/Kexts/IntelBluetoothFirmware.kext/Contents/Info.plist"
           [ -f "$D/Claw Update.command" ] && [ -f "$D/Claw Update undo.command" ]; [ "$(cat "$D/claw-build.txt")" = "${GITHUB_SHA::7}" ]
+          echo | "$A" --cli-check "$F" | grep -q "installed: ${GITHUB_SHA::7}  latest: ${GITHUB_SHA::7}  needs Windows: no"
           cmp "$D/claw-gfx/claw-wujie-gfx.sh" wujie-lnl/claw-wujie-gfx.sh
           # equals ClawMacSetup's Apply on the same drive (modes apart: his is accel, the Windows test display)
           python3 tools/drive-diff.py --loose-mode "$D" "$T/ut/upgraded" CLAW-REPORT.txt CLAW-CHECK.txt smbios.txt \
@@ -500,7 +561,7 @@ jobs:
           # undo puts the newest backup back
           CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$D/Claw Update undo.command"
           diff -r "$T/after1/EFI" "$D/EFI"
-          echo "RESULT: Claw Update from macOS kept boot-args (accel, step 2), ladder=done:2 and serials, backed up the EFI, put the BlazarI Bluetooth driver on, equals Windows Apply apart from the mode, is idempotent, refuses during a test, undo restores"
+          echo "RESULT: Claw Update (app) from f753461's state kept boot-args (accel), ladder=done:1 and serials, backed up the EFI, put the BlazarI Bluetooth driver on, equals Windows Apply apart from the mode, is idempotent, refuses during a test, undo restores"
 
   publish:
     needs: [check, kexts, exe, mac-update]
@@ -523,11 +584,11 @@ jobs:
           name: ClawMac-update
       - name: Release wujie-lnl-latest
         run: |
-          notes="Built from ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: AirportItlwm with BE201 support (Eric-AirportItlwm), ClawPad.kext, clawpad and ClawKeyboard.app for the MSI Claw 8 AI+, and ClawMacSetup.exe (run it on the Claw in Windows: it builds the macOS USB stick or SSD). ClawMac-update.zip: updates a made drive from macOS (Safari unpacks it; double-click Claw Update in it). What works on a real Claw: see the README on the wujie-lnl branch."
+          notes="Built from ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: AirportItlwm with BE201 support (Eric-AirportItlwm), ClawPad.kext, clawpad and ClawKeyboard.app for the MSI Claw 8 AI+, and ClawMacSetup.exe (run it on the Claw in Windows: it builds the macOS USB stick or SSD). ClawUpdate.zip: the Claw Update app, which updates a made drive from macOS (download it once in Safari; later updates come through the app). ClawMac-update.zip and ClawMac-update.json: the update it installs. What works on a real Claw: see the README on the wujie-lnl branch."
           gh release view wujie-lnl-latest >/dev/null 2>&1 || \
             gh release create wujie-lnl-latest --prerelease --title "Claw Wi-Fi and controller kexts (wujie-lnl, latest build)" --notes "$notes"
           b=${GITHUB_SHA::7}; cp ClawMacSetup.exe "ClawMacSetup-$b.exe"     # a name per build: no mix-up with an older download
-          gh release upload wujie-lnl-latest ClawMac-extra-kexts.zip ClawMacSetup.exe "ClawMacSetup-$b.exe" ClawMac-update.zip --clobber
+          gh release upload wujie-lnl-latest ClawMac-extra-kexts.zip ClawMacSetup.exe "ClawMacSetup-$b.exe" ClawMac-update.zip ClawMac-update.json ClawUpdate.zip --clobber
           for a in $(gh release view wujie-lnl-latest --json assets --jq '.assets[].name' | grep '^ClawMacSetup-.*\.exe$' | grep -v "^ClawMacSetup-$b.exe$"); do
             gh release delete-asset wujie-lnl-latest "$a" -y; done
           gh release edit wujie-lnl-latest --notes "$notes" --title "ClawMacSetup build $b ($(date -u '+%b %-d %H:%M') UTC)"

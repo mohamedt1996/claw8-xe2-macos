@@ -1,0 +1,496 @@
+// Claw Update: updates the MSI Claw's macOS drive (EFI and CLAWMAC files) from macOS, by touch.
+// Reads ClawMac-update.json from this repository's wujie-lnl-latest release (https only), downloads ClawMac-update.zip,
+// checks its size and SHA-256 against the feed and every file against the zip's SHA256SUMS, then runs the drive
+// script's apply-update (EFI backed up, update staged in EFI/OC.new and checked, then swapped in; serials, mode,
+// boot-args and the Accel result kept) and installs the new tools. Undo puts the newest EFI backup back.
+// Administrator rights: the password is typed in this window (its own keypad, or ClawKeyboard) and passed to sudo
+// through a pipe; it is never written to disk or to the log.
+import AppKit
+import CryptoKit
+import Foundation
+
+let releaseBase = "https://github.com/Mohamedt1996/claw8-xe2-macos/releases/download/wujie-lnl-latest/"
+let feedURL = URL(string: releaseBase + "ClawMac-update.json")!
+let allowedHosts: Set<String> = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
+let env = ProcessInfo.processInfo.environment
+let clawmac: String = { if let v = env["CLAW_CLAWMAC"], !v.isEmpty { return v }; return "/Volumes/CLAWMAC" }()
+
+struct Feed {
+    let build: String
+    let zip: String
+    let sha256: String
+    let size: Int64
+    let pins: [String]
+    let notes: String
+}
+
+enum UpdateError: Error, CustomStringConvertible {
+    case msg(String)
+    var description: String { switch self { case .msg(let s): return s } }
+}
+
+func matches(_ s: String, _ pattern: String) -> Bool { s.range(of: pattern, options: .regularExpression) != nil }
+
+func parseFeed(_ data: Data) throws -> Feed {
+    guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw UpdateError.msg("The update list could not be read.") }
+    let build = o["build"] as? String ?? ""
+    let zip = o["zip"] as? String ?? ""
+    let sha = (o["sha256"] as? String ?? "").lowercased()
+    let size = (o["size"] as? NSNumber)?.int64Value ?? 0
+    guard matches(build, "^[0-9a-f]{7,40}$"), matches(zip, "^[A-Za-z0-9._-]+\\.zip$"), matches(sha, "^[0-9a-f]{64}$"), size > 0 else {
+        throw UpdateError.msg("The update list is incomplete.")
+    }
+    return Feed(build: build, zip: zip, sha256: sha, size: size, pins: o["pins"] as? [String] ?? [], notes: o["notes"] as? String ?? "")
+}
+
+func readText(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
+func installedBuild() -> String? {
+    readText(clawmac + "/claw-build.txt")?.trimmingCharacters(in: .whitespacesAndNewlines).filter { $0.isLetter || $0.isNumber || $0 == "." }
+}
+func clawmacPresent() -> Bool { FileManager.default.fileExists(atPath: clawmac + "/claw-gfx/claw-wujie-gfx.sh") }
+/// A build whose graphics driver differs from the drive's can only be applied from Windows (ClawMacSetup).
+func needsWindows(_ f: Feed) -> Bool {
+    let src = readText(clawmac + "/claw-gfx/SOURCES.txt") ?? ""
+    return f.pins.contains { !$0.isEmpty && !src.contains($0) }
+}
+
+func sha256(of path: String) throws -> String {
+    guard let h = FileHandle(forReadingAtPath: path) else { throw UpdateError.msg("The download could not be opened.") }
+    defer { h.closeFile() }
+    var hasher = SHA256()
+    while true {
+        let chunk = h.readData(ofLength: 1 << 20)
+        if chunk.isEmpty { break }
+        hasher.update(data: chunk)
+    }
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+}
+
+let logLock = NSLock()
+func appendLog(_ line: String) {
+    logLock.lock(); defer { logLock.unlock() }
+    let dir = clawmac + "/reports"
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let path = dir + "/claw-update.log"
+    if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+    if let h = FileHandle(forWritingAtPath: path), let d = (line + "\n").data(using: .utf8) { h.seekToEndOfFile(); h.write(d); h.closeFile() }
+}
+
+/// Runs a program; output lines go to onLine (and the caller's log). stdin, when given, is written then closed.
+@discardableResult
+func run(_ exe: String, _ args: [String], cwd: String? = nil, stdin: Data? = nil, onLine: ((String) -> Void)? = nil) -> (Int32, String) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: exe)
+    p.arguments = args
+    if let c = cwd { p.currentDirectoryURL = URL(fileURLWithPath: c) }
+    let out = Pipe(); p.standardOutput = out; p.standardError = out
+    let inp = Pipe(); p.standardInput = inp
+    var all = Data(), pending = Data()
+    let lock = NSLock()
+    out.fileHandleForReading.readabilityHandler = { fh in
+        let d = fh.availableData
+        if d.isEmpty { return }
+        lock.lock(); all.append(d); pending.append(d)
+        var lines: [String] = []
+        while let r = pending.firstIndex(of: 10) {
+            lines.append(String(decoding: pending[pending.startIndex..<r], as: UTF8.self))
+            pending.removeSubrange(pending.startIndex...r)
+        }
+        lock.unlock()
+        for l in lines { onLine?(l) }
+    }
+    do { try p.run() } catch { return (127, "could not start \(exe): \(error)") }
+    if let s = stdin { inp.fileHandleForWriting.write(s) }
+    inp.fileHandleForWriting.closeFile()
+    p.waitUntilExit()
+    out.fileHandleForReading.readabilityHandler = nil
+    let rest = out.fileHandleForReading.readDataToEndOfFile()
+    lock.lock(); all.append(rest); pending.append(rest); let tail = String(decoding: pending, as: UTF8.self); lock.unlock()
+    if !tail.isEmpty { onLine?(tail) }
+    return (p.terminationStatus, String(decoding: all, as: UTF8.self))
+}
+
+/// sudo with the password on its standard input; the environment the drive script needs goes through env.
+func sudoArgs(_ script: String, _ args: [String]) -> [String] {
+    var a = ["-S", "-k", "-p", "", "/usr/bin/env", "CLAW_CLAWMAC=" + clawmac]
+    for k in ["CLAW_EFI_DIR", "CLAW_DSDT", "CLAW_NO_TOOLS"] { if let v = env[k], !v.isEmpty { a.append(k + "=" + v) } }
+    return a + ["/bin/bash", "-c", script, "claw-update"] + args
+}
+func passwordWorks(_ pw: String) -> Bool {
+    run("/usr/bin/sudo", ["-S", "-k", "-p", "", "/usr/bin/true"], stdin: (pw + "\n").data(using: .utf8)).0 == 0
+}
+
+let updateScript = """
+set -e
+bash "$1/wujie-lnl/claw-wujie-gfx.sh" apply-update "$1"
+[ -n "${CLAW_NO_TOOLS:-}" ] || bash "$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh" tools
+"""
+let undoScript = "bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" efi-restore"
+
+/// Checks a downloaded update against the feed and unpacks it; returns the ClawMac-update folder.
+func verifyAndUnpack(zip: String, feed: Feed, log: (String) -> Void) throws -> String {
+    let size = ((try? FileManager.default.attributesOfItem(atPath: zip))?[.size] as? NSNumber)?.int64Value ?? -1
+    guard size == feed.size else { throw UpdateError.msg("The download is incomplete (\(size) of \(feed.size) bytes). Nothing was changed.") }
+    let sum = try sha256(of: zip)
+    guard sum == feed.sha256 else { throw UpdateError.msg("The download does not match the published checksum. Nothing was changed.") }
+    log("ok    download checked: SHA-256 \(sum.prefix(16))…")
+    let dir = NSTemporaryDirectory() + "ClawUpdate-" + UUID().uuidString
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let (rc, out) = run("/usr/bin/ditto", ["-x", "-k", zip, dir])
+    guard rc == 0 else { throw UpdateError.msg("The update could not be unpacked: \(out)") }
+    let p = dir + "/ClawMac-update"
+    guard readText(p + "/claw-build.txt")?.trimmingCharacters(in: .whitespacesAndNewlines) == feed.build else {
+        throw UpdateError.msg("The update's build does not match the update list. Nothing was changed.")
+    }
+    let (rc2, out2) = run("/usr/bin/shasum", ["-a", "256", "-c", "--quiet", "SHA256SUMS"], cwd: p)
+    guard rc2 == 0 else { throw UpdateError.msg("Files in the update are damaged: \(out2.prefix(300)). Nothing was changed.") }
+    run("/usr/bin/xattr", ["-cr", p])
+    log("ok    every file of build \(feed.build) checked")
+    return p
+}
+
+func installPayload(_ p: String, password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs(updateScript, [p]), stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
+func undoLast(password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs(undoScript, []), stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
+func restartNow() { _ = run("/usr/bin/osascript", ["-e", "tell application \"loginwindow\" to «event aevtrrst»"]) }
+
+// MARK: command line (tests): --cli-check FEED.json | --cli-update FEED.json ZIP | --cli-undo; password on stdin
+func cli(_ a: [String]) -> Int32 {
+    let pw = readLine() ?? ""
+    let say: (String) -> Void = { print($0); appendLog($0) }
+    do {
+        switch a.first ?? "" {
+        case "--cli-check", "--cli-update":
+            guard a.count >= 2, let d = FileManager.default.contents(atPath: a[1]) else { print("usage"); return 2 }
+            let f = try parseFeed(d)
+            print("installed: \(installedBuild() ?? "unknown")  latest: \(f.build)  needs Windows: \(needsWindows(f) ? "yes" : "no")")
+            if a[0] == "--cli-check" { return 0 }
+            guard a.count >= 3 else { return 2 }
+            if needsWindows(f) { print("this build changes the graphics driver: ClawMacSetup in Windows"); return 3 }
+            let p = try verifyAndUnpack(zip: a[2], feed: f, log: say)
+            return installPayload(p, password: pw, log: say)
+        case "--cli-undo":
+            return undoLast(password: pw, log: say)
+        default:
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo (password on stdin)"); return 2
+        }
+    } catch {
+        print("NOT UPDATED: \(error)"); return 1
+    }
+}
+
+// MARK: window
+final class Downloader: NSObject, URLSessionDownloadDelegate {
+    var progress: (Double) -> Void = { _ in }
+    var done: (Result<String, Error>) -> Void = { _ in }
+    var dest = ""
+    func urlSession(_ s: URLSession, downloadTask t: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten w: Int64, totalBytesExpectedToWrite e: Int64) {
+        if e > 0 { progress(Double(w) / Double(e)) }
+    }
+    func urlSession(_ s: URLSession, downloadTask t: URLSessionDownloadTask, didFinishDownloadingTo loc: URL) {
+        let final = t.currentRequest?.url ?? t.response?.url
+        guard let u = final, u.scheme == "https", let h = u.host, allowedHosts.contains(h),
+              let http = t.response as? HTTPURLResponse, http.statusCode == 200 else {
+            done(.failure(UpdateError.msg("The download did not come from GitHub's release files. Nothing was changed."))); return
+        }
+        try? FileManager.default.removeItem(atPath: dest)
+        do { try FileManager.default.moveItem(at: loc, to: URL(fileURLWithPath: dest)); done(.success(dest)) } catch { done(.failure(error)) }
+    }
+    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError e: Error?) {
+        if let e = e { done(.failure(UpdateError.msg("The download stopped: \(e.localizedDescription). Nothing was changed."))) }
+    }
+}
+
+func bigButton(_ title: String, _ target: AnyObject, _ action: Selector, primary: Bool = false) -> NSButton {
+    let b = NSButton(title: title, target: target, action: action)
+    b.bezelStyle = .regularSquare
+    b.isBordered = true
+    b.font = NSFont.systemFont(ofSize: primary ? 24 : 20, weight: primary ? .semibold : .regular)
+    b.translatesAutoresizingMaskIntoConstraints = false
+    b.heightAnchor.constraint(equalToConstant: primary ? 72 : 60).isActive = true
+    if primary { b.bezelColor = NSColor.systemBlue; b.keyEquivalent = "\r" }
+    return b
+}
+func label(_ s: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .labelColor) -> NSTextField {
+    let l = NSTextField(wrappingLabelWithString: s)
+    l.font = NSFont.systemFont(ofSize: size, weight: weight)
+    l.textColor = color
+    l.translatesAutoresizingMaskIntoConstraints = false
+    return l
+}
+
+final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    var window: NSWindow!
+    let title = label("Claw Update", size: 34, weight: .bold)
+    let versions = label("", size: 20)
+    let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
+    let bar = NSProgressIndicator()
+    let logView = NSTextView()
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!
+    var mainStack: NSStackView!, restartRow: NSStackView!
+    var pwPanel: NSView!
+    let pwField = NSSecureTextField()
+    let pwNote = label("", size: 16, color: .systemOrange)
+    var pwDone: ((String?) -> Void)?
+    var keyButtons: [NSButton] = []
+    var shift = false, symbols = false
+    var feed: Feed?
+    var busy = false
+    let downloader = Downloader()
+    var session: URLSession?
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 700), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = "Claw Update"
+        window.delegate = self
+        let root = NSView(); window.contentView = root
+        updateBtn = bigButton("Update", self, #selector(update), primary: true)
+        undoBtn = bigButton("Undo last update", self, #selector(undo))
+        checkBtn = bigButton("Check again", self, #selector(check))
+        restartBtn = bigButton("Restart now", self, #selector(restart), primary: true)
+        laterBtn = bigButton("Later", self, #selector(later))
+        let row = NSStackView(views: [undoBtn, checkBtn]); row.distribution = .fillEqually; row.spacing = 16
+        restartRow = NSStackView(views: [restartBtn, laterBtn]); restartRow.distribution = .fillEqually; restartRow.spacing = 16; restartRow.isHidden = true
+        bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar; bar.isHidden = true
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.documentView = logView
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        logView.isEditable = false; logView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        logView.autoresizingMask = [.width]; logView.textColor = .secondaryLabelColor; logView.backgroundColor = NSColor(white: 0.08, alpha: 1)
+        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, restartRow, scroll])
+        mainStack.orientation = .vertical; mainStack.alignment = .leading; mainStack.spacing = 18
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(mainStack)
+        for v in [updateBtn!, row, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
+        NSLayoutConstraint.activate([
+            mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 36),
+            mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -36),
+            mainStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 28),
+            mainStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -28),
+            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
+        ])
+        buildPasswordPanel(root)
+        window.center(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        updateBtn.isEnabled = false
+        check()
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
+    func windowShouldClose(_ s: NSWindow) -> Bool {
+        if busy { status.stringValue = "Please wait: the update is being written. Closing now could leave it half done."; return false }
+        return true
+    }
+
+    func log(_ s: String) {
+        appendLog(s)
+        DispatchQueue.main.async {
+            self.logView.textStorage?.append(NSAttributedString(string: s + "\n", attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)]))
+            self.logView.scrollToEndOfDocument(nil)
+        }
+    }
+    func setStatus(_ s: String, _ c: NSColor = .secondaryLabelColor) { DispatchQueue.main.async { self.status.stringValue = s; self.status.textColor = c } }
+    func setBusy(_ b: Bool) {
+        DispatchQueue.main.async {
+            self.busy = b
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn] { x?.isEnabled = !b }
+            if !b { self.refreshButtons() }
+        }
+    }
+    func refreshButtons() {
+        undoBtn.isEnabled = !busy && hasBackup()
+        guard let f = feed else { updateBtn.isEnabled = false; return }
+        updateBtn.isEnabled = !busy && clawmacPresent() && !needsWindows(f)
+        updateBtn.title = installedBuild() == f.build ? "Install build \(f.build) again" : "Update to build \(f.build)"
+    }
+    func hasBackup() -> Bool { ((try? FileManager.default.contentsOfDirectory(atPath: clawmac + "/efi-backups")) ?? []).contains { !$0.hasPrefix(".") } }
+
+    @objc func check() {
+        restartRow.isHidden = true
+        versions.stringValue = "On this drive: build \(installedBuild() ?? "unknown")"
+        guard clawmacPresent() else {
+            setStatus("The CLAWMAC drive is not mounted, so there is nothing to update. Start the Claw from its macOS drive.", .systemOrange); refreshButtons(); return
+        }
+        setStatus("Checking for updates…")
+        var req = URLRequest(url: feedURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30)
+        req.setValue("ClawUpdate", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            DispatchQueue.main.async {
+                guard err == nil, let d = data, (resp as? HTTPURLResponse)?.statusCode == 200, let f = try? parseFeed(d) else {
+                    self.setStatus("Could not reach the update list. Check Wi-Fi, then tap Check again.", .systemOrange); self.refreshButtons(); return
+                }
+                self.feed = f
+                let have = installedBuild()
+                self.versions.stringValue = "On this drive: build \(have ?? "unknown")     Newest: build \(f.build)"
+                if needsWindows(f) {
+                    self.setStatus("Build \(f.build) changes the graphics driver, which only ClawMacSetup in Windows can install. Nothing to do here.", .systemOrange)
+                } else if have == f.build {
+                    self.setStatus("This drive has the newest build.", .systemGreen)
+                } else {
+                    self.setStatus("A newer build is ready. Your Metal setting, serial number and EFI backup are kept. \(f.notes)", .labelColor)
+                }
+                self.refreshButtons()
+            }
+        }.resume()
+    }
+
+    @objc func update() {
+        guard let f = feed, !busy else { return }
+        askPassword("Your Mac password, to write the update to the drive") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true)
+            self.bar.isHidden = false; self.bar.doubleValue = 0
+            self.setStatus("Downloading build \(f.build)…", .labelColor)
+            self.log("== \(Date()) Claw Update app: build \(installedBuild() ?? "unknown") to \(f.build)")
+            let cache = NSHomeDirectory() + "/Library/Caches/ClawUpdate"
+            try? FileManager.default.createDirectory(atPath: cache, withIntermediateDirectories: true)
+            self.downloader.dest = cache + "/" + f.zip
+            self.downloader.progress = { v in DispatchQueue.main.async { self.bar.doubleValue = v * 0.6 } }
+            self.downloader.done = { r in
+                DispatchQueue.global().async {
+                    switch r {
+                    case .failure(let e): self.fail("\(e)")
+                    case .success(let zip):
+                        do {
+                            DispatchQueue.main.async { self.bar.doubleValue = 0.65 }
+                            self.setStatus("Checking the download…", .labelColor)
+                            let p = try verifyAndUnpack(zip: zip, feed: f, log: self.log)
+                            DispatchQueue.main.async { self.bar.doubleValue = 0.75 }
+                            self.setStatus("Writing the update (the EFI is backed up first). Keep the Claw on power and don't close this window.", .labelColor)
+                            let rc = installPayload(p, password: pw, log: self.log)
+                            try? FileManager.default.removeItem(atPath: (p as NSString).deletingLastPathComponent)
+                            if rc != 0 { self.fail("The update stopped (the reason is in the list below). The drive starts as before."); return }
+                            DispatchQueue.main.async {
+                                self.bar.doubleValue = 1
+                                self.versions.stringValue = "On this drive: build \(installedBuild() ?? "unknown")"
+                                self.status.stringValue = "Build \(f.build) is installed. Restart the Claw to use it."
+                                self.status.textColor = .systemGreen
+                                self.restartRow.isHidden = false
+                            }
+                            self.setBusy(false)
+                        } catch { self.fail("\(error)") }
+                    }
+                }
+            }
+            let s = URLSession(configuration: .ephemeral, delegate: self.downloader, delegateQueue: nil)
+            self.session = s
+            var req = URLRequest(url: URL(string: releaseBase + f.zip)!)
+            req.setValue("ClawUpdate", forHTTPHeaderField: "User-Agent")
+            s.downloadTask(with: req).resume()
+        }
+    }
+    func fail(_ s: String) {
+        log("NOT UPDATED: " + s)
+        setStatus(s, .systemRed)
+        DispatchQueue.main.async { self.bar.isHidden = true }
+        setBusy(false)
+    }
+
+    @objc func undo() {
+        guard !busy else { return }
+        let a = NSAlert()
+        a.messageText = "Put the drive's EFI back as it was before the last update?"
+        a.informativeText = "The newest backup in CLAWMAC/efi-backups goes back in place. The files on CLAWMAC stay as they are."
+        a.addButton(withTitle: "Undo"); a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        askPassword("Your Mac password, to put the EFI backup back") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true); self.setStatus("Putting the backup back…", .labelColor)
+            DispatchQueue.global().async {
+                let rc = undoLast(password: pw, log: self.log)
+                if rc != 0 { self.fail("Undo did not finish (the reason is below). The drive starts as before."); return }
+                self.setStatus("The EFI is back as it was before the last update. Restart the Claw to use it.", .systemGreen)
+                DispatchQueue.main.async { self.restartRow.isHidden = false }
+                self.setBusy(false)
+            }
+        }
+    }
+    @objc func restart() { restartNow() }
+    @objc func later() { restartRow.isHidden = true; setStatus("The update is used at the next restart.", .secondaryLabelColor) }
+
+    // MARK: password panel with its own keypad (touch, no keyboard needed)
+    func buildPasswordPanel(_ root: NSView) {
+        let p = NSVisualEffectView(); p.material = .hudWindow; p.blendingMode = .withinWindow; p.state = .active
+        p.translatesAutoresizingMaskIntoConstraints = false; p.isHidden = true
+        root.addSubview(p)
+        NSLayoutConstraint.activate([p.leadingAnchor.constraint(equalTo: root.leadingAnchor), p.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                                     p.topAnchor.constraint(equalTo: root.topAnchor), p.bottomAnchor.constraint(equalTo: root.bottomAnchor)])
+        let head = label("Your Mac password", size: 24, weight: .semibold)
+        head.identifier = NSUserInterfaceItemIdentifier("pwhead")
+        pwField.font = NSFont.systemFont(ofSize: 26); pwField.translatesAutoresizingMaskIntoConstraints = false
+        pwField.target = self; pwField.action = #selector(pwOK)
+        let rows = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
+        var stacks: [NSView] = [head, pwField, pwNote]
+        for r in rows {
+            let s = NSStackView(); s.spacing = 8; s.distribution = .fillEqually
+            for ch in r { let b = keyButton(String(ch)); s.addArrangedSubview(b) }
+            stacks.append(s)
+        }
+        let shiftB = keyButton("⇧", #selector(toggleShift)), symB = keyButton("#+=", #selector(toggleSymbols))
+        let space = keyButton("space", #selector(spaceKey)), back = keyButton("⌫", #selector(backKey))
+        let bottom = NSStackView(views: [shiftB, symB, space, back]); bottom.spacing = 8; bottom.distribution = .fillEqually
+        let cancel = bigButton("Cancel", self, #selector(pwCancel)), ok = bigButton("OK", self, #selector(pwOK), primary: true)
+        let act = NSStackView(views: [cancel, ok]); act.spacing = 16; act.distribution = .fillEqually
+        stacks += [bottom, act]
+        let v = NSStackView(views: stacks); v.orientation = .vertical; v.alignment = .leading; v.spacing = 10
+        v.translatesAutoresizingMaskIntoConstraints = false
+        p.addSubview(v)
+        for x in stacks where x !== head && x !== pwNote { x.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true }
+        NSLayoutConstraint.activate([v.leadingAnchor.constraint(equalTo: p.leadingAnchor, constant: 36), v.trailingAnchor.constraint(equalTo: p.trailingAnchor, constant: -36),
+                                     v.centerYAnchor.constraint(equalTo: p.centerYAnchor)])
+        pwPanel = p
+    }
+    func keyButton(_ t: String, _ action: Selector = #selector(Controller.charKey(_:))) -> NSButton {
+        let b = NSButton(title: t, target: self, action: action)
+        b.bezelStyle = .regularSquare; b.font = NSFont.systemFont(ofSize: 22)
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        if action == #selector(Controller.charKey(_:)) { keyButtons.append(b) }
+        return b
+    }
+    let symbolMap: [Character: String] = ["1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")",
+        "q": "-", "w": "_", "e": "=", "r": "+", "t": "[", "y": "]", "u": "{", "i": "}", "o": ";", "p": ":",
+        "a": "'", "s": "\"", "d": ",", "f": ".", "g": "/", "h": "?", "j": "<", "k": ">", "l": "\\", "z": "|", "x": "~", "c": "`", "v": "€", "b": "£", "n": "§", "m": "°"]
+    var baseKeys: [String] = []
+    func relabel() {
+        if baseKeys.isEmpty { baseKeys = keyButtons.map { $0.title } }
+        for (b, k) in zip(keyButtons, baseKeys) {
+            if symbols, let c = k.first, let s = symbolMap[c] { b.title = s } else { b.title = shift ? k.uppercased() : k }
+        }
+    }
+    @objc func charKey(_ b: NSButton) { pwField.stringValue += b.title; if shift { shift = false; relabel() } }
+    @objc func toggleShift() { shift.toggle(); relabel() }
+    @objc func toggleSymbols() { symbols.toggle(); relabel() }
+    @objc func spaceKey() { pwField.stringValue += " " }
+    @objc func backKey() { var s = pwField.stringValue; if !s.isEmpty { s.removeLast() }; pwField.stringValue = s }
+    func askPassword(_ why: String, _ done: @escaping (String?) -> Void) {
+        pwDone = done; pwField.stringValue = ""; pwNote.stringValue = why; pwNote.textColor = .secondaryLabelColor
+        shift = false; symbols = false; relabel()
+        pwPanel.isHidden = false; window.makeFirstResponder(pwField)
+    }
+    @objc func pwCancel() { pwPanel.isHidden = true; pwField.stringValue = ""; let d = pwDone; pwDone = nil; d?(nil) }
+    @objc func pwOK() {
+        let pw = pwField.stringValue
+        guard !pw.isEmpty else { return }
+        pwNote.stringValue = "Checking…"
+        DispatchQueue.global().async {
+            let good = passwordWorks(pw)
+            DispatchQueue.main.async {
+                if !good { self.pwField.stringValue = ""; self.pwNote.stringValue = "That password didn't work. Try again."; self.pwNote.textColor = .systemOrange; return }
+                self.pwPanel.isHidden = true; self.pwField.stringValue = ""
+                let d = self.pwDone; self.pwDone = nil; d?(pw)
+            }
+        }
+    }
+}
+
+signal(SIGPIPE, SIG_IGN)   // sudo may not read the password (no password needed): writing it must not end the app
+let args = Array(CommandLine.arguments.dropFirst())
+if let a = args.first, a.hasPrefix("--cli-") { exit(cli(args)) }
+let app = NSApplication.shared
+let controller = Controller()
+app.delegate = controller
+app.setActivationPolicy(.regular)
+app.run()

@@ -34,6 +34,7 @@ CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
+POS=""; case $CMD in apply-update|efi-restore) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
@@ -62,19 +63,29 @@ efi_dev() {
 	return 1
 }
 MNT=""; MOUNTED_HERE=no
+efi_mend() {   # a power cut between the two renames of a staged update or restore: put a checked copy in place
+	[ -d "$MNT/EFI/OC" ] && return 0
+	local c; for c in OC.new OC.restoring; do
+		[ -f "$MNT/EFI/$c/.claw-checked" ] && mv "$MNT/EFI/$c" "$MNT/EFI/OC" && { rm -f "$MNT/EFI/OC/.claw-checked"; warn "EFI/OC put back from the checked $c"; return 0; }
+	done
+	[ -d "$MNT/EFI/OC.old" ] && mv "$MNT/EFI/OC.old" "$MNT/EFI/OC" && warn "EFI/OC put back from OC.old"
+	true
+}
 efi_mount() {
-	if [ -n "${CLAW_EFI_DIR:-}" ]; then MNT=$CLAW_EFI_DIR; [ -f "$MNT/EFI/OC/ClawModes.txt" ] || die "$MNT: no EFI/OC/ClawModes.txt"; return 0; fi   # tests
+	if [ -n "${CLAW_EFI_DIR:-}" ]; then MNT=$CLAW_EFI_DIR; efi_mend; [ -f "$MNT/EFI/OC/ClawModes.txt" ] || die "$MNT: no EFI/OC/ClawModes.txt"; return 0; fi   # tests
 	local d; d=$(efi_dev) || die "cannot tell which partition OpenCore booted from: pass --efi diskXsY (diskutil list)"
 	MNT=$(diskutil info "$d" 2>/dev/null | awk -F': *' '/Mount Point/{print $2; exit}')
 	if [ -z "$MNT" ]; then diskutil mount "$d" >/dev/null || die "diskutil mount $d failed"; MOUNTED_HERE=yes
 		MNT=$(diskutil info "$d" | awk -F': *' '/Mount Point/{print $2; exit}'); fi
+	efi_mend
 	[ -f "$MNT/EFI/OC/config.plist" ] || die "$d ($MNT) has no EFI/OC/config.plist"
 	[ -f "$MNT/EFI/OC/ClawModes.txt" ] || die "$MNT/EFI/OC/ClawModes.txt missing: not a wujie-lnl EFI"
 	ok "EFI $d at $MNT"
 }
 efi_unmount() { [ "$MOUNTED_HERE" = yes ] && diskutil unmount "$MNT" >/dev/null 2>&1; }
-CFG() { printf '%s' "$MNT/EFI/OC/config.plist"; }
-modes_get() { sed -n "s/^$1=//p" "$MNT/EFI/OC/ClawModes.txt" | tr -d '\r' | tail -1; }   # last line wins (extra= may be appended)
+OCN=OC   # the OpenCore folder that CFG, modes_get and modes_set work on (OC.new while an update is staged)
+CFG() { printf '%s' "$MNT/EFI/$OCN/config.plist"; }
+modes_get() { sed -n "s/^$1=//p" "$MNT/EFI/$OCN/ClawModes.txt" | tr -d '\r' | tail -1; }   # last line wins (extra= may be appended)
 find_idx() { # array key value -> index of the first dict in array whose key equals value
 	local i=0 v
 	while v=$($PB -c "Print :$1:$i:$2" "$(CFG)" 2>/dev/null); do
@@ -107,7 +118,7 @@ set_mode() { # safe|display|accel
 		on=false; case ",$modes," in *",$m,"*) on=true;; esac
 		plutil -replace "Kernel.Add.$i.Enabled" -bool "$on" "$(CFG)" || die "could not set $k Enabled"
 		ok "$k Enabled=$on"
-	done < <(grep '^kext\.' "$MNT/EFI/OC/ClawModes.txt")
+	done < <(grep '^kext\.' "$MNT/EFI/$OCN/ClawModes.txt")
 	[ -n "${CLAW_EFI_DIR:-}" ] || nvram boot-args="$ba" 2>/dev/null || true   # OpenCore writes the config's value again at the next boot
 	ok "EFI mode $m (boot-args: $ba)"
 }
@@ -167,7 +178,7 @@ aux_kc() {
 
 TOOLS_STAMP=/usr/local/share/claw/tools.sha
 gfx_sum() { cat "$HERE/SOURCES.txt" "$HERE/claw-wujie-gfx.sh" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
-tools_sum() { cat "$HERE/clawpad" "$HERE/claw-wujie-gfx.sh" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" "$HERE/../graphics-report.command" "$HERE/../usb-report.command" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
+tools_sum() { cat "$HERE/clawpad" "$HERE/claw-wujie-gfx.sh" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" "$HERE/ClawUpdate.app/Contents/MacOS/ClawUpdate" "$HERE/../graphics-report.command" "$HERE/../usb-report.command" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
 install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" only when the stick has newer ones than the last install
 	local sum; sum=$(tools_sum)
 	fix_modes; [ -d /Library/GPUBundles/NVMTLDriverLib.bundle ] && { gfx_readable || true; }
@@ -182,11 +193,20 @@ install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" o
 		ok "/usr/local/bin/clawpad (controller mode: clawpad xinput|desktop|toggle)"
 	fi
 	install_keyboard
+	install_updater
 	install_reports
 	[ "${1:-}" = force ] || warn "if the on-screen keyboard stops typing: Privacy & Security > Accessibility, turn ClawKeyboard off and on"
 	mkdir -p "$(dirname "$TOOLS_STAMP")"; echo "$sum" > "$TOOLS_STAMP"
 }
 
+install_updater() {   # Claw Update.app in Applications: updates this drive from macOS (see ClawUpdate.app on CLAWMAC)
+	[ -d "$HERE/ClawUpdate.app" ] || return 0
+	local A="/Applications/Claw Update.app"
+	rm -rf "$A"; ditto "$HERE/ClawUpdate.app" "$A"; xattr -cr "$A" 2>/dev/null || true
+	chown -R root:wheel "$A"; open_modes "$A"
+	/usr/bin/codesign -f -s - -r='designated => identifier "io.github.mohamedt1996.clawupdate"' "$A" >/dev/null 2>&1 || warn "codesign Claw Update.app"
+	ok "/Applications/Claw Update.app (updates this drive from macOS)"
+}
 KB_AGENT=/Library/LaunchAgents/io.github.mohamedt1996.clawkeyboard.plist
 console_uid() { stat -f %u /dev/console 2>/dev/null; }
 # Files copied from CLAWMAC (FAT32) come out owner-only (drwx------: macOS 26 mounts FAT through FSKit with mode 700).
@@ -434,7 +454,7 @@ LADDER_TOKENS=" nmxgamma=0 -intelxefb_noscale -intelxefb_norates nmxflip=0 nmxas
 LADDER_LOG=${CLAW_LADDER_LOG:-/var/tmp/claw-reports/accel-ladder.txt}   # never create /Volumes/CLAWMAC as a folder
 [ -z "${CLAW_LADDER_LOG:-}" ] && [ -d /Volumes/CLAWMAC/claw-gfx ] && LADDER_LOG=/Volumes/CLAWMAC/reports/accel-ladder.txt
 modes_set() {   # key value: the key's line replaced (all of them), or added
-	local f="$MNT/EFI/OC/ClawModes.txt" t; t=$(mktemp)
+	local f="$MNT/EFI/$OCN/ClawModes.txt" t; t=$(mktemp)
 	tr -d '\r' < "$f" | grep -v "^$1=" > "$t"; printf '%s=%s\n' "$1" "$2" >> "$t"
 	cat "$t" > "$f"; rm -f "$t"
 }
@@ -571,25 +591,44 @@ apply_update() {   # <ClawMac-update folder>
 	done
 	m=$(mode_of); case $m in safe|display|accel) ;; *) die "boot-args were edited by hand ($m): not updated";; esac
 	ba0=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")
+	# room for a second copy of OC next to the first (the EFI partition is usually 200-300 MB, OC about 45 MB)
+	local free need; free=$(df -k "$MNT" | awk 'NR==2 {print $4}'); need=$(( $(du -sk "$MNT/EFI/OC" | cut -f1) * 2 + 20480 ))
+	[ -z "${CLAW_EFI_DIR:-}" ] || free=${CLAW_EFI_FREE_KB:-$free}
+	[ "$free" -ge "$need" ] || die "the EFI partition has $((free / 1024)) MB free, the update needs $((need / 1024)) MB: nothing changed"
 	bk="$CLAWMAC_ROOT/efi-backups/$(date +%Y%m%d-%H%M%S)-before-$(tr -dc 'A-Za-z0-9.' < "$P/claw-build.txt" | cut -c1-20)"
-	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" || die "could not back up the EFI to $bk"
+	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" && diff -rq "$MNT/EFI" "$bk/EFI" >/dev/null || die "could not back up the EFI to $bk: nothing changed"
 	ok "EFI backed up to ${bk#$CLAWMAC_ROOT/}"
+	# staged: the update is made in EFI/OC.new and checked; the drive keeps starting from EFI/OC until the swap,
+	# two renames on the same partition (a power cut between them leaves OC.old and a checked OC.new: efi_mend)
+	rm -rf "$MNT/EFI/OC.new" "$MNT/EFI/OC.old"
+	ditto "$MNT/EFI/OC" "$MNT/EFI/OC.new" || { rm -rf "$MNT/EFI/OC.new"; die "could not copy EFI/OC: nothing changed"; }
+	OCN=OC.new
 	# CLAW_DSDT: an ACPI dump's DSDT, as ClawMacSetup passes its own (tests); in macOS the drive already has the
 	# Claw's shutdown fixes from Windows, and update only adds what is missing
-	if ! "$py" -I "$P/wujie-lnl/adapt_wujie_efi.py" update --oc "$MNT/EFI/OC" --extra-kexts "$P/x" ${CLAW_DSDT:+--dsdt "$CLAW_DSDT"}; then
-		rm -rf "$MNT/EFI/OC" && ditto "$bk/EFI/OC" "$MNT/EFI/OC"
-		die "the EFI update failed: the backup is back in place"
+	if ! "$py" -I "$P/wujie-lnl/adapt_wujie_efi.py" update --oc "$MNT/EFI/OC.new" --extra-kexts "$P/x" ${CLAW_DSDT:+--dsdt "$CLAW_DSDT"}; then
+		rm -rf "$MNT/EFI/OC.new"; die "the EFI update failed: nothing on the EFI changed"
 	fi
 	set_mode "$m" >/dev/null      # kernel extension switches from ClawModes.txt for the same mode, as Apply does
 	ba1=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")
+	if ! "$py" -I "$P/wujie-lnl/check_oc.py" "$MNT/EFI/OC.new"; then
+		rm -rf "$MNT/EFI/OC.new"; die "the updated EFI did not pass its check: nothing on the EFI changed"
+	fi
+	local ibt="$MNT/EFI/OC.new/Kexts/IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware"
+	if [ -f "$P/ibt_fwcheck.py" ] && [ -f "$ibt" ] && ! "$py" -I "$P/ibt_fwcheck.py" "$ibt"; then
+		rm -rf "$MNT/EFI/OC.new"; die "the Bluetooth driver in the update would find no firmware: nothing on the EFI changed"
+	fi
+	[ "$(modes_get ladder)" = "$st" ] || { rm -rf "$MNT/EFI/OC.new"; die "the Accel test result would change ('$st'): nothing on the EFI changed"; }
+	: > "$MNT/EFI/OC.new/.claw-checked"; sync
+	mv "$MNT/EFI/OC" "$MNT/EFI/OC.old" && mv "$MNT/EFI/OC.new" "$MNT/EFI/OC" || { [ -d "$MNT/EFI/OC" ] || mv "$MNT/EFI/OC.old" "$MNT/EFI/OC"; die "could not swap EFI/OC: the old one is in place"; }
+	OCN=OC; rm -f "$MNT/EFI/OC/.claw-checked"; rm -rf "$MNT/EFI/OC.old"; sync
 	if [ "$ba0" = "$ba1" ]; then ok "EFI updated; mode $m and its boot-args unchanged"
 	else warn "boot-args changed: before '$ba0', now '$ba1'"; fi
-	[ "$(modes_get ladder)" = "$st" ] || warn "Accel test result was '$st', now '$(modes_get ladder)'"
 	# the drive's scripts and tools, as ClawMacSetup's Apply copies them
 	L=$P/wujie-lnl
 	cp "$L/claw-wujie-gfx.sh" "$CLAWMAC_ROOT/claw-gfx/claw-wujie-gfx.sh"
 	[ -f "$P/x/clawpad" ] && cp "$P/x/clawpad" "$CLAWMAC_ROOT/claw-gfx/clawpad"
 	[ -d "$P/x/ClawKeyboard.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawKeyboard.app"; cp -R "$P/x/ClawKeyboard.app" "$CLAWMAC_ROOT/claw-gfx/"; }
+	[ -d "$P/x/ClawUpdate.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawUpdate.app"; cp -R "$P/x/ClawUpdate.app" "$CLAWMAC_ROOT/claw-gfx/"; }
 	while IFS='|' read -r src dst; do
 		[ -f "$L/$src" ] && cp "$L/$src" "$CLAWMAC_ROOT/$dst"
 	done <<<"$UPD_STARTERS"
@@ -603,8 +642,11 @@ efi_restore() {   # [backup folder]: the newest efi-backups entry back onto the 
 	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | sort | tail -1)
 	[ -d "$bk/EFI/OC" ] || die "no EFI backup in $CLAWMAC_ROOT/efi-backups"
 	efi_mount
-	rm -rf "$MNT/EFI.restoring" && ditto "$bk/EFI" "$MNT/EFI.restoring" || die "could not copy $bk"
-	rm -rf "$MNT/EFI" && mv "$MNT/EFI.restoring" "$MNT/EFI" || die "restore failed: the backup is still in $bk"
+	rm -rf "$MNT/EFI/OC.restoring" "$MNT/EFI/OC.old" && ditto "$bk/EFI/OC" "$MNT/EFI/OC.restoring" && diff -rq "$bk/EFI/OC" "$MNT/EFI/OC.restoring" >/dev/null ||
+		{ rm -rf "$MNT/EFI/OC.restoring"; die "could not copy $bk: nothing changed"; }
+	: > "$MNT/EFI/OC.restoring/.claw-checked"; sync
+	mv "$MNT/EFI/OC" "$MNT/EFI/OC.old" && mv "$MNT/EFI/OC.restoring" "$MNT/EFI/OC" || { [ -d "$MNT/EFI/OC" ] || mv "$MNT/EFI/OC.old" "$MNT/EFI/OC"; die "restore failed: the backup is still in $bk"; }
+	rm -f "$MNT/EFI/OC/.claw-checked"; rm -rf "$MNT/EFI/OC.old"; sync
 	ok "EFI restored from ${bk#$CLAWMAC_ROOT/}"
 	efi_unmount
 }
@@ -638,8 +680,8 @@ ladder) need_root; case ${MODE_ARG:-start} in
 	state) efi_mount; ladder_state; efi_unmount;;
 	health) ladder_health;;
 	*) die "ladder start|check|state|health";; esac;;
-apply-update) need_root; apply_update "${1:?update folder}";;
-efi-restore) need_root; efi_restore "${1:-}";;
+apply-update) need_root; apply_update "${POS:?update folder}";;
+efi-restore) need_root; efi_restore "$POS";;
 gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
 *) sed -n '2,18p' "$0"; exit 2;;

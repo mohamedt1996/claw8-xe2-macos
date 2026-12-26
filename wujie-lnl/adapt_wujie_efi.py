@@ -524,9 +524,10 @@ def build_gfx(a):
         with open(a.inventory, encoding="utf-8-sig") as f:
             ov = display_override(json.load(f), out)
         print("display override:", ov or "no panel EDID in the inventory")
-    kb = os.path.join(a.extra_kexts, "ClawKeyboard.app") if a.extra_kexts else ""
-    if kb and os.path.isdir(kb):
-        shutil.copytree(kb, os.path.join(out, "ClawKeyboard.app"))
+    for app in ("ClawKeyboard.app", "ClawUpdate.app"):
+        kb = os.path.join(a.extra_kexts, app) if a.extra_kexts else ""
+        if kb and os.path.isdir(kb):
+            shutil.copytree(kb, os.path.join(out, app))
     with open(os.path.join(out, "SOURCES.txt"), "w", newline="\n") as f:
         f.write(f"IntelXeFB/NMXAccel/NMXAGDC: {'H3C MegaBook ' + pins['H3C_COMMIT'] if a.fb == 'h3c' else 'Wujie 14 ' + pins['WUJIE_COMMIT'] + ' (BL3 backlight build)'}\n"
                 f"GPUBundles (NVMTLDriverLib.bundle, nvmtl/): H3C MegaBook {pins['H3C_COMMIT']}\n"

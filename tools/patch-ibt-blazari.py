@@ -18,6 +18,8 @@ import struct
 import sys
 import zlib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 OLD, NEW = b"0190-0041", b"0190-0291"
 FILES = ("iml.sfi", "usb.ddc", "usb.sfi")
 PAGE = 0x1000
@@ -124,7 +126,13 @@ def main():
     assert last[2] + last[3] <= taddr + tsize and taddr + tsize - (last[2] + last[3]) < 16
     for f, (off, name_p, data_p, size) in entries.items():
         zlib.decompress(bytes(d[data_p:data_p + size]))   # the old ones are plain zlib
-    room_lo, room_hi = starts[0], tv + tvs                 # old blobs' space up to the end of __TEXT
+    # Reuse only the old blobs' own bytes: what follows the last one (_fwNumber, the table's count, at 0xa37f8 in
+    # 2.5.5) must stay. The c8719ac/f753461 patch cleared up to the end of __TEXT, zeroed _fwNumber, and the kext
+    # then looked through no entries and reported ibt-0190-0291-iml.sfi missing (his ioreg, Dec 26).
+    room_lo, room_hi = starts[0], last[2] + last[3]
+    ends = sorted((e[2], e[2] + e[3]) for e in entries.values())
+    for (a0, e0), (a1, e1) in zip(ends, ends[1:]):         # the three blobs sit together, only alignment between
+        assert 0 <= a1 - e0 < 16 and not any(d[e0:a1]), "something lies between the old firmware blobs"
     blobs = {}
     for f in FILES:
         raw = open(os.path.join(fwdir, "ibt-0190-0291-" + f), "rb").read()
@@ -164,6 +172,8 @@ def main():
         n, p, sz = struct.unpack_from("<QQI", d, off)
         assert bytes(d[n:n + 32]).split(b"\0")[0] == b"ibt-0190-0291-" + f.encode()
         assert zlib.decompress(bytes(d[p:p + sz])) == blobs[f][0]
+    import ibt_fwcheck
+    ibt_fwcheck.check(bytes(d), {f: blobs[f][0] for f in FILES}, orig=open(exe, "rb").read())
     if os.path.exists(out):
         shutil.rmtree(out)
     shutil.copytree(kext, out)
