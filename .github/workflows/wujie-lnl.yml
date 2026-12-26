@@ -480,6 +480,17 @@ jobs:
           if (-not ((Get-Content $ldFile) -contains 'ladder=failed')) { throw "a failed result of this build's fixes was cleared" }
           $ldLines = @(Get-Content $ldFile | Where-Object { $_ -notmatch '^(ladder|laddergen|accelbase)=' }); Set-Content $ldFile $ldLines -Encoding ASCII
           Write-Host 'earlier build failed result cleared by Apply; this build failed result kept'
+          # a graphics update trial left pending (Claw Update in macOS): Apply refuses and changes nothing; Safe stops it
+          $bt = "${c}:\EFI\BOOT"; $bx = Get-FileHash "$bt\BOOTx64.efi"
+          Copy-Item "$bt\BOOTx64.efi" "$bt\BOOTx64-oc.efi"; Set-Content "$bt\BOOTx64.efi" 'ClawTrial stand-in' -Encoding ASCII
+          Copy-Item "${c}:\EFI\OC" "${c}:\EFI\OCSAFE" -Recurse; $cf0 = Get-FileHash "${c}:\EFI\OC\config.plist"
+          $gtOut = powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\windows\Make-ClawMacUSB.ps1" -SetMode display -Drive "${c}:" 2>&1 | Out-String
+          if ($gtOut -notmatch 'graphics update trial is still pending') { throw "Apply did not refuse during a trial: $gtOut" }
+          if ((Get-FileHash "${c}:\EFI\OC\config.plist").Hash -ne $cf0.Hash) { throw 'Apply changed the EFI during a trial' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\windows\Make-ClawMacUSB.ps1" -SetMode safe -Drive "${c}:" | Out-Host
+          if ((Get-FileHash "$bt\BOOTx64.efi").Hash -ne $bx.Hash -or (Test-Path "$bt\BOOTx64-oc.efi") -or (Test-Path "${c}:\EFI\OCSAFE")) { throw 'Safe did not stop the trial' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\windows\Make-ClawMacUSB.ps1" -SetMode display -Drive "${c}:" | Out-Null
+          Write-Host 'graphics trial: Apply refuses while pending, Safe puts OpenCore''s start file back'
           Write-Host 'window test ok: drive made, mode switched to display, report saved, Wi-Fi test applied, offline installer added, Apply again left it alone, new serial set'
           "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content "$env:RUNNER_TEMP\dp2.txt"; diskpart /s "$env:RUNNER_TEMP\dp2.txt" | Out-Null
       - name: Apply over a drive made by build c8719ac (the one on his drive) equals a drive made fresh by this build
@@ -693,6 +704,12 @@ jobs:
           echo | "$A" --cli-tvtest on | tee "$T/tv1.log"; chk test -f "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
           chk test "$(launchctl getenv NVMTL_NO_INTELXEDEC)" = 1; chk plutil -lint "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
           echo | "$A" --cli-tvtest off > /dev/null; chk test ! -e "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"; chk test -z "$(launchctl getenv NVMTL_NO_INTELXEDEC)"
+          # Save report: both reports in one zip, the Mac's serial, UUID and user name left out
+          mkdir -p "$T/rep"; echo | "$A" --cli-report "$T/rep" | tee "$T/rep.log"; z=$(ls "$T"/rep/ClawMac-report-*.zip | head -1); chk test -n "$z"
+          rm -rf "$T/repx"; mkdir "$T/repx"; ditto -x -k "$z" "$T/repx"; ls -R "$T/repx" | head
+          chk sh -c 'ls "$0"/*/usb-report.txt "$0"/*/graphics-report.txt' "$T/repx"
+          sn=$(ioreg -rd1 -c IOPlatformExpertDevice | sed -n 's/.*"IOPlatformSerialNumber" = "\(.*\)"/\1/p'); uu=$(ioreg -rd1 -c IOPlatformExpertDevice | sed -n 's/.*"IOPlatformUUID" = "\(.*\)"/\1/p')
+          for v in "$sn" "$uu" "/Users/$(id -un)"; do [ ${#v} -ge 3 ] || continue; if grep -rqF "$v" "$T/repx"; then echo "::error::report zip holds a private value"; exit 1; fi; done
           # graphics update (test) with a stand-in payload: install makes the trial (note armed, Safe copy, trial start file);
           # a start that didn't finish puts today's back; a healthy one keeps it; undo goes back; the EFI ends as it began
           GT=$T/gt; GX=$T/gxp; S=$D/claw-gfx/claw-wujie-gfx.sh; chk test -f "$D/claw-gfx/ClawTrial.efi"
@@ -718,11 +735,17 @@ jobs:
           printf failed > "$GT"; ge CLAW_TEST_BOOTARGS=clawgfxsafe=1 check | tee "$T/gx3.log"; chk grep -q "today's driver is back" "$T/gx3.log"
           chk test "$(cat "$GT")" = ok; chk test ! -e "$D/EFI/OCSAFE"; chk test ! -e "$D/EFI/BOOT/BOOTx64-oc.efi"
           python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'
+          # cut short (power cut or unplugged drive before the new files were all in place): no ready mark -> today's back
+          ge install "$GX" > /dev/null; rm -f "$D/EFI/OCSAFE/.claw-gfx-ready"; printf started > "$GT"
+          ge CLAW_LADDER_HEALTH=healthy check | tee "$T/gx3b.log"; chk grep -q "didn't finish or was stopped" "$T/gx3b.log"
+          chk test "$(cat "$GT")" = ok; chk test ! -e "$D/claw-gfx-next"
+          python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'
           # a steady trial start keeps it
           ge install "$GX" > /dev/null; printf started > "$GT"
           ge CLAW_LADDER_HEALTH=healthy check | tee "$T/gx4.log"; chk grep -q 'new graphics driver is kept' "$T/gx4.log"
           chk test "$(cat "$GT")" = ok; chk test -f "$T/gn/.installed"; chk test -f "$D/EFI/OC/Kexts/IntelXe.kext/claw-test-new"
           chk test ! -e "$D/EFI/OCSAFE"; chk cmp -s "$D/EFI/BOOT/BOOTx64.efi" "$T/gx0/BOOT/BOOTx64.efi"
+          chk test "$(cat "$D/claw-gfx-next/state")" = installed; chk test -f "$D/claw-gfx-next/EFI/IntelXe.kext/claw-test-new"
           if ge install "$GX" > /dev/null 2>&1; then echo "::error::a second install over an installed update"; exit 1; fi
           ge undo | tee "$T/gx5.log"; chk grep -q 'earlier graphics driver is back' "$T/gx5.log"; chk test ! -e "$T/gn"
           python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'

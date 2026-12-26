@@ -285,6 +285,25 @@ function Set-NewSerial([string]$cfg) {   # new serial | MLB | UUID; ROM and mode
     Save-Plist $xml $cfg
     Ok "new serial $($p[-2]) (was $old; old values in smbios-old.txt). Restart macOS from the drive to use it."
 }
+function Resolve-GfxTrial([string]$root, [string]$mode) {   # the graphics update's trial start (Claw Update in macOS) is still pending
+    $b = Join-Path $root 'EFI\BOOT'; $orig = Join-Path $b 'BOOTx64-oc.efi'; $safe = Join-Path $root 'EFI\OCSAFE'
+    if (-not (Test-Path $orig) -and -not (Test-Path $safe)) { return }
+    if ($mode -ne 'safe') {
+        throw "A graphics update trial is still pending on this drive. Start macOS once and leave it on for 5 minutes (it keeps or undoes the update by itself), or use Safe, which stops the trial. Nothing was changed."
+    }
+    if (Test-Path $orig) { Copy-Item $orig (Join-Path $b 'BOOTx64.efi') -Force; Remove-Item $orig -Force }
+    if (Test-Path $safe) { Remove-Item $safe -Recurse -Force }
+    Ok "graphics update trial stopped: OpenCore's own start file is back; macOS puts today's graphics driver back at its next start"
+}
+function Restore-GfxNext([string]$root) {   # an installed graphics update (Claw Update in macOS): its IntelXe.kext goes with its /Library part
+    $m = Join-Path $root 'claw-gfx-next'; $k = Join-Path $m 'EFI\IntelXe.kext'
+    if (-not (Test-Path (Join-Path $m 'state')) -or -not (Test-Path $k)) { return }
+    if ((Get-Content (Join-Path $m 'state') -Raw).Trim() -ne 'installed') { return }
+    $dst = Join-Path $root 'EFI\OC\Kexts\IntelXe.kext'
+    if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
+    Copy-Item $k $dst -Recurse
+    Ok "the graphics update's IntelXe.kext kept (installed in macOS with Claw Update)"
+}
 function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args; only adds/refreshes files
     $py = Find-Python; $pins = Get-Pins
     $dl = Join-Path $WorkDir 'downloads'; New-Item -ItemType Directory -Force -Path $dl | Out-Null
@@ -465,7 +484,9 @@ if ($SetMode) {
     $cfg = Join-Path ($Drive.TrimEnd('\') + '\') 'EFI\OC\config.plist'
     if (-not (Test-Path $cfg)) { throw "$cfg not found" }
     if (Test-Path (Join-Path (Split-Path $cfg) 'ClawModes.txt')) {
-        if ($UpdateDrive) { Update-WujieDrive (Split-Path (Split-Path (Split-Path $cfg))) }
+        $root = Split-Path (Split-Path (Split-Path $cfg))
+        Resolve-GfxTrial $root $SetMode
+        if ($UpdateDrive) { Update-WujieDrive $root; Restore-GfxNext $root }
         if ($PSBoundParameters.ContainsKey('WifiArgs')) { Set-WujieMode $cfg $SetMode $WifiArgs } else { Set-WujieMode $cfg $SetMode }
         if ($NewSerial) { Set-NewSerial $cfg }
         if ($SetMode -notin 'safe', 'keep') { Warn "$SetMode needs the graphics part installed in macOS (claw-gfx\claw-wujie-gfx.sh install)." }

@@ -35,7 +35,7 @@ MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
 GFXN_DIR=""; [ "$CMD" = gfx-next ] && [ "${1:-}" = install ] && GFXN_DIR=${2:-}
-POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim|gfx-next) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim|gfx-next|reports-zip) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 [ "$CMD" = gfx-next ] && [ "$POS" = install ] && [ -n "$GFXN_DIR" ] && shift
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
@@ -1002,6 +1002,13 @@ gfxn_boot_restore() {   # OpenCore's own start file back, the Safe copy gone
 	[ -f "$MNT/EFI/BOOT/BOOTx64-oc.efi" ] && cp "$MNT/EFI/BOOT/BOOTx64-oc.efi" "$MNT/EFI/BOOT/BOOTx64.efi" && cmp -s "$MNT/EFI/BOOT/BOOTx64-oc.efi" "$MNT/EFI/BOOT/BOOTx64.efi" && rm -f "$MNT/EFI/BOOT/BOOTx64-oc.efi"
 	rm -rf "$MNT/EFI/OCSAFE"; sync
 }
+gfxn_mark() {   # trial|installed|off: CLAWMAC/claw-gfx-next, so Windows' ClawMacSetup knows (it keeps this IntelXe.kext or stops the trial)
+	local M="$CLAWMAC_ROOT/claw-gfx-next"
+	case $1 in
+	off) rm -rf "$M";;
+	*) mkdir -p "$M/EFI" && rm -rf "$M/EFI/IntelXe.kext" && ditto "$GN/EFI/IntelXe.kext" "$M/EFI/IntelXe.kext" && printf '%s\n' "$1" > "$M/state" || warn "could not write $M";;
+	esac
+}
 gfxn_status() {
 	local st; st=$(gt_get)
 	echo "trial: ${st:-none}"
@@ -1043,24 +1050,30 @@ gfxn_install() {   # <unpacked ClawMac-gfx-next folder>
 	plutil -replace "NVRAM.Add.$APPLE.boot-args" -string "$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)") clawgfxsafe=1" "$(CFG)"
 	rm -f "$MNT/EFI/OCSAFE/config.plist.bak-"*; OCN=OC
 	ok "EFI/OCSAFE: the same EFI in Safe mode, for a start that doesn't finish"
+	# the note and the trial's start file before any new file: from here a power cut or an unplugged drive ends in the
+	# check's undo (no "ready" mark in OCSAFE), and a start that doesn't finish ends in OCSAFE
+	gt_set armed
+	[ "$(gt_get)" = armed ] || { rm -rf "$MNT/EFI/OCSAFE"; die "the Claw didn't keep the trial's note in NVRAM: nothing changed"; }
+	[ -f "$MNT/EFI/BOOT/BOOTx64-oc.efi" ] || cp "$MNT/EFI/BOOT/BOOTx64.efi" "$MNT/EFI/BOOT/BOOTx64-oc.efi"
+	cmp -s "$MNT/EFI/BOOT/BOOTx64.efi" "$MNT/EFI/BOOT/BOOTx64-oc.efi" || cmp -s "$MNT/EFI/BOOT/BOOTx64.efi" "$HERE/ClawTrial.efi" ||
+		{ gt_set ok; rm -rf "$MNT/EFI/OCSAFE"; die "EFI/BOOT/BOOTx64.efi isn't OpenCore's: nothing changed"; }
+	cp "$HERE/ClawTrial.efi" "$MNT/EFI/BOOT/BOOTx64.efi.new" && cmp -s "$HERE/ClawTrial.efi" "$MNT/EFI/BOOT/BOOTx64.efi.new" &&
+		mv -f "$MNT/EFI/BOOT/BOOTx64.efi.new" "$MNT/EFI/BOOT/BOOTx64.efi" ||
+		{ rm -f "$MNT/EFI/BOOT/BOOTx64.efi.new"; gfxn_boot_restore; gt_set ok; die "could not write the trial's start file: nothing changed"; }
+	sync
 	# the new files
 	echo "== new graphics driver: /Library"
 	if ! gfxn_lib "$P/Library"; then
 		warn "the new driver could not be installed: putting today's back"
-		gfxn_lib "$GP" >/dev/null 2>&1; rm -rf "$MNT/EFI/OCSAFE"; die "nothing kept (today's driver back in /Library)"
+		gfxn_undo_files >/dev/null 2>&1; die "nothing kept (today's driver back)"
 	fi
-	gfxn_efi_kext "$P/EFI/IntelXe.kext" || { gfxn_lib "$GP" >/dev/null 2>&1; rm -rf "$MNT/EFI/OCSAFE"; die "could not put the new IntelXe.kext in EFI/OC: today's driver back"; }
+	gfxn_efi_kext "$P/EFI/IntelXe.kext" || { gfxn_undo_files >/dev/null 2>&1; die "could not put the new IntelXe.kext in EFI/OC: today's driver back"; }
 	ok "EFI/OC: new IntelXe.kext"
-	[ -f "$MNT/EFI/BOOT/BOOTx64-oc.efi" ] || cp "$MNT/EFI/BOOT/BOOTx64.efi" "$MNT/EFI/BOOT/BOOTx64-oc.efi"
-	cmp -s "$MNT/EFI/BOOT/BOOTx64.efi" "$MNT/EFI/BOOT/BOOTx64-oc.efi" || cmp -s "$MNT/EFI/BOOT/BOOTx64.efi" "$HERE/ClawTrial.efi" ||
-		{ gfxn_undo_files; die "EFI/BOOT/BOOTx64.efi isn't OpenCore's: today's driver back"; }
-	cp "$HERE/ClawTrial.efi" "$MNT/EFI/BOOT/BOOTx64.efi" && cmp -s "$HERE/ClawTrial.efi" "$MNT/EFI/BOOT/BOOTx64.efi" ||
-		{ gfxn_undo_files; die "could not write the trial's start file: today's driver back"; }
 	rm -rf "$GN"; ditto "$P" "$GN"; rm -f "$GN/.installed"
+	gfxn_mark trial
 	[ -n "${CLAW_EFI_DIR:-}" ] || install_reports
-	gt_set armed
-	[ "$(gt_get)" = armed ] || { gfxn_undo_files; die "the Claw didn't keep the trial's note in NVRAM: today's driver back"; }
-	sync; efi_unmount
+	: > "$MNT/EFI/OCSAFE/.claw-gfx-ready"; sync
+	efi_unmount
 	gfxn_note "installed for one trial start: $(tr '\n' ' ' < "$GN/VERSIONS.txt" 2>/dev/null)"
 	ok "ready: restart. If the first start doesn't finish, the next start puts today's driver back by itself."
 }
@@ -1068,7 +1081,7 @@ gfxn_undo_files() {   # today's files back (EFI mounted): /Library, IntelXe.kext
 	local r=0
 	gfxn_lib "$GP" || { warn "/Library: today's driver could not be put back"; r=1; }
 	gfxn_efi_kext "$GP/EFI/IntelXe.kext" || { warn "EFI/OC: today's IntelXe.kext could not be put back"; r=1; }
-	if [ $r = 0 ]; then gfxn_boot_restore; gt_set ok; rm -rf "$GN"; else gt_set failed; fi   # failed: the next starts stay in Safe mode
+	if [ $r = 0 ]; then gfxn_boot_restore; gt_set ok; rm -rf "$GN"; gfxn_mark off; else gt_set failed; fi   # failed: the next starts stay in Safe mode
 	return $r
 }
 gfxn_check() {   # report job, every start: the trial's result
@@ -1082,11 +1095,16 @@ gfxn_check() {   # report job, every start: the trial's result
 		else gfxn_note "not all of today's driver could be put back: the Claw keeps starting in Safe mode (see above)"; efi_unmount; fi
 		return 0
 	fi
+	if [ ! -f "$MNT/EFI/OCSAFE/.claw-gfx-ready" ]; then   # the install was cut short (power, unplugged), or Windows stopped the trial
+		gfxn_note "the graphics update's install didn't finish or was stopped (note: $st): putting today's graphics driver back"
+		if gfxn_undo_files; then gfxn_note "today's driver is back: restarting"; else gfxn_note "not all of today's driver could be put back (see above)"; fi
+		efi_unmount; ladder_reboot; return 0
+	fi
 	h=$(ladder_health)
 	if [ "${h%% *}" = unsure ]; then [ -n "${CLAW_LADDER_HEALTH:-}" ] || sleep 120; h=$(ladder_health); [ "${h%% *}" = unsure ] && h="failed ${h#* } (not steady after 5 min)"; fi
 	gfxn_note "trial start: ${h%% *} (${h#* })"
 	if [ "${h%% *}" = healthy ]; then
-		gfxn_boot_restore; gt_set ok; date '+%Y-%m-%d %H:%M' > "$GN/.installed"
+		gfxn_boot_restore; gt_set ok; date '+%Y-%m-%d %H:%M' > "$GN/.installed"; gfxn_mark installed
 		gfxn_note "the new graphics driver is kept"
 		efi_unmount; return 0
 	fi
@@ -1100,6 +1118,41 @@ gfxn_undo_manual() {   # Claw Update's "go back": today's files back, used from 
 	gfxn_undo_files || die "not all of today's driver could be put back (see above)"
 	efi_unmount; gfxn_note "went back to the earlier graphics driver"
 	ok "the earlier graphics driver is back: restart to use it"
+}
+reports_zip() {   # <folder>: both reports made now, with the saved ones from CLAWMAC/reports, in one zip; private details left out
+	local dest=$1 W n u full host f sn uuid mlb rom z
+	[ -d "$dest" ] || die "no folder $dest"
+	W=$(mktemp -d /tmp/claw-report.XXXXXX); n=ClawMac-report-$(date +%Y%m%d-%H%M); mkdir -p "$W/$n"
+	for f in usb graphics; do
+		[ -f "$HERE/../$f-report.command" ] || continue
+		tr -d '\r' < "$HERE/../$f-report.command" > "$W/$f.sh"
+		echo "  making the $f report (up to 4 minutes)"
+		CLAW_REPORT_DIR="$W/$n" tmo 240 sh "$W/$f.sh" > /dev/null 2>&1
+	done
+	for f in "$CLAWMAC_ROOT"/reports/*.txt; do [ -f "$f" ] && cp "$f" "$W/$n/saved-$(basename "$f")"; done
+	# what identifies him or this Claw: serial, UUIDs, MLB, ROM, his names, the Mac's name, addresses, device names
+	u=$(stat -f %Su /dev/console 2>/dev/null); full=$(id -F "$u" 2>/dev/null); host=$(scutil --get ComputerName 2>/dev/null)
+	sn=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | sed -n 's/.*"IOPlatformSerialNumber" = "\(.*\)"/\1/p')
+	uuid=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | sed -n 's/.*"IOPlatformUUID" = "\(.*\)"/\1/p')
+	mlb=$(nvram 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:MLB 2>/dev/null | awk '{print $2}'); rom=$(nvram 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:ROM 2>/dev/null | awk '{print $2}')
+	for f in "$W/$n"/*; do
+		[ -f "$f" ] || continue
+		CLAW_X="$sn|$uuid|$mlb|$rom|$full|$host|$u" perl -pi -e '
+			BEGIN { @x = grep { length($_) >= 3 } split /\|/, $ENV{CLAW_X}; @x = sort { length($b) <=> length($a) } @x; }
+			for my $v (@x) { s/\Q$v\E/<left out>/g; }
+			s/\b([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/<address>/g;
+			s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<account>/g;
+			s/[a-z]+:\/\/[^\s"<>]+/<link>/g;
+			s/("?\b(?:USB Serial Number|kUSBSerialNumberString|IOPlatformSerialNumber|IOPlatformUUID|Serial Number(?: \(system\))?|Hardware UUID|Provisioning UDID|MLB|ROM)"?\s*[=:]\s*)"?[^",\n]+"?/$1<left out>/g;
+			s/^(\s+)[^:\n]*\x27s [^:\n]+:$/$1<device>:/;
+			s/\/Users\/[^\/\s]+/\/Users\/<user>/g;
+		' "$f"
+	done
+	z="$dest/$n.zip"
+	(cd "$W" && ditto -c -k --keepParent "$n" "$z") || die "could not write $z"
+	[ -n "$u" ] && chown "$u" "$z" 2>/dev/null
+	rm -rf "$W"
+	ok "report saved: $z (serial, UUIDs, your names, addresses and device names left out)"
 }
 fp_efi() {   # add|remove
 	local i bk st
@@ -1275,6 +1328,7 @@ sdcard) [ "${POS:-status}" = status ] || need_root; sdcard "${POS:-status}";;
 bootlog) [ "${POS:-status}" = status ] || need_root; bootlog "${POS:-status}";;
 screen2) [ "${POS:-status}" = status ] || need_root; screen2 "${POS:-status}";;
 reclaim) reclaim "${POS:-status}";;
+reports-zip) need_root; reports_zip "${POS:?destination folder}";;
 backup) need_root; backup_setup "${POS:?destination folder}";;
 restore-backup) need_root; restore_backup "${POS:?backup folder}";;
 efi-restore) need_root; efi_restore "$POS";;
