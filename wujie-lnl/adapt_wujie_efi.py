@@ -559,7 +559,9 @@ def add_cardreader(cfg, kexts, extra, notes):
     if any(e["BundlePath"] == "RealtekCardReader.kext" for e in add):
         notes.append("microSD: RealtekCardReader.kext refreshed")
         return
-    add.append({"Arch": "x86_64", "BundlePath": "RealtekCardReader.kext", "Enabled": False,
+    # right after ClawUSBMap, so a fresh drive and an updated one list it at the same place
+    i = next((n + 1 for n, e in enumerate(add) if e["BundlePath"] == "ClawUSBMap.kext"), len(add))
+    add.insert(i, {"Arch": "x86_64", "BundlePath": "RealtekCardReader.kext", "Enabled": False,
                 "ExecutablePath": "Contents/MacOS/RealtekCardReader", "MaxKernel": "", "MinKernel": "",
                 "PlistPath": "Contents/Info.plist",
                 "Comment": "[claw] microSD reader (RTS525A), beta driver; off unless Claw Update's switch turns it on"})
