@@ -34,7 +34,7 @@ CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
-POS=""; case $CMD in apply-update|efi-restore|airdrop) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
@@ -706,10 +706,101 @@ airdrop() {   # on|off|status
 	echo "Restart the Claw to use it. With AirDrop on, Wi-Fi may slow down or pause; 'airdrop off' (Claw Update) takes it out."
 	efi_unmount
 }
+# Fingerprint (test): NativeTouchID (lzhoang2801, BSD-3) built without its lock-screen keybag cache, so nothing made
+# from the Mac password is kept; Touch ID for sudo (separate switch), saved passwords and passkeys. The kext goes on the
+# EFI after Lilu (backup first), the daemon to the same places as upstream. "off" takes out all of it: kext, Kernel >
+# Add entry, daemon, ntidctl, its state folder and our sudo_local. Prints stay on the reader (Windows Hello's too).
+FP_SRC() { echo "$CLAWMAC_ROOT/claw-gfx/fingerprint"; }
+FP_STAMP=/usr/local/share/claw/fingerprint-on
+FP_SUDO=/usr/local/share/claw/fingerprint-sudo-local
+FP_LABEL=com.lzhoang2801.ntidd
+fp_efi() {   # add|remove
+	local i bk st
+	efi_mount
+	st=$(modes_get ladder); case $st in running*) efi_unmount; die "an Accel test is running ($st): let it finish first";; esac
+	bk="$CLAWMAC_ROOT/efi-backups/$(date +%Y%m%d-%H%M%S)-before-fingerprint-$1"
+	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" || die "could not back up the EFI: nothing changed"
+	ok "EFI backed up to ${bk#$CLAWMAC_ROOT/}"
+	cp "$(CFG)" "$(CFG).bak-$(date +%Y%m%d-%H%M%S)"
+	if [ $1 = add ]; then
+		find_idx Kernel:Add BundlePath Lilu.kext >/dev/null || { efi_unmount; die "no Lilu.kext on the EFI"; }
+		rm -rf "$MNT/EFI/$OCN/Kexts/NativeTouchID.kext"; ditto "$(FP_SRC)/NativeTouchID.kext" "$MNT/EFI/$OCN/Kexts/NativeTouchID.kext"
+		if ! i=$(find_idx Kernel:Add BundlePath NativeTouchID.kext); then
+			i=$($PB -c "Print :Kernel:Add" "$(CFG)" | grep -c '^    Dict {')
+			$PB -c "Add :Kernel:Add:$i dict" -c "Add :Kernel:Add:$i:Arch string x86_64" -c "Add :Kernel:Add:$i:BundlePath string NativeTouchID.kext" \
+				-c "Add :Kernel:Add:$i:Comment string Fingerprint (test), Claw Update" -c "Add :Kernel:Add:$i:Enabled bool true" \
+				-c "Add :Kernel:Add:$i:ExecutablePath string Contents/MacOS/NativeTouchID" -c "Add :Kernel:Add:$i:MaxKernel string" \
+				-c "Add :Kernel:Add:$i:MinKernel string 22.0.0" -c "Add :Kernel:Add:$i:PlistPath string Contents/Info.plist" "$(CFG)" \
+				|| { efi_unmount; die "could not add the Kernel > Add entry"; }
+		fi
+		plutil -replace "Kernel.Add.$i.Enabled" -bool true "$(CFG)"
+		ok "NativeTouchID.kext on the EFI (Kernel > Add $i, after Lilu)"
+	else
+		while i=$(find_idx Kernel:Add BundlePath NativeTouchID.kext); do $PB -c "Delete :Kernel:Add:$i" "$(CFG)"; done
+		rm -rf "$MNT/EFI/$OCN/Kexts/NativeTouchID.kext"
+		ok "NativeTouchID.kext and its entry taken off the EFI"
+	fi
+	if [ $1 = add ] && { [ ! -f "$MNT/EFI/$OCN/Kexts/NativeTouchID.kext/Contents/Info.plist" ] || [ ! -f "$MNT/EFI/$OCN/Kexts/NativeTouchID.kext/Contents/MacOS/NativeTouchID" ] \
+		|| ! plutil -lint "$(CFG)" >/dev/null; }; then
+		rm -rf "$MNT/EFI/$OCN/Kexts/NativeTouchID.kext"; cp "$bk/EFI/$OCN/config.plist" "$(CFG)"; efi_unmount; die "EFI check failed: put back as before"
+	fi
+	efi_unmount
+}
+fp_sudo() {   # on|off: Touch ID for sudo through /etc/pam.d/sudo_local (survives macOS updates); the password always works
+	case $1 in
+	on)
+		if [ -e /etc/pam.d/sudo_local ]; then
+			grep -q '^auth[[:space:]].*pam_tid.so' /etc/pam.d/sudo_local && { ok "sudo_local already has Touch ID"; return 0; }
+			die "/etc/pam.d/sudo_local exists and isn't ours: not changed"
+		fi
+		printf '%s\n' "# Touch ID for sudo, added by Claw Update (fingerprint); the password still works" \
+			"auth       sufficient     pam_tid.so" > /etc/pam.d/sudo_local
+		chmod 444 /etc/pam.d/sudo_local; mkdir -p "$(dirname $FP_SUDO)"; touch "$FP_SUDO"; ok "Touch ID for sudo on";;
+	off)
+		if [ -f "$FP_SUDO" ] && grep -q 'added by Claw Update (fingerprint)' /etc/pam.d/sudo_local 2>/dev/null; then rm -f /etc/pam.d/sudo_local; ok "Touch ID for sudo off"; fi
+		rm -f "$FP_SUDO";;
+	esac
+}
+fingerprint() {   # on|off|sudo-on|sudo-off|status
+	case $1 in
+	status)
+		[ -f $FP_STAMP ] && ok "fingerprint (test) on" || ok "fingerprint (test) off"
+		[ -f $FP_SUDO ] && ok "Touch ID for sudo on"
+		launchctl print system/$FP_LABEL >/dev/null 2>&1 && ok "ntidd running" || ok "ntidd not running"
+		kextstat 2>/dev/null | grep -q NativeTouchID && ok "NativeTouchID loaded" || ok "NativeTouchID not loaded"
+		[ -x /usr/local/bin/ntidctl ] && /usr/local/bin/ntidctl status 2>/dev/null | head -20
+		return 0;;
+	on)
+		[ -d "$(FP_SRC)/NativeTouchID.kext" ] || die "no fingerprint files on CLAWMAC (claw-gfx/fingerprint)"
+		(cd "$(FP_SRC)" && shasum -a 256 -c --quiet SHA256SUMS) || die "fingerprint files damaged: nothing changed"
+		fp_efi add
+		launchctl bootout system/$FP_LABEL 2>/dev/null || true
+		install -d -m 0755 /usr/local/libexec /usr/local/bin
+		install -o root -g wheel -m 0755 "$(FP_SRC)/ntidd" /usr/local/libexec/ntidd
+		install -o root -g wheel -m 0755 "$(FP_SRC)/ntidctl" /usr/local/bin/ntidctl
+		install -o root -g wheel -m 0644 "$(FP_SRC)/$FP_LABEL.plist" /Library/LaunchDaemons/$FP_LABEL.plist
+		xattr -c /usr/local/libexec/ntidd /usr/local/bin/ntidctl /Library/LaunchDaemons/$FP_LABEL.plist 2>/dev/null || true
+		launchctl bootstrap system /Library/LaunchDaemons/$FP_LABEL.plist 2>/dev/null || true
+		mkdir -p "$(dirname $FP_STAMP)"; touch $FP_STAMP
+		ok "fingerprint (test) on: restart, then System Settings > Touch ID & Password > Add Fingerprint"
+		echo "The lock screen keeps asking for your password: this build keeps nothing made from it.";;
+	off)
+		fp_sudo off
+		launchctl bootout system/$FP_LABEL 2>/dev/null || true
+		rm -f /Library/LaunchDaemons/$FP_LABEL.plist /usr/local/libexec/ntidd /usr/local/bin/ntidctl /var/run/ntid.sock /var/log/ntidd.log
+		rm -rf /var/db/NativeTouchID
+		fp_efi remove
+		rm -f $FP_STAMP
+		ok "fingerprint (test) off: restart to unload it. Prints added in macOS stay on the reader (unused); Windows Hello's are untouched";;
+	sudo-on) [ -f $FP_STAMP ] || die "turn the fingerprint on first"; fp_sudo on;;
+	sudo-off) fp_sudo off;;
+	*) die "fingerprint on|off|sudo-on|sudo-off|status";;
+	esac
+}
 efi_restore() {   # [backup folder]: the newest efi-backups entry back onto the EFI
 	local bk=${1:-}
 	# Undo means the last update: the backups taken before an AirDrop switch are left out (that switch undoes itself)
-	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-' | sort | tail -1)
+	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-\|-before-fingerprint-' | sort | tail -1)
 	[ -d "$bk/EFI/OC" ] || die "no EFI backup in $CLAWMAC_ROOT/efi-backups"
 	efi_mount
 	rm -rf "$MNT/EFI/OC.restoring" "$MNT/EFI/OC.old" && ditto "$bk/EFI/OC" "$MNT/EFI/OC.restoring" && diff -rq "$bk/EFI/OC" "$MNT/EFI/OC.restoring" >/dev/null ||
@@ -752,6 +843,7 @@ ladder) need_root; case ${MODE_ARG:-start} in
 	*) die "ladder start|check|state|health";; esac;;
 apply-update) need_root; apply_update "${POS:?update folder}";;
 airdrop) [ "${POS:-status}" = status ] || need_root; airdrop "${POS:-status}";;
+fingerprint) [ "${POS:-status}" = status ] || need_root; fingerprint "${POS:-status}";;
 efi-restore) need_root; efi_restore "$POS";;
 gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist
