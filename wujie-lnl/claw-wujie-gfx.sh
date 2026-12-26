@@ -804,6 +804,7 @@ rc_power_ok() {
 reclaim() {   # status|run
 	local what=$1 mp files extra r
 	rc_find || die "can't find the macOS part: nothing changed"
+	echo "  note  macOS part $RC_STORE on ${RC_DISK:-?}; next part ${RC_NEXT:-none} ${RC_NEXTNAME:+($RC_NEXTNAME)}; free after it $(rc_gb ${RC_FREE:-0})"
 	if [ -z "$RC_NEXT" ] || [ "$RC_NEXTNAME" != MACINSTALL ]; then
 		if [ "$RC_FREE" -gt 1000000000 ]; then
 			[ "$what" = status ] && { ok "free space after macOS: $(rc_gb $RC_FREE), ready to add (an earlier resize didn't finish)"; return 0; }
