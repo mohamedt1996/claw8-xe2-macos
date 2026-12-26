@@ -567,6 +567,16 @@ jobs:
           # undo puts the newest backup back
           CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$D/Claw Update undo.command"
           chk diff -r "$T/after1/EFI" "$D/EFI"
+          # the tools step the app runs after the drive update (left out above): apps swapped into /Applications,
+          # brightness helper and report job installed; a second run finds them up to date; force swaps over them
+          sudo env CLAW_CLAWMAC="$D" bash "$D/claw-gfx/claw-wujie-gfx.sh" tools | tee "$T/t1.log"
+          chk test -x "/Applications/Claw Update.app/Contents/MacOS/ClawUpdate"; chk test -x /Applications/ClawKeyboard.app/Contents/MacOS/ClawKeyboard
+          chk test -x /usr/local/bin/clawbright; chk test -f /Library/LaunchDaemons/com.claw.brightness.plist
+          chk test ! -e "/Applications/Claw Update.app.old"; chk test ! -e "/Applications/Claw Update.app.new"
+          sudo env CLAW_CLAWMAC="$D" bash "$D/claw-gfx/claw-wujie-gfx.sh" tools | tee "$T/t2.log"; chk grep -q 'up to date' "$T/t2.log"
+          sudo env CLAW_CLAWMAC="$D" bash "$D/claw-gfx/claw-wujie-gfx.sh" tools force; chk test -x "/Applications/Claw Update.app/Contents/MacOS/ClawUpdate"
+          codesign -d -r- "/Applications/Claw Update.app" 2>&1 | grep -q 'identifier "io.github.mohamedt1996.clawupdate"' || { echo "::error::Claw Update.app signature"; exit 1; }
+          sudo launchctl print system/com.claw.brightness | head -12 || true
           echo "RESULT: Claw Update (app) from f753461's state kept boot-args (accel), ladder=done:1 and serials, backed up the EFI, put the BlazarI Bluetooth driver on, equals Windows Apply apart from the mode, is idempotent, refuses during a test, undo restores"
 
   publish:

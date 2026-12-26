@@ -12,5 +12,6 @@
 	<key>LSMinimumSystemVersion</key><string>12.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>Claw Update reads and updates the CLAWMAC drive and the EFI partition that the Claw starts macOS from.</string>
 </dict>
 </plist>

@@ -120,11 +120,25 @@ func passwordWorks(_ pw: String) -> Bool {
     run("/usr/bin/sudo", ["-S", "-k", "-p", "", "/usr/bin/true"], stdin: (pw + "\n").data(using: .utf8)).0 == 0
 }
 
+let efiDoneMark = "CLAW-UPDATE: drive updated"
 let updateScript = """
 set -e
 bash "$1/wujie-lnl/claw-wujie-gfx.sh" apply-update "$1"
+echo "\(efiDoneMark)"
 [ -n "${CLAW_NO_TOOLS:-}" ] || bash "$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh" tools
 """
+/// what the CLAWMAC drive's state means for the app: there, missing, or not readable for lack of macOS's permission
+enum DriveState { case ok, missing, noPermission, notClaw }
+func driveState() -> DriveState {
+    if clawmacPresent() { return .ok }
+    var dir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: clawmac, isDirectory: &dir), dir.boolValue else { return .missing }
+    do { _ = try FileManager.default.contentsOfDirectory(atPath: clawmac) } catch {
+        let e = error as NSError
+        if e.code == NSFileReadNoPermissionError || (e.userInfo[NSUnderlyingErrorKey] as? NSError)?.code == Int(EPERM) { return .noPermission }
+    }
+    return FileManager.default.isReadableFile(atPath: clawmac + "/claw-build.txt") || FileManager.default.fileExists(atPath: clawmac + "/claw-gfx") ? .noPermission : .notClaw
+}
 let undoScript = "bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" efi-restore"
 
 /// Checks a downloaded update against the feed and unpacks it; returns the ClawMac-update folder.
@@ -310,7 +324,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func check() {
         restartRow.isHidden = true
         versions.stringValue = "On this drive: build \(installedBuild() ?? "unknown")"
-        guard clawmacPresent() else {
+        switch driveState() {
+        case .ok: break
+        case .noPermission:
+            setStatus("Claw Update needs your OK to read the CLAWMAC drive. If macOS asked, tap Allow. Otherwise: System Settings > Privacy & Security > Files and Folders > Claw Update, turn on Removable Volumes, then tap Check again.", .systemOrange)
+            refreshButtons(); return
+        case .notClaw:
+            setStatus("The drive called CLAWMAC has no Claw files (claw-gfx), so there is nothing to update here.", .systemOrange); refreshButtons(); return
+        case .missing:
             setStatus("The CLAWMAC drive is not mounted, so there is nothing to update. Start the Claw from its macOS drive.", .systemOrange); refreshButtons(); return
         }
         setStatus("Checking for updates…")
@@ -359,9 +380,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                             let p = try verifyAndUnpack(zip: zip, feed: f, log: self.log)
                             DispatchQueue.main.async { self.bar.doubleValue = 0.75 }
                             self.setStatus("Writing the update (the EFI is backed up first). Keep the Claw on power and don't close this window.", .labelColor)
-                            let rc = installPayload(p, password: pw, log: self.log)
+                            var driveDone = false
+                            let rc = installPayload(p, password: pw, log: { l in if l.contains(efiDoneMark) { driveDone = true }; self.log(l) })
                             try? FileManager.default.removeItem(atPath: (p as NSString).deletingLastPathComponent)
-                            if rc != 0 { self.fail("The update stopped (the reason is in the list below). The drive starts as before."); return }
+                            if rc != 0 && !driveDone { self.fail("The update stopped (the reason is in the list below). The drive starts as before."); return }
+                            if rc != 0 {
+                                // the EFI and CLAWMAC files are new; only the apps in macOS (ClawKeyboard, Claw Update, brightness helper) are not
+                                self.log("NOT FINISHED: drive updated, apps in macOS not installed")
+                                DispatchQueue.main.async {
+                                    self.bar.doubleValue = 1
+                                    self.versions.stringValue = "On this drive: build \(installedBuild() ?? "unknown")"
+                                    self.status.stringValue = "The drive is updated to build \(f.build), but installing its apps in macOS did not finish (reason below). Open 'Claw Setup' on CLAWMAC to install them, or allow Claw Update under System Settings > Privacy & Security > App Management and tap Update again. Restarting now is safe."
+                                    self.status.textColor = .systemOrange
+                                    self.restartRow.isHidden = false
+                                }
+                                self.setBusy(false); return
+                            }
                             DispatchQueue.main.async {
                                 self.bar.doubleValue = 1
                                 self.versions.stringValue = "On this drive: build \(installedBuild() ?? "unknown")"

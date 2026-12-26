@@ -192,14 +192,28 @@ install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" o
 		/usr/bin/codesign -f -s - /usr/local/bin/clawpad >/dev/null 2>&1 || true
 		ok "/usr/local/bin/clawpad (controller mode: clawpad xinput|desktop|toggle)"
 	fi
-	install_keyboard
-	install_updater
+	local fail=0
+	install_keyboard || fail=1
+	install_updater || fail=1
 	install_brightness
 	install_reports
 	[ "${1:-}" = force ] || warn "if the on-screen keyboard stops typing: Privacy & Security > Accessibility, turn ClawKeyboard off and on"
+	[ $fail = 0 ] || { warn "not every app was installed (above): run Claw Setup on CLAWMAC"; return 1; }   # stamp left old: tried again next time
 	mkdir -p "$(dirname "$TOOLS_STAMP")"; echo "$sum" > "$TOOLS_STAMP"
 }
 
+# an app in /Applications replaced whole or not at all: copied next to it first, then two renames. macOS's App
+# Management protection can refuse the renames when an app (not Terminal) runs this; the old app then stays.
+app_swap() {   # <new app> <installed app>
+	local src=$1 A=$2
+	rm -rf "$A.new" "$A.old"
+	ditto "$src" "$A.new" || { rm -rf "$A.new"; warn "could not copy $(basename "$A")"; return 1; }
+	if [ -e "$A" ]; then
+		mv "$A" "$A.old" 2>/dev/null || { rm -rf "$A.new"; warn "$(basename "$A") not replaced: macOS refused (Privacy & Security > App Management, or run Claw Setup in Terminal)"; return 1; }
+	fi
+	mv "$A.new" "$A" || { mv "$A.old" "$A" 2>/dev/null; warn "$(basename "$A") not replaced; the old one stays"; return 1; }
+	rm -rf "$A.old"
+}
 BR_DAEMON=/Library/LaunchDaemons/com.claw.brightness.plist
 install_brightness() {   # clawbright follow: the panel's PWM duty follows macOS's brightness level (see clawbright.c)
 	[ -f "$HERE/clawbright" ] || return 0
@@ -223,7 +237,8 @@ PL
 install_updater() {   # Claw Update.app in Applications: updates this drive from macOS (see ClawUpdate.app on CLAWMAC)
 	[ -d "$HERE/ClawUpdate.app" ] || return 0
 	local A="/Applications/Claw Update.app"
-	rm -rf "$A"; ditto "$HERE/ClawUpdate.app" "$A"; xattr -cr "$A" 2>/dev/null || true
+	app_swap "$HERE/ClawUpdate.app" "$A" || return 1
+	xattr -cr "$A" 2>/dev/null || true
 	chown -R root:wheel "$A"; open_modes "$A"
 	/usr/bin/codesign -f -s - -r='designated => identifier "io.github.mohamedt1996.clawupdate"' "$A" >/dev/null 2>&1 || warn "codesign Claw Update.app"
 	ok "/Applications/Claw Update.app (updates this drive from macOS)"
@@ -261,8 +276,7 @@ install_keyboard() {
 	if [ -d "$A" ] && ! codesign -d -r- "$A" 2>&1 | grep -q 'designated => identifier "io.github.mohamedt1996.clawkeyboard"'; then stale=yes; fi
 	if [ "$new" != "$old" ] || [ $stale = yes ]; then
 		[ -n "$u" ] && [ "$u" != 0 ] && launchctl bootout "gui/$u" "$KB_AGENT" >/dev/null 2>&1
-		rm -rf "$A"
-		ditto "$HERE/ClawKeyboard.app" "$A"
+		app_swap "$HERE/ClawKeyboard.app" "$A" || return 1
 		xattr -cr "$A" 2>/dev/null || true
 		chown -R root:wheel "$A"
 		open_modes "$A"

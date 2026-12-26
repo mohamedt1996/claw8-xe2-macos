@@ -647,8 +647,10 @@ final class App: NSObject, NSApplicationDelegate {
 
     @objc func place() {
         guard let s = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
-        let w = min(s.width, 1180), h = min(max(s.height * 0.40, 220), 360)
-        panel.setFrame(NSRect(x: s.midX - w / 2, y: s.minY, width: w, height: h), display: true)
+        // the whole width of the screen, at the bottom of the visible area (above the Dock when it shows); called
+        // again when the screen size changes (didChangeScreenParametersNotification) and at every show
+        let h = min(max(s.height * 0.40, 220), 360)
+        panel.setFrame(NSRect(x: s.minX, y: s.minY, width: s.width, height: h), display: true)
     }
 
     func show() { hideWork?.cancel(); place(); panel.orderFrontRegardless() }
