@@ -168,6 +168,7 @@ gfx_sum() { cat "$HERE/SOURCES.txt" "$HERE/claw-wujie-gfx.sh" 2>/dev/null | shas
 tools_sum() { cat "$HERE/clawpad" "$HERE/claw-wujie-gfx.sh" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" "$HERE/../graphics-report.command" "$HERE/../usb-report.command" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
 install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" only when the stick has newer ones than the last install
 	local sum; sum=$(tools_sum)
+	fix_modes; [ -d /Library/GPUBundles/NVMTLDriverLib.bundle ] && { gfx_readable || true; }
 	if [ "${1:-}" != force ] && [ -f "$TOOLS_STAMP" ] && [ "$(cat "$TOOLS_STAMP")" = "$sum" ]; then
 		ok "controller tool and on-screen keyboard up to date"; return 0
 	fi
@@ -186,6 +187,23 @@ install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" o
 
 KB_AGENT=/Library/LaunchAgents/io.github.mohamedt1996.clawkeyboard.plist
 console_uid() { stat -f %u /dev/console 2>/dev/null; }
+# Files copied from CLAWMAC (FAT32) come out owner-only (drwx------: macOS 26 mounts FAT through FSKit with mode 700).
+# Owned by root, other users then cannot read them: WindowServer runs as _windowserver (uid 88) and logged "Cannot
+# find executable for CFBundle NVMTLDriverLib.bundle" on every Accel start, so it had no Metal device and CoreDisplay
+# asserted (his Dec 26 Accel test); a user-run ClawKeyboard.app would fail the same way. Everyone reads, root writes.
+open_modes() { chmod -R u+rwX,go+rX,go-w "$@" 2>/dev/null; }
+GFX_READ="/Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/nvmtl /Library/GPUBundles/nvmtl-allow.txt /Applications/ClawKeyboard.app"
+fix_modes() {   # what is installed already (an install from an older build): readable for WindowServer and the user
+	local p; for p in $GFX_READ; do [ -e "$p" ] && open_modes "$p"; done; true
+}
+gfx_readable() {   # as WindowServer's own user: can it open the Metal driver bundle and its executable?
+	local B=/Library/GPUBundles/NVMTLDriverLib.bundle f bad=0
+	for f in "$B/Contents/Info.plist" "$B/Contents/MacOS/NVMTLDriver" "$B/Contents/MacOS/air-runtime/libLLVM.dylib"; do
+		if ! sudo -u _windowserver /bin/test -r "$f"; then warn "_windowserver cannot read $f ($(ls -ld "$f" 2>&1 | cut -c1-11))"; bad=1; fi
+	done
+	[ $bad = 0 ] && ok "WindowServer's user can read the Metal driver"
+	return $bad
+}
 install_keyboard() {
 	[ -d "$HERE/ClawKeyboard.app" ] || { warn "ClawKeyboard.app not on the stick: no on-screen keyboard"; return 0; }
 	echo "== On-screen keyboard"
@@ -194,8 +212,8 @@ install_keyboard() {
 	rm -rf /Applications/ClawKeyboard.app
 	ditto "$HERE/ClawKeyboard.app" /Applications/ClawKeyboard.app
 	xattr -cr /Applications/ClawKeyboard.app 2>/dev/null || true
-	chmod 755 /Applications/ClawKeyboard.app/Contents/MacOS/ClawKeyboard
 	chown -R root:wheel /Applications/ClawKeyboard.app
+	open_modes /Applications/ClawKeyboard.app
 	/usr/bin/codesign -f -s - /Applications/ClawKeyboard.app >/dev/null 2>&1 || warn "codesign ClawKeyboard.app"
 	cat > "$KB_AGENT" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
@@ -262,6 +280,8 @@ install_reports() {   # a boot-time job that saves the USB and graphics reports 
 D=/usr/local/share/claw
 # The crash reports already there when this start began: crashes of this start are the ones not in this list, which
 # does not depend on the clock (the Claw's clock can be months off until Wi-Fi sets it, and then it jumps).
+# installed files that an older build left owner-only (copied from FAT32): readable for WindowServer from the next start
+chmod -R u+rwX,go+rX,go-w /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/nvmtl /Applications/ClawKeyboard.app 2>/dev/null
 { sysctl -n kern.bootsessionuuid; ls /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips 2>/dev/null; } > /var/tmp/claw-ips-at-boot.txt
 C=""   # where CLAWMAC is mounted
 is_mnt() { [ -d "$1" ] && [ "$(stat -f %d "$1")" != "$(stat -f %d /Volumes)" ]; }
@@ -336,7 +356,7 @@ install_lib() {
 		rm -rf "/Library/Extensions/$k"
 		ditto "$L/Extensions/$k" "/Library/Extensions/$k"
 		xattr -cr "/Library/Extensions/$k" 2>/dev/null || true
-		chown -R root:wheel "/Library/Extensions/$k"; chmod -R go-w "/Library/Extensions/$k"
+		chown -R root:wheel "/Library/Extensions/$k"; open_modes "/Library/Extensions/$k"
 		chmod 755 "/Library/Extensions/$k/Contents/MacOS/"*
 		/usr/bin/codesign -f -s - "/Library/Extensions/$k" >/dev/null 2>&1 || warn "codesign $k"
 		ok "/Library/Extensions/$k"
@@ -349,11 +369,12 @@ install_lib() {
 	install -o root -g wheel -m 644 "$L/GPUBundles/nvmtl-allow.txt" /Library/GPUBundles/nvmtl-allow.txt
 	xattr -cr /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/nvmtl 2>/dev/null || true
 	chown -R root:wheel /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/nvmtl
-	chmod -R go-w /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/nvmtl
+	open_modes /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/nvmtl
 	# FAT32 keeps no modes or signatures: executables back to 755, ad-hoc signed as install_lnl_ui.sh does
 	find /Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS /Library/GPUBundles/nvmtl -type f ! -name '*.json' \
 		-exec chmod 755 {} \; -exec /usr/bin/codesign -f -s - {} \; >/dev/null 2>&1
 	/usr/bin/codesign -f -s - /Library/GPUBundles/NVMTLDriverLib.bundle >/dev/null 2>&1 || warn "codesign NVMTLDriverLib.bundle"
+	gfx_readable || die "WindowServer (_windowserver) still cannot read the Metal driver: see the lines above"
 	ok "/Library/GPUBundles/NVMTLDriverLib.bundle + nvmtl"
 	install_tools force
 	install_display

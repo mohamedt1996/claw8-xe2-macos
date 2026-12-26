@@ -48,6 +48,12 @@ O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/nu
   done
   echo "== WindowServer asserts and faults, last 24 h"
   log show --last 24h --style compact --predicate 'process == "WindowServer" AND (eventMessage CONTAINS[c] "assert" OR messageType == fault)' 2>/dev/null | grep -v BSCompoundAssertion | tail -60
+  echo "== Metal driver files: modes, and whether WindowServer's user (_windowserver) can read them"
+  for f in /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/NVMTLDriverLib.bundle/Contents /Library/GPUBundles/NVMTLDriverLib.bundle/Contents/Info.plist \
+           /Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS /Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/NVMTLDriver /Library/GPUBundles/nvmtl; do
+    r=$(sudo -n -u _windowserver /bin/test -r "$f" 2>/dev/null && echo readable || echo NOT-readable)
+    echo "  $(ls -ld "$f" 2>&1 | awk '{print $1, $3, $4}')  $r  $f"
+  done
   echo "== Accel test (ladder)"; cat "$(dirname "$O")/accel-ladder.txt" 2>/dev/null | tail -40
   echo "== accelerator (IOAccelerator, NMXAccel)"; ioreg -lw0 -r -c IOAccelerator 2>/dev/null | grep -i -e '"IOClass"' -e nmx -e NVAccel -e '"PerformanceStatistics"' -e Metal | cut -c1-400 | head -60
   echo "== display pipe and framebuffer state"; ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null | grep -e IntelXeFB -e IOFBCurrentPixel -e IOFBScalerInfo | cut -c1-300 | head -40

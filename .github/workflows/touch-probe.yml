@@ -278,6 +278,23 @@ jobs:
           sudo rm -f /usr/local/bin/clawpad /usr/local/share/claw/tools.sha
           sudo launchctl bootout system/com.claw.reports || true
           echo "RESULT: reports job installed, both reports written by root, crash report summarised, tools updater idempotent"
+      - name: Metal driver installed owner-only (as copied from FAT32) is made readable for WindowServer's user
+        run: |
+          set -eu
+          B=/Library/GPUBundles/NVMTLDriverLib.bundle; sudo mkdir -p $B/Contents/MacOS/air-runtime
+          echo '<plist/>' | sudo tee $B/Contents/Info.plist >/dev/null
+          sudo cp /bin/echo $B/Contents/MacOS/NVMTLDriver; sudo cp /bin/echo $B/Contents/MacOS/air-runtime/libLLVM.dylib
+          sudo chown -R root:wheel /Library/GPUBundles; sudo chmod -R go-rwx $B   # what ditto from his FAT32 drive gave
+          if sudo -u _windowserver /bin/test -r $B/Contents/MacOS/NVMTLDriver; then echo "setup: still readable"; exit 1; fi
+          r=$(mktemp -d); sudo env CLAW_REPORT_DIR="$r" sh wujie-lnl/graphics-report.command >/dev/null
+          sed -n '/== Metal driver files/,/== Accel test/p' "$r/graphics-report.txt"; grep -q 'NOT-readable' "$r/graphics-report.txt"
+          t=$(mktemp -d); mkdir -p "$t/claw-gfx"; cp wujie-lnl/claw-wujie-gfx.sh "$t/claw-gfx/"; printf '#!/bin/sh\n' > "$t/claw-gfx/clawpad"
+          sudo bash "$t/claw-gfx/claw-wujie-gfx.sh" tools | tee "$t/o"; grep -q "WindowServer's user can read the Metal driver" "$t/o"
+          sudo -u _windowserver /bin/test -r $B/Contents/MacOS/NVMTLDriver && sudo -u _windowserver /bin/test -r $B/Contents/Info.plist
+          if sudo -u _windowserver /bin/test -w $B/Contents/Info.plist; then echo "made writable for others"; exit 1; fi
+          sudo launchctl bootout system/com.claw.reports || true
+          sudo rm -rf $B /usr/local/bin/clawpad /usr/local/share/claw/tools.sha
+          echo "RESULT: owner-only Metal driver (FAT32 copy) found unreadable by _windowserver in the report, made readable by Claw Setup's tools step"
       - name: Accel test check runs from the start job with CLAWMAC not mounted and no claw-gfx on it
         run: |
           set -eu

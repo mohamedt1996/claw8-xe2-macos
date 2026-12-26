@@ -41,6 +41,12 @@ public:
 	void stop(IOService *provider) override;
 	void free() override;
 	bool willTerminate(IOService *provider, IOOptionBits options) override;
+	// macOS 26's IOHIDDevice overrides didTerminate, configureReport and updateReport (not in MacKernelSDK's header).
+	// Defined here so ClawPad's own vtable never takes IOHIDDevice's: both shutdown panics (Dec 26) ran
+	// IOHIDDevice::didTerminate on the ClawPad object itself (its "_reserved" read was ClawPad's fInDone.action).
+	bool didTerminate(IOService *provider, IOOptionBits options, bool *defer) override;
+	IOReturn configureReport(IOReportChannelList *channels, IOReportConfigureAction action, void *result, void *destination) override;
+	IOReturn updateReport(IOReportChannelList *channels, IOReportUpdateAction action, void *result, void *destination) override;
 
 	IOReturn sendOut(const uint8_t *data, uint32_t len);   // raw XInput output packet (rumble, LED)
 	uint16_t vendor() const { return fVendor; }

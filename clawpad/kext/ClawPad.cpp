@@ -106,12 +106,25 @@ bool ClawPad::willTerminate(IOService *provider, IOOptionBits options)
 	return IOService::willTerminate(provider, options);
 }
 
+bool ClawPad::didTerminate(IOService *provider, IOOptionBits options, bool *defer)
+{
+	return IOService::didTerminate(provider, options, defer);
+}
+
+IOReturn ClawPad::configureReport(IOReportChannelList *channels, IOReportConfigureAction action, void *result, void *destination)
+{
+	return IOService::configureReport(channels, action, result, destination);
+}
+
+IOReturn ClawPad::updateReport(IOReportChannelList *channels, IOReportUpdateAction action, void *result, void *destination)
+{
+	return IOService::updateReport(channels, action, result, destination);
+}
+
 void ClawPad::stop(IOService *provider)
 {
-	// Shutdown panic (IOHIDDevice::didTerminate > IOEventSource::closeGate, bad pointer): stop() runs inside the
-	// termination thread, after IOKit has already started terminating the HID child. A nested synchronous terminate
-	// plus dropping our reference here let the child be freed before its own didTerminate ran. IOKit terminates the
-	// attached child by itself; only ask (asynchronously) if it is still active, and keep our reference until free().
+	// IOKit terminates the attached HID child by itself; only ask (asynchronously) if it is still active, and keep our
+	// reference until free(). (The shutdown panic itself was IOHIDDevice::didTerminate run on ClawPad: see the header.)
 	fStopping = true;
 	if (fHid && !fHid->isInactive())
 		fHid->terminate(kIOServiceRequired);

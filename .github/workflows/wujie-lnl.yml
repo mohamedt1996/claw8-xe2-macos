@@ -82,6 +82,8 @@ jobs:
           if nm -u clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad | grep -q cxa_atexit; then
             echo "::error::kext imports __cxa_atexit"; exit 1
           fi
+          # ClawPad's vtable holds its own didTerminate (macOS 26's IOHIDDevice one ran on ClawPad: shutdown panic)
+          nm clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad | grep -q ' T __ZN7ClawPad12didTerminateEP9IOServicejPb' || { echo "::error::ClawPad::didTerminate missing"; exit 1; }
       - name: ClawKeyboard.app
         run: |
           make -C clawkeyboard
