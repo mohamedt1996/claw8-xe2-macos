@@ -82,7 +82,7 @@ efi_mount() {
 	[ -f "$MNT/EFI/OC/ClawModes.txt" ] || die "$MNT/EFI/OC/ClawModes.txt missing: not a wujie-lnl EFI"
 	ok "EFI $d at $MNT"
 }
-efi_unmount() { [ "$MOUNTED_HERE" = yes ] && diskutil unmount "$MNT" >/dev/null 2>&1; }
+efi_unmount() { [ "$MOUNTED_HERE" = yes ] && diskutil unmount "$MNT" >/dev/null 2>&1; true; }
 OCN=OC   # the OpenCore folder that CFG, modes_get and modes_set work on (OC.new while an update is staged)
 CFG() { printf '%s' "$MNT/EFI/$OCN/config.plist"; }
 modes_get() { sed -n "s/^$1=//p" "$MNT/EFI/$OCN/ClawModes.txt" | tr -d '\r' | tail -1; }   # last line wins (extra= may be appended)

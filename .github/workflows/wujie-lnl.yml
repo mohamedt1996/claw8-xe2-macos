@@ -8,9 +8,9 @@ name: wujie-lnl
 # user's PC from the Claw's own ACPI tables and is not published.
 on:
   push:
-    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', 'tools/ps-case-check.ps1', 'tools/workflow-pwsh-check.py', '.github/workflows/wujie-lnl.yml']
+    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', 'clawupdate/**', 'tools/**', 'third_party/**', '.github/workflows/wujie-lnl.yml']
   pull_request:
-    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', 'tools/ps-case-check.ps1', 'tools/workflow-pwsh-check.py', '.github/workflows/wujie-lnl.yml']
+    paths: ['wujie-lnl/**', 'clawpad/**', 'clawkeyboard/**', 'windows/**', 'clawupdate/**', 'tools/**', 'third_party/**', '.github/workflows/wujie-lnl.yml']
   workflow_dispatch:
 
 permissions:
