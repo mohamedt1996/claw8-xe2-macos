@@ -22,9 +22,11 @@ cp ntid/NativeTouchID/daemon/com.lzhoang2801.ntidd.plist "$O/"
 cp ntid/LICENSE* "$O/" 2>/dev/null || true
 K="$O/NativeTouchID.kext/Contents/MacOS/NativeTouchID"
 file "$K" "$O/ntidd" "$O/ntidctl"
-strings "$K" | grep -q 'lock-screen keybag cache left out' || { echo "::error::keybag patch not in the kext"; exit 1; }
-strings "$O/ntidd" | grep -q 'reset left out' || { echo "::error::reader reset not refused in ntidd"; exit 1; }
-strings "$O/ntidd" | grep -q 'reader checked: none left' || { echo "::error::clear check not in ntidd"; exit 1; }
+strings "$K" > "$O/.k.str"; strings "$O/ntidd" > "$O/.d.str"   # whole lists first: grep -q in a pipe cuts strings off (SIGPIPE)
+grep -q 'lock-screen keybag cache left out' "$O/.k.str" || { echo "::error::keybag patch not in the kext"; exit 1; }
+grep -q 'reset left out' "$O/.d.str" || { echo "::error::reader reset not refused in ntidd"; exit 1; }
+grep -q 'reader checked: none left' "$O/.d.str" || { echo "::error::clear check not in ntidd"; exit 1; }
+rm -f "$O/.k.str" "$O/.d.str"
 printf '%s\n' "NativeTouchID $NTID_URL $NTID_COMMIT (BSD-3-Clause): lock-screen keybag cache and the reader's delete-all tool left out" \
   "Lilu SDK $LILU_SDK_URL; built by ${GITHUB_REPOSITORY:-local} ${GITHUB_SHA:-}" > "$O/SOURCES.txt"
 (cd "$O" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS)
