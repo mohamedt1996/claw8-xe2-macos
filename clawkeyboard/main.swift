@@ -484,8 +484,8 @@ final class ControlsWindow: NSObject {
         modeControl.selectedSegment = App.modes.firstIndex { $0.0 == a.modeChoice } ?? 0
         powerStatus.stringValue = a.tdpStatus?.title ?? ""
     }
-    @objc func pickTdp() { guard let a = app, tdpControl.selectedSegment >= 0 else { return }; a.tdpChoice = App.tdpSteps[tdpControl.selectedSegment]; a.sendPower(); refreshPower() }
-    @objc func pickMode() { guard let a = app, modeControl.selectedSegment >= 0 else { return }; a.modeChoice = App.modes[modeControl.selectedSegment].0; a.sendPower(); refreshPower() }
+    @objc func pickTdp() { guard let a = app, tdpControl.selectedSegment >= 0 else { return }; a.tdpChoice = App.tdpSteps[tdpControl.selectedSegment]; a.sendPower("pl1=\(a.tdpChoice)"); refreshPower() }
+    @objc func pickMode() { guard let a = app, modeControl.selectedSegment >= 0 else { return }; a.modeChoice = App.modes[modeControl.selectedSegment].0; a.sendPower("mode=\(a.modeChoice)"); refreshPower() }
     func show() {
         refreshMode()
         refreshPower()
@@ -1115,16 +1115,17 @@ final class App: NSObject, NSApplicationDelegate {
         for it in tdpItems { it.state = (it.representedObject as? String) == tdpChoice ? .on : .off }
         for it in modeItems { it.state = (it.representedObject as? String) == modeChoice ? .on : .off }
     }
-    @objc func pickTdp(_ it: NSMenuItem) { tdpChoice = it.representedObject as? String ?? "default"; sendPower() }
-    @objc func pickMode(_ it: NSMenuItem) { modeChoice = it.representedObject as? String ?? "auto"; sendPower() }
-    func sendPower() {
+    @objc func pickTdp(_ it: NSMenuItem) { tdpChoice = it.representedObject as? String ?? "default"; sendPower("pl1=\(tdpChoice)") }
+    @objc func pickMode(_ it: NSMenuItem) { modeChoice = it.representedObject as? String ?? "auto"; sendPower("mode=\(modeChoice)") }
+    /// only the value that changed: the helper keeps the other one (and says what it holds in its status)
+    func sendPower(_ line: String) {
         markPower()
-        let req = "pl1=\(tdpChoice)\nmode=\(modeChoice)\n"
-        do { try req.write(toFile: "/var/run/claw/power.req", atomically: true, encoding: .utf8); clawLog("power: asked pl1=\(tdpChoice) mode=\(modeChoice)") }
+        let req = line + "\n"
+        do { try req.write(toFile: "/var/run/claw/power.req", atomically: true, encoding: .utf8); clawLog("power: asked \(line)") }
         catch { tdpStatus.title = "Power limit: the helper isn't running (run Claw Setup or Claw Update)"; clawLog("power: \(error)") }
     }
     func readPowerStatus() {
-        guard let s = try? String(contentsOfFile: "/var/run/claw/power.status", encoding: .utf8) else {
+        guard let s = try? String(contentsOfFile: "/var/run/claw-power/power.status", encoding: .utf8) else {
             tdpStatus.title = "Power limit: the helper isn't running"; return
         }
         var kv: [String: String] = [:]
@@ -1133,7 +1134,11 @@ final class App: NSObject, NSApplicationDelegate {
             for w in l.split(separator: " ") { let p = w.split(separator: "=", maxSplits: 1); if p.count == 2 { kv[String(p[0])] = String(p[1]) } }
             if l.hasPrefix("note=") { kv["note"] = String(l.dropFirst(5)) }
         }
+        // what the helper holds (after a restart of this app, the menu shows the helper's choice, not its own default)
+        if let c = kv["chosen_pl1"], App.tdpSteps.contains(c), c != tdpChoice { tdpChoice = c; markPower() }
+        if let c = kv["chosen_mode"], App.modes.contains(where: { $0.0 == c }), c != modeChoice { modeChoice = c; markPower() }
         var t = "Power limit now: " + (kv["pl1_now"].map { "\($0) W" } ?? "?")
+        if let b = kv["pl2_now"], b != kv["pl1_now"] { t += ", short bursts up to \(b) W" }
         if kv["msr_lock"] == "1" { t += " (locked by the firmware)" }
         if let n = kv["note"] { t += ", " + n }
         if tdpStatus.title != t { tdpStatus.title = t; if let c = controls, c.window.isVisible { c.refreshPower() } }

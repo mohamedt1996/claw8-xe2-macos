@@ -970,6 +970,6 @@ efi-restore) need_root; efi_restore "$POS";;
 gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist
 	launchctl bootout system/com.claw.brightness >/dev/null 2>&1; rm -f "$BR_DAEMON" /usr/local/bin/clawbright;
-	launchctl bootout system/com.claw.power >/dev/null 2>&1; rm -f "$PW_DAEMON" /usr/local/bin/clawpower; rm -rf /var/run/claw; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
+	launchctl bootout system/com.claw.power >/dev/null 2>&1; rm -f "$PW_DAEMON" /usr/local/bin/clawpower; rm -rf /var/run/claw /var/run/claw-power; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
 *) sed -n '2,18p' "$0"; exit 2;;
 esac

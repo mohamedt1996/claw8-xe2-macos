@@ -4,7 +4,7 @@
 // touches MSRs or memory. Runs as a root LaunchDaemon (com.claw.power): ClawKeyboard writes a request to
 // /var/run/claw/power.req (cleared at every boot, so the firmware's limits come back after a restart).
 //   clawpower status            limits now (MSR and the MMIO copy; the lower one applies), lock bit, mode
-//   clawpower follow            the daemon: applies power.req, writes /var/run/claw/power.status
+//   clawpower follow            the daemon: applies power.req, writes /var/run/claw-power/power.status
 //   clawpower selftest          CI: parsing and limits
 // Refuses: another machine (not a Core Ultra 258V/268V/288V with HybridPM), a locked MSR 0x610, values out of range.
 // The fan and thermal protection stay with the firmware.
@@ -16,14 +16,17 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <grp.h>
+#include <fcntl.h>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
 
+// requests: the only file in an admin-writable folder; everything root writes is in a root-only folder others can read
 #define REQ_DIR "/var/run/claw"
 #define REQ REQ_DIR "/power.req"
-#define STATUS REQ_DIR "/power.status"
-#define ORIG REQ_DIR "/power.orig"
+#define OUT_DIR "/var/run/claw-power"
+#define STATUS OUT_DIR "/power.status"
+#define ORIG OUT_DIR "/power.orig"
 #define PL1_MIN 8
 #define PL1_MAX 28   // MSI's range is 8-30 W; HybridPM takes up to 28
 #define PL2_MAX 37
@@ -62,6 +65,16 @@ static double applies(const Limits *L) {   // the lower enabled PL1 is the one t
     return v;
 }
 static int clamp_pl1(int w) { return w < PL1_MIN ? PL1_MIN : w > PL1_MAX ? PL1_MAX : w; }
+// the short-burst limit (PL2) goes down with the chosen limit: 1.25 x PL1, never above the firmware's PL2, never below
+// PL1, and at least 15 W (HybridPM's lowest PL2); so 8 and 12 W burst to 15 W, 20 W to 25 W, 28 W to the firmware's
+static int pl2_for(int mw1, int fw2) {
+    int v = mw1 + mw1 / 4;
+    if (fw2 > 0 && v > fw2) v = fw2;
+    if (v < mw1) v = mw1;
+    if (v < 15000) v = 15000;
+    if (v > PL2_MAX * 1000) v = PL2_MAX * 1000;
+    return v;
+}
 
 #ifdef __APPLE__
 static int sget_str(const char *n, char *buf, size_t len) { size_t l = len - 1; if (sysctlbyname(n, buf, &l, NULL, 0)) return -1; buf[l] = 0; return 0; }
@@ -84,20 +97,30 @@ static void status(FILE *o) {
     if (!machine_ok(why, sizeof why)) { fprintf(o, "unavailable: %s\n", why); return; }
     read_limits(&L, raw, sizeof raw);
     int epp = -1; sget_int("debug.hybridpm.epp", &epp);
-    fprintf(o, "pl1_now=%.1f\n", applies(&L));
+    fprintf(o, "pl1_now=%.1f pl2_now=%.1f\n", applies(&L), L.msr.pl2);
     fprintf(o, "msr_pl1=%.1f msr_pl2=%.1f msr_lock=%d\n", L.msr.pl1, L.msr.pl2, L.msr.lock);
     if (L.mmio.ok) fprintf(o, "mmio_pl1=%.1f%s mmio_pl2=%.1f mmio_lock=%d\n", L.mmio.pl1, L.mmio.pl1on ? "" : " (off)", L.mmio.pl2, L.mmio.lock);
     fprintf(o, "epp=%d\n", epp);
 }
+static char chosen_pl1[16] = "default", chosen_mode[16] = "auto";
 static void write_status(const char *note) {
     FILE *f = fopen(STATUS ".tmp", "w"); if (!f) return;
     status(f); if (note && *note) fprintf(f, "note=%s\n", note);
+    fprintf(f, "chosen_pl1=%s chosen_mode=%s\n", chosen_pl1, chosen_mode);
     fclose(f); chmod(STATUS ".tmp", 0644); rename(STATUS ".tmp", STATUS);
+}
+// the request file: a regular file, not a link, small; read through one descriptor
+static FILE *open_request(void) {
+    int fd = open(REQ, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > 256) { close(fd); return NULL; }
+    return fdopen(fd, "r");
 }
 // power.req: "pl1=<W>|default" and "mode=auto|speed|balanced|battery"
 static void apply(void) {
     char why[300], raw[8192] = "", line[128], note[300] = ""; Limits L;
-    FILE *f = fopen(REQ, "r");
+    FILE *f = open_request();
     if (!f) return;
     if (!machine_ok(why, sizeof why)) { fclose(f); write_status(why); return; }
     read_limits(&L, raw, sizeof raw);
@@ -110,13 +133,12 @@ static void apply(void) {
         if (!strncmp(line, "pl1=", 4)) {
             if (L.msr.lock) { snprintf(note, sizeof note, "the power limit is locked by the firmware: not changed"); continue; }
             int mw1, mw2;
-            if (!strcmp(line + 4, "default")) { if (!o1) continue; mw1 = o1; mw2 = o2; }
+            if (!strcmp(line + 4, "default")) { if (!o1) continue; mw1 = o1; mw2 = o2; snprintf(chosen_pl1, sizeof chosen_pl1, "default"); }
             else {
                 int w = clamp_pl1(atoi(line + 4));
                 mw1 = w * 1000;
-                mw2 = o2 > mw1 ? o2 : mw1;                       // PL2 never below PL1
-                if (mw2 > PL2_MAX * 1000) mw2 = PL2_MAX * 1000;
-                if (mw2 < 15000) mw2 = 15000;                    // HybridPM's PL2 range starts at 15 W
+                mw2 = pl2_for(mw1, o2);
+                snprintf(chosen_pl1, sizeof chosen_pl1, "%d", w);
             }
             if (mw1 < 8000 || mw1 > 28000) mw1 = mw1 < 8000 ? 8000 : 28000;
             if (sset_int("debug.hybridpm.pl2_mw", mw2) || sset_int("debug.hybridpm.pl1_mw", mw1))
@@ -124,6 +146,7 @@ static void apply(void) {
         } else if (!strncmp(line, "mode=", 5)) {
             const char *m = line + 5; int epp = !strcmp(m, "speed") ? 0 : !strcmp(m, "balanced") ? 128 : !strcmp(m, "battery") ? 192 : -1;
             if (sset_int("debug.hybridpm.epp", epp)) snprintf(note, sizeof note, "HybridPM refused the mode (%s)", strerror(errno));
+            else snprintf(chosen_mode, sizeof chosen_mode, "%s", epp == 0 ? "speed" : epp == 128 ? "balanced" : epp == 192 ? "battery" : "auto");
         }
     }
     fclose(f);
@@ -132,13 +155,21 @@ static void apply(void) {
         snprintf(note, sizeof note, "the firmware's second limit (%.0f W) caps it", L.mmio.pl1);
     write_status(note);
 }
+static int own_dir(const char *d, mode_t mode, gid_t gid) {   // a real folder owned by root (not a link put there)
+    struct stat st;
+    if (mkdir(d, mode) && errno != EEXIST) return -1;
+    if (lstat(d, &st) || !S_ISDIR(st.st_mode) || st.st_uid != 0) return -1;
+    chown(d, 0, gid); chmod(d, mode);
+    return 0;
+}
 static int follow(void) {
     struct group *g = getgrnam("admin");
-    mkdir(REQ_DIR, 0775); chmod(REQ_DIR, 0775); if (g) chown(REQ_DIR, 0, g->gr_gid);
+    if (own_dir(OUT_DIR, 0755, 0) || own_dir(REQ_DIR, 0775, g ? g->gr_gid : 0)) { fprintf(stderr, "clawpower: %s or %s is not a root folder\n", OUT_DIR, REQ_DIR); return 1; }
+    // power.orig stays for this boot (/var/run is emptied at every start): a restarted daemon keeps the firmware's values
     write_status("");
     struct stat st; time_t last = 0;
     for (;;) {
-        if (!stat(REQ, &st) && st.st_mtime != last) { last = st.st_mtime; apply(); }
+        if (!lstat(REQ, &st) && st.st_mtime != last) { last = st.st_mtime; apply(); }
         sleep(1);
     }
 }
@@ -156,6 +187,8 @@ static int selftest(void) {
     CHECK(L.mmio.ok && L.mmio.pl1 == 17.0 && L.mmio.pl1on, "MMIO copy parsed");
     CHECK(applies(&L) == 17.0, "the lower limit applies");
     CHECK(clamp_pl1(3) == 8 && clamp_pl1(45) == 28 && clamp_pl1(15) == 15, "limits clamped to 8-28 W");
+    CHECK(pl2_for(8000, 30000) == 15000 && pl2_for(12000, 30000) == 15000 && pl2_for(20000, 30000) == 25000 &&
+          pl2_for(28000, 30000) == 30000 && pl2_for(28000, 25000) == 28000, "burst limit follows: 15, 15, 25, 30, never below PL1");
     const char *s2 = "MSR 0x610 (PKG)  ok=1 raw=0x80df8270001580b0 -> PL1 22.000 W (on) PL2 30.000 W (on) lock=1\n";
     Limits L2; parse_limits(s2, &L2);
     CHECK(L2.msr.lock == 1 && !L2.mmio.ok && applies(&L2) == 22.0, "lock bit seen, no MMIO copy");
