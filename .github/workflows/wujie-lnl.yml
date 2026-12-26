@@ -621,6 +621,22 @@ jobs:
           case " $(ba "$D") " in *" -v "*) echo "::error::-v still in boot-args"; exit 1;; esac
           echo | "$A" --cli-bootlog on > /dev/null; chk test "$(ba "$D")" = "$ba0"
           python3 tools/drive-diff.py "$D/EFI" "$T/bl0" 'OC/config.plist.bak-*'
+          # USB-C screen: on makes a trial (marker, two heads, second framebuffer); a failed check turns it off again
+          ditto "$D/EFI" "$T/s20"
+          echo | "$A" --cli-screen2 on | tee "$T/s21.log"
+          chk test "$(sed -n 's/^screen2=//p' "$M" | tr -d '\r')" = try
+          case " $(ba "$D") " in *" clawscreen2=1 "*" -intelxefb_pipeb "*|*" -intelxefb_pipeb clawscreen2=1 "*) ;; *) echo "::error::screen2 boot-args: $(ba "$D")"; exit 1;; esac
+          case " $(ba "$D") " in *" nmxheads=2 "*) ;; *) echo "::error::no nmxheads=2"; exit 1;; esac
+          case " $(ba "$D") " in *" nmxheads=1 "*) echo "::error::nmxheads=1 still there"; exit 1;; esac
+          sudo env CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_SCREEN2_CHECK=1 CLAW_LADDER_HEALTH=failed CLAW_NO_REBOOT=1 CLAW_LADDER_LOG="$T/s2.log" \
+            bash "$D/claw-gfx/claw-wujie-gfx.sh" screen2 check
+          chk test -z "$(sed -n 's/^screen2=//p' "$M")"; chk test "$(ba "$D")" = "$ba0"
+          echo | "$A" --cli-screen2 on > /dev/null
+          sudo env CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_SCREEN2_CHECK=1 CLAW_LADDER_HEALTH=healthy CLAW_NO_REBOOT=1 CLAW_LADDER_LOG="$T/s2.log" \
+            bash "$D/claw-gfx/claw-wujie-gfx.sh" screen2 check
+          chk test "$(sed -n 's/^screen2=//p' "$M" | tr -d '\r')" = on
+          case " $(ba "$D") " in *" clawscreen2=1 "*) echo "::error::marker kept after a healthy trial"; exit 1;; esac
+          echo | "$A" --cli-screen2 off > /dev/null; chk test "$(ba "$D")" = "$ba0"
           # one-tap backup, then restore after a change: the EFI comes back as it was
           mkdir -p "$T/bkdest"; echo | "$A" --cli-backup "$T/bkdest" | tee "$T/bk.log"; chk grep -q 'keep it private' "$T/bk.log"
           bk=$(ls -d "$T"/bkdest/ClawMac-backup-*/ | head -1); chk test -f "$bk/RESTORE.txt"; chk test -f "$bk/EFI/OC/config.plist"

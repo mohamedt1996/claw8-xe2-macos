@@ -34,7 +34,7 @@ CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
-POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog|screen2) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
@@ -111,6 +111,14 @@ set_mode() { # safe|display|accel
 	# Accel test start: no debug=0x100, which keeps a panic on screen. Without it a panic on a test start or its restart
 	# restarts the Claw, and the test carries on instead of stopping on the panic text.
 	case " $ba " in *" clawladder="*) ba=" $ba "; ba=${ba// debug=0x100 / }; ba=$(echo $ba);; esac
+	# USB-C screen (test, accel only): the second framebuffer and two NMXAccel heads; "try" carries clawscreen2=1, which
+	# the start-up check reads to keep it or turn it off again. Windows' Apply doesn't know the key, so it drops it.
+	local s2; s2=$(modes_get screen2)
+	if [ "$m" = accel ] && { [ "$s2" = try ] || [ "$s2" = on ]; }; then
+		ba=" $ba "; ba=${ba// nmxheads=1 / nmxheads=2 }; ba=$(echo $ba)
+		case " $ba " in *" nmxheads=2 "*) ;; *) ba="$ba nmxheads=2";; esac
+		ba="$ba -intelxefb_pipeb"; [ "$s2" = try ] && ba="$ba clawscreen2=1"
+	fi
 	plutil -replace "NVRAM.Add.$APPLE.boot-args" -string "$ba" "$(CFG)" || die "could not set boot-args"
 	while IFS= read -r line; do
 		line=${line%$'\r'}; k=${line%%=*}; k=${k#kext.}; modes=${line#*=}
@@ -415,6 +423,11 @@ for pass in 1 2; do
 		G="$C/claw-gfx/claw-wujie-gfx.sh"; [ -n "$C" ] && [ -f "$G" ] || G=$D/claw-wujie-gfx.sh
 		tr -d '\r' < "$G" > /tmp/claw-ladder.sh
 		CLAW_LADDER_LOG=$R/accel-ladder.txt bash /tmp/claw-ladder.sh ladder check >> "$R/accel-ladder-run.txt" 2>&1
+	fi
+	if [ $pass = 1 ] && sysctl -n kern.bootargs | grep -q 'clawscreen2=1'; then
+		G="$C/claw-gfx/claw-wujie-gfx.sh"; [ -n "$C" ] && [ -f "$G" ] || G=$D/claw-wujie-gfx.sh
+		tr -d '\r' < "$G" > /tmp/claw-screen2.sh
+		CLAW_LADDER_LOG=$R/accel-ladder.txt bash /tmp/claw-screen2.sh screen2 check >> "$R/accel-ladder-run.txt" 2>&1
 	fi
 done
 JOB
@@ -733,6 +746,40 @@ airdrop() {   # on|off|status
 	echo "Restart the Claw to use it. With AirDrop on, Wi-Fi stays connected but can slow down during a transfer; if it drops, turn Wi-Fi off and on. 'airdrop off' (Claw Update) takes it out."
 	efi_unmount
 }
+# USB-C screen (test): off by default; "on" makes the next start a trial (screen2=try). At that start the report job
+# checks the desktop like the Accel test does: healthy keeps it (screen2=on), anything else turns it off and restarts.
+screen2() {   # on|off|status|check
+	local want=$1 m st bk f cur h
+	efi_mount
+	cur=$(modes_get screen2)
+	case $want in
+	status) ok "USB-C screen ${cur:-off}"; efi_unmount; return 0;;
+	check)
+		sysctl -n kern.bootargs 2>/dev/null | grep -q 'clawscreen2=1' || [ -n "${CLAW_SCREEN2_CHECK:-}" ] || { efi_unmount; return 0; }
+		h=$(ladder_health)
+		if [ "${h%% *}" = healthy ]; then
+			modes_set screen2 on; set_mode accel >/dev/null; ladder_note "USB-C screen trial: $h; kept"
+			efi_unmount; return 0
+		fi
+		modes_set screen2 ""; set_mode accel >/dev/null; ladder_note "USB-C screen trial: $h; turned off, restarting"
+		efi_unmount; ladder_reboot; return 0;;
+	on|off) ;;
+	*) efi_unmount; die "screen2 on|off|status";;
+	esac
+	st=$(modes_get ladder); case $st in running*) efi_unmount; die "an Accel test is running ($st): let it finish first";; esac
+	m=$(mode_of); [ "$m" = accel ] || { efi_unmount; die "the USB-C screen switch is for accel mode (now: $m)"; }
+	if { [ $want = on ] && [ -n "$cur" ]; } || { [ $want = off ] && [ -z "$cur" ]; }; then ok "USB-C screen already $want"; efi_unmount; return 0; fi
+	bk="$CLAWMAC_ROOT/efi-backups/$(date +%Y%m%d-%H%M%S)-before-screen2-$want"
+	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" || { efi_unmount; die "could not back up the EFI: nothing changed"; }
+	f="$MNT/EFI/$OCN/ClawModes.txt"
+	if [ $want = on ]; then
+		if grep -q '^screen2=' "$f"; then perl -pi -e 's/^(screen2=)[^\r\n]*/${1}try/' "$f"; else printf 'screen2=try\n' >> "$f"; fi
+	else perl -ni -e 'print unless /^screen2=/' "$f"; fi
+	set_mode accel >/dev/null
+	ok "USB-C screen $want; boot-args now: $($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")"
+	[ $want = on ] && echo "Restart. About 3 minutes after the start the Claw checks the desktop: if it isn't steady, it turns this off and restarts by itself."
+	efi_unmount
+}
 # Boot messages: "off" takes -v (the scrolling text at start) and itlwm_log=1 out of the boot-args, "on" puts -v back.
 # Only the base= and extra= lines change, in place (line endings kept); mode, Accel result and serials stay.
 bootlog() {   # on|off|status
@@ -918,7 +965,7 @@ restore_backup() {   # <ClawMac-backup folder>
 efi_restore() {   # [backup folder]: the newest efi-backups entry back onto the EFI
 	local bk=${1:-}
 	# Undo means the last update: the backups taken before an AirDrop switch are left out (that switch undoes itself)
-	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-\|-before-fingerprint-\|-before-sdcard-\|-before-bootlog-' | sort | tail -1)
+	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-\|-before-fingerprint-\|-before-sdcard-\|-before-bootlog-\|-before-screen2-' | sort | tail -1)
 	[ -d "$bk/EFI/OC" ] || die "no EFI backup in $CLAWMAC_ROOT/efi-backups"
 	efi_mount
 	rm -rf "$MNT/EFI/OC.restoring" "$MNT/EFI/OC.old" && ditto "$bk/EFI/OC" "$MNT/EFI/OC.restoring" && diff -rq "$bk/EFI/OC" "$MNT/EFI/OC.restoring" >/dev/null ||
@@ -964,6 +1011,7 @@ airdrop) [ "${POS:-status}" = status ] || need_root; airdrop "${POS:-status}";;
 fingerprint) [ "${POS:-status}" = status ] || need_root; fingerprint "${POS:-status}";;
 sdcard) [ "${POS:-status}" = status ] || need_root; sdcard "${POS:-status}";;
 bootlog) [ "${POS:-status}" = status ] || need_root; bootlog "${POS:-status}";;
+screen2) [ "${POS:-status}" = status ] || need_root; screen2 "${POS:-status}";;
 backup) need_root; backup_setup "${POS:?destination folder}";;
 restore-backup) need_root; restore_backup "${POS:?backup folder}";;
 efi-restore) need_root; efi_restore "$POS";;
