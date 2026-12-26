@@ -34,7 +34,9 @@ CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
-POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+GFXN_DIR=""; [ "$CMD" = gfx-next ] && [ "${1:-}" = install ] && GFXN_DIR=${2:-}
+POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim|gfx-next) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+[ "$CMD" = gfx-next ] && [ "$POS" = install ] && [ -n "$GFXN_DIR" ] && shift
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
@@ -130,7 +132,7 @@ set_mode() { # safe|display|accel
 		plutil -replace "Kernel.Add.$i.Enabled" -bool "$on" "$(CFG)" || die "could not set $k Enabled"
 		ok "$k Enabled=$on"
 	done < <(grep '^kext\.' "$MNT/EFI/$OCN/ClawModes.txt")
-	[ -n "${CLAW_EFI_DIR:-}" ] || nvram boot-args="$ba" 2>/dev/null || true   # OpenCore writes the config's value again at the next boot
+	[ -n "${CLAW_EFI_DIR:-}" ] || [ "$OCN" != OC ] || nvram boot-args="$ba" 2>/dev/null || true   # OpenCore writes the config's value again at the next boot
 	ok "EFI mode $m (boot-args: $ba)"
 }
 
@@ -427,6 +429,11 @@ for pass in 1 2; do
 		tr -d '\r' < "$G" > /tmp/claw-ladder.sh
 		CLAW_LADDER_LOG=$R/accel-ladder.txt bash /tmp/claw-ladder.sh ladder check >> "$R/accel-ladder-run.txt" 2>&1
 	fi
+	if [ $pass = 1 ] && nvram 3C1A7D52-9B4E-4F6A-8D2E-C1A5E0F7B913:ClawGfxTrial 2>/dev/null | grep -Eq '[[:space:]](armed|started|failed)$'; then
+		G="$C/claw-gfx/claw-wujie-gfx.sh"; [ -n "$C" ] && [ -f "$G" ] || G=$D/claw-wujie-gfx.sh
+		tr -d '\r' < "$G" > /tmp/claw-gfxn.sh
+		CLAW_LADDER_LOG=$R/accel-ladder.txt bash /tmp/claw-gfxn.sh gfx-next check >> "$R/graphics-update-run.txt" 2>&1
+	fi
 	if [ $pass = 1 ] && sysctl -n kern.bootargs | grep -q 'clawscreen2=1'; then
 		G="$C/claw-gfx/claw-wujie-gfx.sh"; [ -n "$C" ] && [ -f "$G" ] || G=$D/claw-wujie-gfx.sh
 		tr -d '\r' < "$G" > /tmp/claw-screen2.sh
@@ -453,6 +460,7 @@ PL
 
 install_lib() {
 	local L=$HERE/Library k
+	[ -f "$GN/.installed" ] && [ -z "${CLAW_GFXN_REPLACE:-}" ] && die "the graphics update is installed: undo it in Claw Update first (nothing changed)"
 	[ -d "$L/Extensions/IntelXeFB.kext" ] && [ -d "$L/GPUBundles/NVMTLDriverLib.bundle" ] || die "$L incomplete: run this from the stick's claw-gfx folder"
 	[ -f "$L/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/air-runtime/libLLVM.dylib" ] || die "libLLVM.dylib missing from the payload"
 	if [ -f "$HERE/SOURCES.txt" ]; then
@@ -654,6 +662,7 @@ apply_update() {   # <ClawMac-update folder>
 	efi_mount
 	st=$(modes_get ladder)
 	case $st in running*) die "an Accel test is running ($st): let it finish, then update";; esac
+	case $(gt_get) in armed|started|failed) die "the graphics update's trial start hasn't finished: restart once and leave the Claw on for 5 minutes, then update";; esac
 	# the drive's graphics payload (claw-gfx, made in Windows from pinned sources) has to be the one this update
 	# expects: its SOURCES.txt names the pins; a newer graphics driver comes only through ClawMacSetup's Apply
 	local pin v
@@ -682,6 +691,11 @@ apply_update() {   # <ClawMac-update folder>
 		rm -rf "$MNT/EFI/OC.new"; die "the EFI update failed: nothing on the EFI changed"
 	fi
 	set_mode "$m" >/dev/null      # kernel extension switches from ClawModes.txt for the same mode, as Apply does
+	if [ -f "$GN/.installed" ] && [ -d "$GN/EFI/IntelXe.kext" ]; then   # the graphics update stays: its IntelXe over the build's
+		rm -rf "$MNT/EFI/OC.new/Kexts/IntelXe.kext"; ditto "$GN/EFI/IntelXe.kext" "$MNT/EFI/OC.new/Kexts/IntelXe.kext" ||
+			{ rm -rf "$MNT/EFI/OC.new"; die "could not keep the graphics update's IntelXe.kext: nothing on the EFI changed"; }
+		ok "the graphics update's IntelXe.kext kept"
+	fi
 	ba1=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")
 	if ! "$py" -I "$P/wujie-lnl/check_oc.py" "$MNT/EFI/OC.new"; then
 		rm -rf "$MNT/EFI/OC.new"; die "the updated EFI did not pass its check: nothing on the EFI changed"
@@ -702,6 +716,7 @@ apply_update() {   # <ClawMac-update folder>
 	[ -f "$P/x/clawpad" ] && cp "$P/x/clawpad" "$CLAWMAC_ROOT/claw-gfx/clawpad"
 	[ -f "$P/x/clawbright" ] && cp "$P/x/clawbright" "$CLAWMAC_ROOT/claw-gfx/clawbright"
 	[ -f "$P/x/clawpower" ] && cp "$P/x/clawpower" "$CLAWMAC_ROOT/claw-gfx/clawpower"
+	[ -f "$P/x/ClawTrial.efi" ] && cp "$P/x/ClawTrial.efi" "$CLAWMAC_ROOT/claw-gfx/ClawTrial.efi"
 	[ -d "$P/x/ClawKeyboard.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawKeyboard.app"; cp -R "$P/x/ClawKeyboard.app" "$CLAWMAC_ROOT/claw-gfx/"; }
 	[ -d "$P/x/ClawUpdate.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawUpdate.app"; cp -R "$P/x/ClawUpdate.app" "$CLAWMAC_ROOT/claw-gfx/"; }
 	while IFS='|' read -r src dst; do
@@ -941,6 +956,151 @@ FP_SRC() { echo "$CLAWMAC_ROOT/claw-gfx/fingerprint"; }
 FP_STAMP=/usr/local/share/claw/fingerprint-on
 FP_SUDO=/usr/local/share/claw/fingerprint-sudo-local
 FP_LABEL=com.lzhoang2801.ntidd
+# Graphics update (test, opt-in from Claw Update): a newer graphics driver (ClawMac-gfx-next: IntelXe in the EFI,
+# IntelXeFB/NMXAccel/NMXAGDC and the Metal plugin in /Library) tried with one start that undoes itself.
+#   install: today's files kept in $GP; EFI/OCSAFE = a copy of EFI/OC in Safe mode (clawgfxsafe=1); the new files in
+#            place (Auxiliary Kernel Collection rebuilt); ClawTrial.efi as EFI/BOOT/BOOTx64.efi (OpenCore's own kept as
+#            BOOTx64-oc.efi); NVRAM note ClawGfxTrial=armed.
+#   ClawTrial.efi (before macOS, see clawtrial/clawtrial.c): armed -> started, EFI/OC (new driver); started again
+#            (that start never reported back: panic, hang, power cut) -> failed, EFI/OCSAFE; failed -> EFI/OCSAFE.
+#   check (the report job, about 3 minutes into every start): started and a healthy accelerated desktop -> kept
+#            (OpenCore's start file back, OCSAFE removed); anything else -> today's files back, restart.
+# The /Library kexts and the Metal plugin go together (one interface between IntelXeFB and NMXAccel); nvmtl (Vulkan,
+# video) stays. Safe mode keeps IntelXe off and IntelXeFB out, so the new /Library files can't run in OCSAFE.
+GT_VAR=3C1A7D52-9B4E-4F6A-8D2E-C1A5E0F7B913:ClawGfxTrial
+GN=${CLAW_GFXN_DIR:-/usr/local/share/claw/gfx-next}   # the installed update (its files, for the EFI after normal updates)
+GP=${CLAW_GFXP_DIR:-/usr/local/share/claw/gfx-prev}   # what it replaced
+GFXN_LOG=$(dirname "$LADDER_LOG")/graphics-update.txt
+gt_get() { if [ -n "${CLAW_GT_FILE:-}" ]; then cat "$CLAW_GT_FILE" 2>/dev/null; else nvram "$GT_VAR" 2>/dev/null | awk '{print $2}'; fi | tr -d '\r\n'; }
+gt_set() { if [ -n "${CLAW_GT_FILE:-}" ]; then printf '%s' "$1" > "$CLAW_GT_FILE"; else nvram "$GT_VAR=$1"; fi; }
+gfxn_note() { mkdir -p "$(dirname "$GFXN_LOG")" 2>/dev/null; echo "$(date '+%Y-%m-%d %H:%M:%S') $*" | tee -a "$GFXN_LOG"; }
+gfxn_lib() {   # <folder with Extensions/ and GPUBundles/NVMTLDriverLib.bundle>: the /Library part, then the kernel collection
+	local L=$1 k
+	[ -n "${CLAW_EFI_DIR:-}" ] && { echo "(test: /Library left alone)"; return 0; }
+	for k in $KEXTS; do [ -d "$L/Extensions/$k" ] || { echo "missing $L/Extensions/$k"; return 1; }; done
+	[ -d "$L/GPUBundles/NVMTLDriverLib.bundle" ] || { echo "missing $L/GPUBundles/NVMTLDriverLib.bundle"; return 1; }
+	for k in $KEXTS; do
+		rm -rf "/Library/Extensions/$k"; ditto "$L/Extensions/$k" "/Library/Extensions/$k" || return 1
+		xattr -cr "/Library/Extensions/$k" 2>/dev/null; chown -R root:wheel "/Library/Extensions/$k"; open_modes "/Library/Extensions/$k"
+		chmod 755 "/Library/Extensions/$k/Contents/MacOS/"*; /usr/bin/codesign -f -s - "/Library/Extensions/$k" >/dev/null 2>&1
+	done
+	rm -rf /Library/GPUBundles/NVMTLDriverLib.bundle; ditto "$L/GPUBundles/NVMTLDriverLib.bundle" /Library/GPUBundles/NVMTLDriverLib.bundle || return 1
+	xattr -cr /Library/GPUBundles/NVMTLDriverLib.bundle 2>/dev/null; chown -R root:wheel /Library/GPUBundles/NVMTLDriverLib.bundle
+	open_modes /Library/GPUBundles/NVMTLDriverLib.bundle
+	find /Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS -type f ! -name '*.json' -exec chmod 755 {} \; -exec /usr/bin/codesign -f -s - {} \; >/dev/null 2>&1
+	/usr/bin/codesign -f -s - /Library/GPUBundles/NVMTLDriverLib.bundle >/dev/null 2>&1
+	gfx_readable || return 1
+	aux_kc
+}
+gfxn_efi_kext() {   # <IntelXe.kext>: into EFI/OC (staged next to it, then swapped)
+	local K="$MNT/EFI/OC/Kexts"
+	rm -rf "$K/IntelXe.kext.new"; ditto "$1" "$K/IntelXe.kext.new" || { rm -rf "$K/IntelXe.kext.new"; return 1; }
+	rm -rf "$K/IntelXe.kext.old"; mv "$K/IntelXe.kext" "$K/IntelXe.kext.old" && mv "$K/IntelXe.kext.new" "$K/IntelXe.kext" || { [ -d "$K/IntelXe.kext" ] || mv "$K/IntelXe.kext.old" "$K/IntelXe.kext"; return 1; }
+	rm -rf "$K/IntelXe.kext.old"
+}
+gfxn_boot_restore() {   # OpenCore's own start file back, the Safe copy gone
+	[ -f "$MNT/EFI/BOOT/BOOTx64-oc.efi" ] && cp "$MNT/EFI/BOOT/BOOTx64-oc.efi" "$MNT/EFI/BOOT/BOOTx64.efi" && cmp -s "$MNT/EFI/BOOT/BOOTx64-oc.efi" "$MNT/EFI/BOOT/BOOTx64.efi" && rm -f "$MNT/EFI/BOOT/BOOTx64-oc.efi"
+	rm -rf "$MNT/EFI/OCSAFE"; sync
+}
+gfxn_status() {
+	local st; st=$(gt_get)
+	echo "trial: ${st:-none}"
+	if [ -f "$GN/.installed" ]; then echo "installed: $(cat "$GN/.installed")"; else echo "installed: no"; fi
+	[ -f "$GN/VERSIONS.txt" ] && sed 's/^/  new: /' "$GN/VERSIONS.txt"
+	[ -f "$GFXN_LOG" ] && { echo "last:"; tail -3 "$GFXN_LOG" | sed 's/^/  /'; }
+	[ -f "$HERE/ClawTrial.efi" ] && echo "trial start file: on the drive" || echo "trial start file: missing (update the drive first)"
+}
+gfxn_install() {   # <unpacked ClawMac-gfx-next folder>
+	local P=$1 m st k bk free need
+	[ -d "$P/EFI/IntelXe.kext" ] && [ -f "$P/SHA256SUMS" ] || die "$P is not a graphics update folder"
+	(cd "$P" && shasum -a 256 -c --quiet SHA256SUMS) || die "the graphics update's files are damaged: nothing changed"
+	for k in $KEXTS; do [ -d "$P/Library/Extensions/$k" ] || die "the graphics update has no $k: nothing changed"; done
+	[ -f "$P/Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/air-runtime/libLLVM.dylib" ] || die "the graphics update's Metal plugin has no libLLVM.dylib: nothing changed"
+	[ -f "$HERE/ClawTrial.efi" ] || die "the drive has no ClawTrial.efi: update the drive in Claw Update first (nothing changed)"
+	st=$(gt_get); case $st in ""|ok) ;; *) die "a graphics trial is already on ($st): nothing changed";; esac
+	[ -f "$GN/.installed" ] && die "a graphics update is installed already: undo it first (nothing changed)"
+	[ -n "${CLAW_EFI_DIR:-}" ] || [ -d /Library/Extensions/IntelXeFB.kext ] || die "today's graphics driver isn't installed: nothing changed"
+	efi_mount
+	m=$(mode_of); [ "$m" = accel ] || die "the Claw isn't in Accel mode ($m): nothing changed"
+	case $(modes_get ladder) in running*) die "an Accel test is running: nothing changed";; esac
+	[ "$(modes_get screen2)" = try ] && die "the USB-C screen trial is on: let it finish first (nothing changed)"
+	free=$(df -k "$MNT" | awk 'NR==2 {print $4}'); need=$(( $(du -sk "$MNT/EFI/OC" | cut -f1) + 20480 ))
+	[ -z "${CLAW_EFI_DIR:-}" ] || free=${CLAW_EFI_FREE_KB:-$free}
+	[ "$free" -ge "$need" ] || die "the EFI partition has $((free / 1024)) MB free, the trial needs $((need / 1024)) MB: nothing changed"
+	bk="$CLAWMAC_ROOT/efi-backups/$(date +%Y%m%d-%H%M%S)-before-gfx-next"
+	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" || die "could not back up the EFI: nothing changed"
+	# today's files
+	rm -rf "$GP"; mkdir -p "$GP/Extensions" "$GP/GPUBundles" "$GP/EFI" || die "could not write $GP: nothing changed"
+	ditto "$MNT/EFI/OC/Kexts/IntelXe.kext" "$GP/EFI/IntelXe.kext" || die "could not keep today's IntelXe.kext: nothing changed"
+	if [ -z "${CLAW_EFI_DIR:-}" ]; then
+		for k in $KEXTS; do ditto "/Library/Extensions/$k" "$GP/Extensions/$k" || die "could not keep today's $k: nothing changed"; done
+		ditto /Library/GPUBundles/NVMTLDriverLib.bundle "$GP/GPUBundles/NVMTLDriverLib.bundle" || die "could not keep today's Metal plugin: nothing changed"
+	fi
+	: > "$GP/.complete"
+	# the fallback: OC in Safe mode
+	rm -rf "$MNT/EFI/OCSAFE"; ditto "$MNT/EFI/OC" "$MNT/EFI/OCSAFE" || { rm -rf "$MNT/EFI/OCSAFE"; die "could not copy EFI/OC: nothing changed"; }
+	OCN=OCSAFE; set_mode safe >/dev/null || { OCN=OC; rm -rf "$MNT/EFI/OCSAFE"; die "could not set the Safe copy: nothing changed"; }
+	plutil -replace "NVRAM.Add.$APPLE.boot-args" -string "$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)") clawgfxsafe=1" "$(CFG)"
+	rm -f "$MNT/EFI/OCSAFE/config.plist.bak-"*; OCN=OC
+	ok "EFI/OCSAFE: the same EFI in Safe mode, for a start that doesn't finish"
+	# the new files
+	echo "== new graphics driver: /Library"
+	if ! gfxn_lib "$P/Library"; then
+		warn "the new driver could not be installed: putting today's back"
+		gfxn_lib "$GP" >/dev/null 2>&1; rm -rf "$MNT/EFI/OCSAFE"; die "nothing kept (today's driver back in /Library)"
+	fi
+	gfxn_efi_kext "$P/EFI/IntelXe.kext" || { gfxn_lib "$GP" >/dev/null 2>&1; rm -rf "$MNT/EFI/OCSAFE"; die "could not put the new IntelXe.kext in EFI/OC: today's driver back"; }
+	ok "EFI/OC: new IntelXe.kext"
+	[ -f "$MNT/EFI/BOOT/BOOTx64-oc.efi" ] || cp "$MNT/EFI/BOOT/BOOTx64.efi" "$MNT/EFI/BOOT/BOOTx64-oc.efi"
+	cmp -s "$MNT/EFI/BOOT/BOOTx64.efi" "$MNT/EFI/BOOT/BOOTx64-oc.efi" || cmp -s "$MNT/EFI/BOOT/BOOTx64.efi" "$HERE/ClawTrial.efi" ||
+		{ gfxn_undo_files; die "EFI/BOOT/BOOTx64.efi isn't OpenCore's: today's driver back"; }
+	cp "$HERE/ClawTrial.efi" "$MNT/EFI/BOOT/BOOTx64.efi" && cmp -s "$HERE/ClawTrial.efi" "$MNT/EFI/BOOT/BOOTx64.efi" ||
+		{ gfxn_undo_files; die "could not write the trial's start file: today's driver back"; }
+	rm -rf "$GN"; ditto "$P" "$GN"; rm -f "$GN/.installed"
+	[ -n "${CLAW_EFI_DIR:-}" ] || install_reports
+	gt_set armed
+	[ "$(gt_get)" = armed ] || { gfxn_undo_files; die "the Claw didn't keep the trial's note in NVRAM: today's driver back"; }
+	sync; efi_unmount
+	gfxn_note "installed for one trial start: $(tr '\n' ' ' < "$GN/VERSIONS.txt" 2>/dev/null)"
+	ok "ready: restart. If the first start doesn't finish, the next start puts today's driver back by itself."
+}
+gfxn_undo_files() {   # today's files back (EFI mounted): /Library, IntelXe.kext, OpenCore's start file; the note cleared
+	local r=0
+	gfxn_lib "$GP" || { warn "/Library: today's driver could not be put back"; r=1; }
+	gfxn_efi_kext "$GP/EFI/IntelXe.kext" || { warn "EFI/OC: today's IntelXe.kext could not be put back"; r=1; }
+	if [ $r = 0 ]; then gfxn_boot_restore; gt_set ok; rm -rf "$GN"; else gt_set failed; fi   # failed: the next starts stay in Safe mode
+	return $r
+}
+gfxn_check() {   # report job, every start: the trial's result
+	local st h
+	st=$(gt_get)
+	case $st in armed|started|failed) ;; *) return 0;; esac
+	efi_mount
+	if [ "$st" = failed ] || grep -q 'clawgfxsafe=1' <<<"$(sysctl -n kern.bootargs 2>/dev/null) ${CLAW_TEST_BOOTARGS:-}"; then
+		gfxn_note "the trial start didn't finish (note: $st): putting today's graphics driver back"
+		if gfxn_undo_files; then gfxn_note "today's driver is back: restarting"; efi_unmount; ladder_reboot
+		else gfxn_note "not all of today's driver could be put back: the Claw keeps starting in Safe mode (see above)"; efi_unmount; fi
+		return 0
+	fi
+	h=$(ladder_health)
+	if [ "${h%% *}" = unsure ]; then [ -n "${CLAW_LADDER_HEALTH:-}" ] || sleep 120; h=$(ladder_health); [ "${h%% *}" = unsure ] && h="failed ${h#* } (not steady after 5 min)"; fi
+	gfxn_note "trial start: ${h%% *} (${h#* })"
+	if [ "${h%% *}" = healthy ]; then
+		gfxn_boot_restore; gt_set ok; date '+%Y-%m-%d %H:%M' > "$GN/.installed"
+		gfxn_note "the new graphics driver is kept"
+		efi_unmount; return 0
+	fi
+	if gfxn_undo_files; then gfxn_note "today's driver is back: restarting"; else gfxn_note "not all of today's driver could be put back: the Claw starts in Safe mode next"; fi
+	efi_unmount; ladder_reboot
+}
+gfxn_undo_manual() {   # Claw Update's "go back": today's files back, used from the next start
+	[ -f "$GN/.installed" ] || die "no graphics update is installed"
+	[ -f "$GP/.complete" ] || die "today's driver wasn't kept ($GP): use Windows' ClawMacSetup to put it back"
+	efi_mount
+	gfxn_undo_files || die "not all of today's driver could be put back (see above)"
+	efi_unmount; gfxn_note "went back to the earlier graphics driver"
+	ok "the earlier graphics driver is back: restart to use it"
+}
 fp_efi() {   # add|remove
 	local i bk st
 	efi_mount
@@ -1063,8 +1223,9 @@ restore_backup() {   # <ClawMac-backup folder>
 efi_restore() {   # [backup folder]: the newest efi-backups entry back onto the EFI
 	local bk=${1:-}
 	# Undo means the last update: the backups taken before an AirDrop switch are left out (that switch undoes itself)
-	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-\|-before-fingerprint-\|-before-sdcard-\|-before-bootlog-\|-before-screen2-' | sort | tail -1)
+	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-\|-before-fingerprint-\|-before-sdcard-\|-before-bootlog-\|-before-screen2-\|-before-gfx-next' | sort | tail -1)
 	[ -d "$bk/EFI/OC" ] || die "no EFI backup in $CLAWMAC_ROOT/efi-backups"
+	case $(gt_get) in armed|started|failed) die "the graphics update's trial start hasn't finished: restart once and wait 5 minutes first";; esac
 	efi_mount
 	rm -rf "$MNT/EFI/OC.restoring" "$MNT/EFI/OC.old" && ditto "$bk/EFI/OC" "$MNT/EFI/OC.restoring" && diff -rq "$bk/EFI/OC" "$MNT/EFI/OC.restoring" >/dev/null ||
 		{ rm -rf "$MNT/EFI/OC.restoring"; die "could not copy $bk: nothing changed"; }
@@ -1072,6 +1233,9 @@ efi_restore() {   # [backup folder]: the newest efi-backups entry back onto the 
 	mv "$MNT/EFI/OC" "$MNT/EFI/OC.old" && mv "$MNT/EFI/OC.restoring" "$MNT/EFI/OC" || { [ -d "$MNT/EFI/OC" ] || mv "$MNT/EFI/OC.old" "$MNT/EFI/OC"; die "restore failed: the backup is still in $bk"; }
 	rm -f "$MNT/EFI/OC/.claw-checked"; rm -rf "$MNT/EFI/OC.old"; sync
 	ok "EFI restored from ${bk#$CLAWMAC_ROOT/}"
+	if [ -f "$GN/.installed" ] && [ -d "$GN/EFI/IntelXe.kext" ] && ! diff -rq "$GN/EFI/IntelXe.kext" "$MNT/EFI/OC/Kexts/IntelXe.kext" >/dev/null 2>&1; then
+		gfxn_efi_kext "$GN/EFI/IntelXe.kext" && ok "the graphics update's IntelXe.kext kept (it goes with its /Library part)" || warn "could not put the graphics update's IntelXe.kext back"
+	fi
 	efi_unmount
 }
 
@@ -1114,7 +1278,9 @@ reclaim) reclaim "${POS:-status}";;
 backup) need_root; backup_setup "${POS:?destination folder}";;
 restore-backup) need_root; restore_backup "${POS:?backup folder}";;
 efi-restore) need_root; efi_restore "$POS";;
-gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
+gfx-current) [ -f "$GN/.installed" ] || { [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ]; };;
+gfx-next) case ${POS:-status} in status) gfxn_status;; check) need_root; gfxn_check;; undo) need_root; gfxn_undo_manual;;
+	install) need_root; gfxn_install "${GFXN_DIR:?folder}";; *) die "gfx-next status|install <folder>|check|undo";; esac;;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist
 	launchctl bootout system/com.claw.brightness >/dev/null 2>&1; rm -f "$BR_DAEMON" /usr/local/bin/clawbright;
 	launchctl bootout system/com.claw.power >/dev/null 2>&1; rm -f "$PW_DAEMON" /usr/local/bin/clawpower; rm -rf /var/run/claw /var/run/claw-power; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;

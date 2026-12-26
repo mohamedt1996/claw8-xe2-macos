@@ -213,6 +213,53 @@ func setScreen2(_ on: Bool, password: String, log: @escaping (String) -> Void) -
     run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" screen2 \"$1\"", [on ? "on" : "off"]),
         stdin: (password + "\n").data(using: .utf8), onLine: log).0
 }
+// MARK: graphics update (test): ClawMac-gfx-next from the gfx-next-latest release, one start that undoes itself
+let gfxBase = "https://github.com/Mohamedt1996/claw8-xe2-macos/releases/download/gfx-next-latest/"
+struct GfxFeed { let build: String; let zip: String; let sha256: String; let size: Int64; let versions: String }
+func parseGfxFeed(_ data: Data) throws -> GfxFeed {
+    guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw UpdateError.msg("The graphics update list could not be read.") }
+    let build = o["build"] as? String ?? "", zip = o["zip"] as? String ?? "", sha = (o["sha256"] as? String ?? "").lowercased()
+    let size = (o["size"] as? NSNumber)?.int64Value ?? 0
+    guard matches(build, "^[0-9a-f]{7,40}$"), matches(zip, "^[A-Za-z0-9._-]+\\.zip$"), matches(sha, "^[0-9a-f]{64}$"), size > 0 else {
+        throw UpdateError.msg("The graphics update list is incomplete.")
+    }
+    return GfxFeed(build: build, zip: zip, sha256: sha, size: size, versions: (o["versions"] as? String ?? "").filter { $0.isLetter || $0.isNumber || " .,:()-".contains($0) })
+}
+/// "gfx-next status" (no password): trial note and whether an update is installed
+func gfxState() -> (trial: String, installed: Bool) {
+    let out = run("/bin/bash", [clawmac + "/claw-gfx/claw-wujie-gfx.sh", "gfx-next", "status"]).1
+    var t = "none", i = false
+    for l in out.split(separator: "\n") {
+        if l.hasPrefix("trial: ") { t = String(l.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
+        if l.hasPrefix("installed: ") { i = !l.hasSuffix(" no") }
+    }
+    return (t, i)
+}
+func gfxTrialPending(_ t: String) -> Bool { ["armed", "started", "failed"].contains(t) }
+func gfxVerifyAndUnpack(zip: String, feed: GfxFeed, log: (String) -> Void) throws -> String {
+    let size = ((try? FileManager.default.attributesOfItem(atPath: zip))?[.size] as? NSNumber)?.int64Value ?? -1
+    guard size == feed.size else { throw UpdateError.msg("The download is incomplete. Nothing was changed.") }
+    guard try sha256(of: zip) == feed.sha256 else { throw UpdateError.msg("The download does not match the published checksum. Nothing was changed.") }
+    let dir = NSTemporaryDirectory() + "ClawGfx-" + UUID().uuidString
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    guard run("/usr/bin/ditto", ["-x", "-k", zip, dir]).0 == 0 else { throw UpdateError.msg("The graphics update could not be unpacked. Nothing was changed.") }
+    let p = dir + "/ClawMac-gfx-next"
+    let (rc, out) = run("/usr/bin/shasum", ["-a", "256", "-c", "--quiet", "SHA256SUMS"], cwd: p)
+    guard rc == 0 else { throw UpdateError.msg("Files in the graphics update are damaged: \(out.prefix(300)). Nothing was changed.") }
+    run("/usr/bin/xattr", ["-cr", p])
+    log("ok    graphics update \(feed.build) checked")
+    return p
+}
+func gfxInstall(_ p: String, password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" gfx-next install \"$1\"", [p]),
+        stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
+func gfxUndo(password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" gfx-next undo", []),
+        stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
+let gfxWindowsLine = "If macOS doesn't start at all, you'll have to go into Windows once and turn Secure Boot on and off again."
+
 /// TV test: our video decoders (registered in-process by the Metal plugin) kept out of this user's apps and their decoder
 /// services, so the Apple TV app gets only Apple's own decoders. Off by default; no password (this user only).
 let tvAgent = NSHomeDirectory() + "/Library/LaunchAgents/com.claw.tvtest.plist"
@@ -251,6 +298,12 @@ func cli(_ a: [String]) -> Int32 {
             return installPayload(p, password: pw, log: say)
         case "--cli-undo":
             return undoLast(password: pw, log: say)
+        case "--cli-gfx-install":
+            guard a.count >= 3, let d = FileManager.default.contents(atPath: a[1]) else { print("usage: --cli-gfx-install FEED ZIP"); return 2 }
+            let f = try parseGfxFeed(d)
+            return gfxInstall(try gfxVerifyAndUnpack(zip: a[2], feed: f, log: say), password: pw, log: say)
+        case "--cli-gfx-undo":
+            return gfxUndo(password: pw, log: say)
         case "--cli-tvtest":
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-tvtest on|off"); return 2 }
             return setTvTest(a[1] == "on", log: say)
@@ -272,7 +325,7 @@ func cli(_ a: [String]) -> Int32 {
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-airdrop on|off"); return 2 }
             return setAirdrop(a[1] == "on", password: pw, log: say)
         default:
-            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off (password on stdin)"); return 2
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off | --cli-gfx-install FEED ZIP | --cli-gfx-undo (password on stdin)"); return 2
         }
     } catch {
         print("NOT UPDATED: \(error)"); return 1
@@ -326,7 +379,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, gfxBtn: NSButton!
     var airdropWanted: Bool?, sdWanted: Bool?, logWanted: Bool?, screenWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
     var pwPanel: NSView!
@@ -358,11 +411,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         screenBtn = bigButton("USB-C screen (test): off", self, #selector(toggleScreen2))
         reclaimBtn = bigButton("Give the installer's space to macOS…", self, #selector(reclaim))
         tvBtn = bigButton("Apple TV test: off", self, #selector(toggleTvTest))
+        gfxBtn = bigButton("Graphics driver update (test)…", self, #selector(gfxUpdate))
         let row = NSStackView(views: [undoBtn, checkBtn]); row.distribution = .fillEqually; row.spacing = 16
         // two to a row, so the window fits a 1280x800 screen
         func pair(_ a: NSView, _ b: NSView) -> NSStackView { let r = NSStackView(views: [a, b]); r.distribution = .fillEqually; r.spacing = 16; return r }
         let sw0 = pair(backupBtn, reclaimBtn), sw1 = pair(airdropBtn, sdBtn), sw2 = pair(screenBtn, logBtn)
-        let sw3 = NSStackView(views: [tvBtn]); sw3.distribution = .fillEqually
+        let sw3 = pair(gfxBtn, tvBtn)
         restartRow = NSStackView(views: [restartBtn, laterBtn]); restartRow.distribution = .fillEqually; restartRow.spacing = 16; restartRow.isHidden = true
         bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar; bar.isHidden = true
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -404,7 +458,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.gfxBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
@@ -425,6 +479,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         screenBtn.isEnabled = !busy && clawmacPresent()
         tvBtn.title = tvTestOn() ? "Apple TV test: on (our video decoders off), tap to turn off" : "Apple TV test: off, tap to turn on"
         tvBtn.isEnabled = !busy
+        if clawmacPresent() {
+            let g = gfxState()
+            gfxBtn.title = gfxTrialPending(g.trial) ? "Graphics update: trial start pending (restart, then wait 5 min)"
+                : g.installed ? "Graphics update: installed, tap to go back…" : "Graphics driver update (test)…"
+            gfxBtn.isEnabled = !busy && !gfxTrialPending(g.trial)
+        } else { gfxBtn.isEnabled = false }
         guard let f = feed else { updateBtn.isEnabled = false; return }
         updateBtn.isEnabled = !busy && clawmacPresent() && !needsWindows(f)
         updateBtn.title = installedBuild() == f.build ? "Install build \(f.build) again" : "Update to build \(f.build)"
@@ -694,6 +754,86 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.setStatus(on ? "The microSD reader is on from the next restart." : "The microSD reader is off from the next restart.", .systemGreen)
                 self.setBusy(false)
             }
+        }
+    }
+    @objc func gfxUpdate() {
+        guard !busy, clawmacPresent() else { return }
+        let g = gfxState()
+        if gfxTrialPending(g.trial) { return }
+        if g.installed {
+            let a = NSAlert()
+            a.messageText = "Go back to the earlier graphics driver?"
+            a.informativeText = "The driver you had before the graphics update comes back at the next restart."
+            a.addButton(withTitle: "Go back"); a.addButton(withTitle: "Cancel")
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+            askPassword("Your Mac password, to put the earlier graphics driver back") { pw in
+                guard let pw = pw else { return }
+                self.setBusy(true); self.setStatus("Putting the earlier graphics driver back…", .labelColor)
+                DispatchQueue.global().async {
+                    let rc = gfxUndo(password: pw, log: self.log)
+                    DispatchQueue.main.async {
+                        if rc == 0 { self.status.stringValue = "The earlier graphics driver is back. Restart to use it."; self.status.textColor = .systemGreen; self.restartRow.isHidden = false }
+                        else { self.status.stringValue = "Going back didn't finish (reason in the list below)."; self.status.textColor = .systemRed }
+                    }
+                    self.setBusy(false)
+                }
+            }
+            return
+        }
+        setStatus("Checking for a graphics update…")
+        var req = URLRequest(url: URL(string: gfxBase + "ClawMac-gfx-next.json")!, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30)
+        req.setValue("ClawUpdate", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            DispatchQueue.main.async {
+                guard err == nil, let d = data, (resp as? HTTPURLResponse)?.statusCode == 200, let f = try? parseGfxFeed(d) else {
+                    self.setStatus("Could not reach the graphics update list. Check Wi-Fi and try again.", .systemOrange); return
+                }
+                let a = NSAlert()
+                a.messageText = "Try the newer graphics driver (test)?"
+                a.informativeText = "\(f.versions.isEmpty ? "" : f.versions + ". ")Today's driver is kept. After the restart, the first start with the new driver is a trial: leave the Claw on for 5 minutes. If that start doesn't finish or the desktop isn't steady, the Claw puts today's driver back by itself and restarts. No speed gain is promised.\n\n\(gfxWindowsLine)"
+                a.addButton(withTitle: "Install and restart later"); a.addButton(withTitle: "Cancel")
+                guard a.runModal() == .alertFirstButtonReturn else { self.setStatus(""); return }
+                self.gfxDownload(f)
+            }
+        }.resume()
+    }
+    func gfxDownload(_ f: GfxFeed) {
+        askPassword("Your Mac password, to install the graphics update") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true); self.bar.isHidden = false; self.bar.doubleValue = 0
+            self.setStatus("Downloading the graphics update…", .labelColor)
+            self.log("== \(Date()) graphics update \(f.build)")
+            let cache = NSHomeDirectory() + "/Library/Caches/ClawUpdate"
+            try? FileManager.default.createDirectory(atPath: cache, withIntermediateDirectories: true)
+            self.downloader.dest = cache + "/" + f.zip
+            self.downloader.progress = { v in DispatchQueue.main.async { self.bar.doubleValue = v * 0.7 } }
+            self.downloader.done = { r in
+                DispatchQueue.global().async {
+                    switch r {
+                    case .failure(let e): self.fail("\(e)")
+                    case .success(let zip):
+                        do {
+                            let p = try gfxVerifyAndUnpack(zip: zip, feed: f, log: self.log)
+                            self.setStatus("Installing the graphics update (today's driver is kept). Keep the Claw on power.", .labelColor)
+                            let rc = gfxInstall(p, password: pw, log: self.log)
+                            try? FileManager.default.removeItem(atPath: (p as NSString).deletingLastPathComponent)
+                            if rc != 0 { self.fail("The graphics update wasn't installed (reason in the list below). Today's driver stays."); return }
+                            DispatchQueue.main.async {
+                                self.bar.doubleValue = 1
+                                self.status.stringValue = "Ready. Restart, then leave the Claw on for 5 minutes: it keeps the new driver only if that start is steady."
+                                self.status.textColor = .systemGreen
+                                self.restartRow.isHidden = false
+                            }
+                            self.setBusy(false)
+                        } catch { self.fail("\(error)") }
+                    }
+                }
+            }
+            let s = URLSession(configuration: .ephemeral, delegate: self.downloader, delegateQueue: nil)
+            self.session = s
+            var req = URLRequest(url: URL(string: gfxBase + f.zip)!)
+            req.setValue("ClawUpdate", forHTTPHeaderField: "User-Agent")
+            s.downloadTask(with: req).resume()
         }
     }
     @objc func toggleTvTest() {

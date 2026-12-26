@@ -66,11 +66,60 @@ jobs:
             }
             exit $bad'
 
+  clawtrial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: ClawTrial.efi (the graphics update's one-time start)
+        run: |
+          sudo apt-get install -y -q gnu-efi >/dev/null
+          wujie-lnl/clawtrial/build.sh out test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClawTrial
+          path: out/*.efi
+
+  clawtrial-qemu:
+    needs: clawtrial
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClawTrial
+          path: ct
+      - name: The note's path on OVMF, and real OpenCore started from the Safe folder
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -q qemu-system-x86 ovmf mtools dosfstools >/dev/null
+          [ -e /dev/kvm ] && sudo chmod 666 /dev/kvm || true
+          bash wujie-lnl/clawtrial/qemu-test.sh ct
+          grep -E '^[A-Z0-9_]+=' wujie-lnl/UPSTREAM > up.env; . ./up.env
+          git init -q wujie; git -C wujie fetch -q --depth 1 "$WUJIE_URL" "$WUJIE_COMMIT"; git -C wujie checkout -q FETCH_HEAD
+          W=$RUNNER_TEMP/oc; mkdir -p "$W"; cp /usr/share/OVMF/OVMF_VARS_4M.fd "$W/vars.fd"; cp -r wujie/EFI/OC "$W/OC"
+          python3 -c 'import plistlib,sys; p=sys.argv[1]; d=plistlib.load(open(p,"rb")); d["Misc"]["Debug"].update(Target=0x49, DisplayLevel=0x80000042, DisplayDelay=0); plistlib.dump(d,open(p,"wb"))' "$W/OC/config.plist"
+          dd if=/dev/zero of="$W/esp.img" bs=1M count=200 status=none; mkfs.vfat -F 32 "$W/esp.img" >/dev/null
+          export MTOOLS_SKIP_CHECK=1
+          mmd -i "$W/esp.img" ::/EFI ::/EFI/BOOT; mcopy -s -i "$W/esp.img" "$W/OC" ::/EFI/OCSAFE; mcopy -i "$W/esp.img" ct/ClawTrial.efi ::/EFI/BOOT/BOOTx64.efi
+          timeout 240 qemu-system-x86_64 -machine q35 -m 2048 -nographic -no-reboot -net none $([ -w /dev/kvm ] && echo -enable-kvm) \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file="$W/vars.fd" \
+            -drive format=raw,file="$W/esp.img" 2>&1 | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -a 'ClawTrial\|OC: ' | head -30 > oc.log || true
+          cat oc.log
+          grep -q 'OC: Storage root \\EFI\\OCSAFE' oc.log || { echo "::error::OpenCore did not take EFI\\OCSAFE as its folder"; exit 1; }
+          grep -q 'OC: Loaded configuration' oc.log || { echo "::error::OpenCore did not load the Safe folder's config"; exit 1; }
+
   kexts:
+    needs: clawtrial
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClawTrial
+          path: clawtrial-out
       - name: Pins
         run: grep -E '^[A-Z0-9_]+=' wujie-lnl/UPSTREAM >> "$GITHUB_ENV"
       - name: MacKernelSDK
@@ -195,6 +244,7 @@ jobs:
           set -eu
           mkdir -p out/x
           cp -R rcr-out/* out/x/
+          cp clawtrial-out/ClawTrial.efi out/x/ClawTrial.efi
           cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
             clawkeyboard/build/ClawKeyboard.app clawupdate/build/ClawUpdate.app clawpad/build/clawbright clawpad/build/clawpower out/x/
           if [ -d ibt-patched/IntelBluetoothFirmware.kext ]; then
@@ -643,6 +693,44 @@ jobs:
           echo | "$A" --cli-tvtest on | tee "$T/tv1.log"; chk test -f "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
           chk test "$(launchctl getenv NVMTL_NO_INTELXEDEC)" = 1; chk plutil -lint "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
           echo | "$A" --cli-tvtest off > /dev/null; chk test ! -e "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"; chk test -z "$(launchctl getenv NVMTL_NO_INTELXEDEC)"
+          # graphics update (test) with a stand-in payload: install makes the trial (note armed, Safe copy, trial start file);
+          # a start that didn't finish puts today's back; a healthy one keeps it; undo goes back; the EFI ends as it began
+          GT=$T/gt; GX=$T/gxp; S=$D/claw-gfx/claw-wujie-gfx.sh; chk test -f "$D/claw-gfx/ClawTrial.efi"
+          mkdir -p "$GX/EFI" "$GX/Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/air-runtime"
+          ditto "$D/EFI/OC/Kexts/IntelXe.kext" "$GX/EFI/IntelXe.kext"; echo new > "$GX/EFI/IntelXe.kext/claw-test-new"
+          for k in IntelXeFB NMXAccel NMXAGDC; do mkdir -p "$GX/Library/Extensions/$k.kext/Contents"; echo "$k" > "$GX/Library/Extensions/$k.kext/Contents/Info.plist"; done
+          echo x > "$GX/Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/air-runtime/libLLVM.dylib"; echo "IntelXe.kext 0.1.7" > "$GX/VERSIONS.txt"
+          (cd "$GX" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS)
+          mkdir -p "$D/EFI/BOOT"; [ -f "$D/EFI/BOOT/BOOTx64.efi" ] || echo opencore-start > "$D/EFI/BOOT/BOOTx64.efi"
+          ge() { local e=(); while [[ "${1:-}" == *=* ]]; do e+=("$1"); shift; done
+                 sudo env CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_GT_FILE="$GT" CLAW_GFXN_DIR="$T/gn" CLAW_GFXP_DIR="$T/gp" CLAW_NO_REBOOT=1 CLAW_LADDER_LOG="$T/gx/a.txt" ${e[@]+"${e[@]}"} bash "$S" gfx-next "$@"; }
+          ditto "$D/EFI" "$T/gx0"; ba1=$(ba "$D")
+          ge install "$GX" | tee "$T/gx1.log"; chk grep -q 'ready: restart' "$T/gx1.log"
+          chk test "$(cat "$GT")" = armed; chk test -f "$D/EFI/OCSAFE/config.plist"; chk test -f "$D/EFI/OC/Kexts/IntelXe.kext/claw-test-new"
+          chk cmp -s "$D/EFI/BOOT/BOOTx64.efi" "$D/claw-gfx/ClawTrial.efi"; chk cmp -s "$D/EFI/BOOT/BOOTx64-oc.efi" "$T/gx0/BOOT/BOOTx64.efi"
+          chk test "$(ba "$D")" = "$ba1"
+          bs=$(/usr/libexec/PlistBuddy -c "Print :NVRAM:Add:7C436110-AB2A-4BBB-A880-FE41995C9F82:boot-args" "$D/EFI/OCSAFE/config.plist"); echo "OCSAFE: $bs"
+          case " $bs " in *" -intelxefb_off "*" clawgfxsafe=1 "*) ;; *) echo "::error::OCSAFE is not in Safe mode"; exit 1;; esac
+          i=$(python3 -c 'import plistlib,sys; a=plistlib.load(open(sys.argv[1],"rb"))["Kernel"]["Add"]; print([n for n,e in enumerate(a) if e["BundlePath"]=="IntelXe.kext"][0])' "$D/EFI/OCSAFE/config.plist")
+          chk test "$(plutil -extract Kernel.Add.$i.Enabled raw "$D/EFI/OCSAFE/config.plist")" = false
+          ge status | tee "$T/gx2.log"; chk grep -q 'trial: armed' "$T/gx2.log"
+          # the start file found the trial start unfinished: failed, Safe copy started, macOS puts today's back
+          printf failed > "$GT"; ge CLAW_TEST_BOOTARGS=clawgfxsafe=1 check | tee "$T/gx3.log"; chk grep -q "today's driver is back" "$T/gx3.log"
+          chk test "$(cat "$GT")" = ok; chk test ! -e "$D/EFI/OCSAFE"; chk test ! -e "$D/EFI/BOOT/BOOTx64-oc.efi"
+          python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'
+          # a steady trial start keeps it
+          ge install "$GX" > /dev/null; printf started > "$GT"
+          ge CLAW_LADDER_HEALTH=healthy check | tee "$T/gx4.log"; chk grep -q 'new graphics driver is kept' "$T/gx4.log"
+          chk test "$(cat "$GT")" = ok; chk test -f "$T/gn/.installed"; chk test -f "$D/EFI/OC/Kexts/IntelXe.kext/claw-test-new"
+          chk test ! -e "$D/EFI/OCSAFE"; chk cmp -s "$D/EFI/BOOT/BOOTx64.efi" "$T/gx0/BOOT/BOOTx64.efi"
+          if ge install "$GX" > /dev/null 2>&1; then echo "::error::a second install over an installed update"; exit 1; fi
+          ge undo | tee "$T/gx5.log"; chk grep -q 'earlier graphics driver is back' "$T/gx5.log"; chk test ! -e "$T/gn"
+          python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'
+          # an unsteady trial start in Accel: today's back
+          ge install "$GX" > /dev/null; printf started > "$GT"
+          ge CLAW_LADDER_HEALTH=failed check | tee "$T/gx6.log"; chk grep -q "today's driver is back" "$T/gx6.log"
+          python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'
+          sudo rm -rf "$T/gn" "$T/gp"; rm -rf "$D"/efi-backups/*-before-gfx-next
           # one-tap backup, then restore after a change: the EFI comes back as it was
           mkdir -p "$T/bkdest"; echo | "$A" --cli-backup "$T/bkdest" | tee "$T/bk.log"; chk grep -q 'keep it private' "$T/bk.log"
           bk=$(ls -d "$T"/bkdest/ClawMac-backup-*/ | head -1); chk test -f "$bk/RESTORE.txt"; chk test -f "$bk/EFI/OC/config.plist"
@@ -706,7 +794,7 @@ jobs:
           hdiutil detach "$D" -force >/dev/null
           echo "RESULT: unexpected file refused, failed resize left free space, second run grew APFS, third run did nothing"
   publish:
-    needs: [check, kexts, exe, mac-update, reclaim]
+    needs: [check, kexts, exe, mac-update, reclaim, clawtrial-qemu]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/wujie-lnl')
     runs-on: ubuntu-24.04
     permissions:
