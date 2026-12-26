@@ -207,14 +207,29 @@ gfx_readable() {   # as WindowServer's own user: can it open the Metal driver bu
 install_keyboard() {
 	[ -d "$HERE/ClawKeyboard.app" ] || { warn "ClawKeyboard.app not on the stick: no on-screen keyboard"; return 0; }
 	echo "== On-screen keyboard"
-	local u; u=$(console_uid)
-	[ -n "$u" ] && [ "$u" != 0 ] && launchctl bootout "gui/$u" "$KB_AGENT" >/dev/null 2>&1
-	rm -rf /Applications/ClawKeyboard.app
-	ditto "$HERE/ClawKeyboard.app" /Applications/ClawKeyboard.app
-	xattr -cr /Applications/ClawKeyboard.app 2>/dev/null || true
-	chown -R root:wheel /Applications/ClawKeyboard.app
-	open_modes /Applications/ClawKeyboard.app
-	/usr/bin/codesign -f -s - /Applications/ClawKeyboard.app >/dev/null 2>&1 || warn "codesign ClawKeyboard.app"
+	local u A=/Applications/ClawKeyboard.app new old stale=no
+	u=$(console_uid)
+	new=$(shasum -a 256 < "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" | cut -c1-64)
+	old=$(cat /usr/local/share/claw/keyboard.sha 2>/dev/null)   # the stick's binary at the last install (the installed one is re-signed)
+	[ -d "$A" ] || old=""
+	# Accessibility (typing) is tied to the app's signature. Builds before 2026-12-26 were signed so that every
+	# update looked like a new app: the switch stayed on and typing did nothing. This build signs with a fixed
+	# requirement (identifier only); an app replaced over an old-style one gets its stale entry cleared once.
+	if [ -d "$A" ] && ! codesign -d -r- "$A" 2>&1 | grep -q 'designated => identifier "io.github.mohamedt1996.clawkeyboard"'; then stale=yes; fi
+	if [ "$new" != "$old" ] || [ $stale = yes ]; then
+		[ -n "$u" ] && [ "$u" != 0 ] && launchctl bootout "gui/$u" "$KB_AGENT" >/dev/null 2>&1
+		rm -rf "$A"
+		ditto "$HERE/ClawKeyboard.app" "$A"
+		xattr -cr "$A" 2>/dev/null || true
+		chown -R root:wheel "$A"
+		open_modes "$A"
+		/usr/bin/codesign -f -s - -r='designated => identifier "io.github.mohamedt1996.clawkeyboard"' "$A" >/dev/null 2>&1 || warn "codesign ClawKeyboard.app"
+		mkdir -p /usr/local/share/claw; echo "$new" > /usr/local/share/claw/keyboard.sha
+		if [ $stale = yes ]; then tccutil reset Accessibility io.github.mohamedt1996.clawkeyboard >/dev/null 2>&1 || true
+			warn "ClawKeyboard: turn it on once more in Privacy & Security > Accessibility (it asks when it starts); later updates keep it"; fi
+	else
+		open_modes "$A"; ok "ClawKeyboard.app unchanged (typing permission kept)"
+	fi
 	cat > "$KB_AGENT" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -395,7 +410,8 @@ uninstall_lib() {
 	ok "removed the /Library graphics part"
 }
 
-# ---- Accel ladder: one Accel build that tries several settings over successive starts. `ladder start` sets step 1
+# ---- Accel ladder: one Accel build that tries several settings over successive starts. Step 1 is the Wujie's own
+# settings (since the Metal driver became readable for WindowServer, Dec 26, the likeliest to work). `ladder start` sets step 1
 # (the accel line plus that step's boot-args and clawladder=1) and restarts. At every start the report job runs
 # `ladder check` about 3 minutes in: a healthy accelerated desktop keeps that step and ends the ladder; a failed one
 # moves to the next step and restarts; after the last step the drive goes back to display mode. The IntelXeFB boot
@@ -403,9 +419,9 @@ uninstall_lib() {
 # start counts as a failure here. ClawMacSetup in Windows (Display, Apply to drive) ends it at any time.
 LADDER=(
 	""
+	""
 	"nmxgamma=0 -intelxefb_novrr"
 	"nmxgamma=0 -intelxefb_novrr -intelxefb_nohwcursor -intelxefb_noscale -intelxefb_norates nmxasync=0 nmxflip=0"
-	"-intelxefb_novrr"
 	"intelxefb_hidpi=1 nmxgamma=0 -intelxefb_novrr"
 )
 LADDER_TOKENS=" nmxgamma=0 -intelxefb_noscale -intelxefb_norates nmxflip=0 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr intelxefb_hidpi=1 -nvaccelverbose "

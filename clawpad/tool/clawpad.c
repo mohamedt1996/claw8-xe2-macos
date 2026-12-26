@@ -10,11 +10,15 @@
 // Protocol from Linux drivers/hid/hid-msi.c (MSI Claw HID configuration driver): 64-byte output report 0x0f
 // "0f 00 00 3c <cmd> <data>"; SWITCH_MODE = 0x24 with <mode> <M-key function>; READ_GAMEPAD_MODE = 0x26, answered
 // by input report 0x10 "10 00 00 3c 27 <mode> <M-key function>". Modes: 1 xinput, 2 dinput, 4 desktop.
-// After a switch the controller reconnects with another USB product ID (1901 / 1902 / 1903).
+// On firmware 0230 (Claw 8 AI+) the PID stays 1901 in every mode and the controller does not reconnect (Windows,
+// measured). The configuration channel is interface MI_01, vendor HID usage page 0xFFA0, usage 1; only that one is
+// opened (vendor pages need no Input Monitoring; the keyboard/mouse interface MI_02 does). When it cannot be reached
+// as a HID device, the mode goes through ClawPad.kext (a SET_REPORT to MI_01 over the control pipe).
+// Not done: firmware updates, or writing the mode to the controller's own memory.
 #include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
 #include <IOKit/hid/IOHIDManager.h>
 #include <IOKit/hid/IOHIDKeys.h>
-#include <IOKit/hidsystem/IOHIDLib.h>   // IOHIDCheckAccess / IOHIDRequestAccess (Input Monitoring)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +39,7 @@ static void on_input(void *ctx, IOReturn r, void *sender, IOHIDReportType type, 
 {
 	if (r != kIOReturnSuccess || len < 7)
 		return;
-	if (rep[0] == 0x10 && rep[3] == 0x3c && rep[4] == CMD_MODE_ACK) {
+	if (rep[0] == 0x10 && rep[3] == 0x3c && rep[4] == CMD_MODE_ACK) {   // answered within ~25 ms on Windows
 		g_mode = rep[5];
 		g_mkeys = rep[6];
 		CFRunLoopStop(CFRunLoopGetCurrent());
@@ -61,6 +65,7 @@ static IOReturn send_cmd(IOHIDDeviceRef d, uint8_t cmd, const uint8_t *data, int
 
 // What each MSI HID interface did, for the message when none answered (no permission looks like no controller).
 static int g_seen = 0, g_denied = 0, g_quiet = 0;
+static IOHIDDeviceRef g_silent = NULL;   // opened but did not answer the read: still sent the switch (HHD does not wait)
 static char g_why[1024];
 
 static void note(IOHIDDeviceRef d, const char *what, IOReturn r)
@@ -108,13 +113,46 @@ static IOHIDDeviceRef find_config(IOHIDManagerRef m)
 			g_quiet++;
 			note(d, r != kIOReturnSuccess ? "mode request refused" : "no answer to the mode request", r);
 			IOHIDDeviceRegisterInputReportCallback(d, g_in, sizeof(g_in), NULL, NULL);
-			IOHIDDeviceUnscheduleFromRunLoop(d, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
-			IOHIDDeviceClose(d, kIOHIDOptionsTypeNone);
+			if (r == kIOReturnSuccess && !g_silent)
+				g_silent = (IOHIDDeviceRef)CFRetain(d);   // writes worked: keep it open for the switch
+			else {
+				IOHIDDeviceUnscheduleFromRunLoop(d, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+				IOHIDDeviceClose(d, kIOHIDOptionsTypeNone);
+			}
 		}
 	}
 	free(devs);
 	CFRelease(set);
 	return found;
+}
+
+// ClawPad.kext route: the kext sends the report to MI_01 over the control pipe (no HID driver needed)
+static int kext_switch(int want)
+{
+	io_service_t svc = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("ClawPad"));
+	if (!svc) {
+		fprintf(stderr, "clawpad: ClawPad.kext is not running either (controller not on its USB port, or the kext not loaded)\n");
+		return 1;
+	}
+	if (want == 0) {   // toggle: from the last mode the kext sent (xinput at boot unless clawpadmode says otherwise)
+		CFTypeRef t = IORegistryEntryCreateCFProperty(svc, CFSTR("ClawPadModeSent"), kCFAllocatorDefault, 0);
+		want = (t && CFGetTypeID(t) == CFStringGetTypeID() && CFStringCompare((CFStringRef)t, CFSTR("desktop"), 0) == kCFCompareEqualTo)
+		       ? MODE_XINPUT : MODE_DESKTOP;
+		if (t) CFRelease(t);
+	}
+	if (want != MODE_XINPUT && want != MODE_DESKTOP) {
+		fprintf(stderr, "clawpad: through ClawPad.kext only xinput and desktop\n");
+		IOObjectRelease(svc);
+		return 1;
+	}
+	kern_return_t r = IORegistryEntrySetCFProperty(svc, CFSTR("ClawPadMode"), want == MODE_DESKTOP ? CFSTR("desktop") : CFSTR("xinput"));
+	IOObjectRelease(svc);
+	if (r != KERN_SUCCESS) {
+		fprintf(stderr, "clawpad: ClawPad.kext could not send the mode (0x%08x)\n", r);
+		return 1;
+	}
+	printf("switched to %s (through ClawPad.kext)\n", mode_name(want));
+	return 0;
 }
 
 int main(int argc, char **argv)
@@ -130,45 +168,48 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
-	// Input Monitoring: ask once (macOS shows its own prompt for the app that runs this); without it opens fail
-	if (IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted)
-		IOHIDRequestAccess(kIOHIDRequestTypeListenEvent);
 	IOHIDManagerRef m = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
 	int vid = MSI_VID;
 	CFNumberRef v = CFNumberCreate(NULL, kCFNumberIntType, &vid);
-	const void *k[] = {CFSTR(kIOHIDVendorIDKey)}, *val[] = {v};
-	CFDictionaryRef match = CFDictionaryCreate(NULL, k, val, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	int page = 0xFFA0, usage = 1;
+	CFNumberRef pg = CFNumberCreate(NULL, kCFNumberIntType, &page), us = CFNumberCreate(NULL, kCFNumberIntType, &usage);
+	const void *k[] = {CFSTR(kIOHIDVendorIDKey), CFSTR(kIOHIDDeviceUsagePageKey), CFSTR(kIOHIDDeviceUsageKey)}, *val[] = {v, pg, us};
+	CFDictionaryRef match = CFDictionaryCreate(NULL, k, val, 3, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 	IOHIDManagerSetDeviceMatching(m, match);
 	IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
-	IOReturn r = IOHIDManagerOpen(m, kIOHIDOptionsTypeNone);
-	if (r != kIOReturnSuccess) {
-		fprintf(stderr, "clawpad: cannot open HID devices (0x%08x). Allow Terminal under Privacy & Security > Input Monitoring.\n", r);
-		return 1;
-	}
+	IOHIDManagerOpen(m, kIOHIDOptionsTypeNone);   // per-device opens below say what failed
 	IOHIDDeviceRef d = find_config(m);
-	if (!d) {
-		if (!g_seen)
-			fprintf(stderr, "clawpad: macOS lists no MSI controller (vendor 0db0): check that the USB map is on (ClawMacSetup, Apply with USB map)\n");
-		else if (g_denied)
-			fprintf(stderr, "clawpad: macOS did not let this app talk to the controller. Allow the app that ran this (ClawKeyboard or Terminal) under System Settings > Privacy & Security > Input Monitoring, then try again.\n");
-		else
-			fprintf(stderr, "clawpad: the MSI controller did not answer (vendor 0db0, %d interface(s) seen)\n", g_seen);
+	if (d) {
+		printf("mode: %s\n", mode_name(g_mode));
+		if (want < 0)
+			return 0;
+		if (want == 0)
+			want = g_mode == MODE_DESKTOP ? MODE_XINPUT : MODE_DESKTOP;
+		if (want == g_mode)
+			return 0;
+		const uint8_t data[2] = {(uint8_t)want, (uint8_t)g_mkeys};
+		IOReturn r = send_cmd(d, CMD_SWITCH_MODE, data, 2);
+		if (r == kIOReturnSuccess) {
+			printf("switched to %s\n", mode_name(want));
+			return 0;
+		}
+		fprintf(stderr, "clawpad: switch over HID failed (0x%08x), trying ClawPad.kext\n", r);
+		return kext_switch(want);
+	}
+	if (want < 0) {   // only asked for the mode
+		fprintf(stderr, "clawpad: the configuration channel (0db0, usage page FFA0) did not answer (%d seen)\n", g_seen);
 		fputs(g_why, stderr);
 		return 1;
 	}
-	printf("mode: %s\n", mode_name(g_mode));
-	if (want < 0)
-		return 0;
-	if (want == 0)
-		want = g_mode == MODE_DESKTOP ? MODE_XINPUT : MODE_DESKTOP;
-	if (want == g_mode)
-		return 0;
-	const uint8_t data[2] = {(uint8_t)want, (uint8_t)g_mkeys};
-	r = send_cmd(d, CMD_SWITCH_MODE, data, 2);
-	if (r != kIOReturnSuccess) {
-		fprintf(stderr, "clawpad: switch failed (0x%08x)\n", r);
-		return 1;
+	if (g_silent && want != 0) {   // open and writable but silent: send anyway, as HHD does
+		const uint8_t data[2] = {(uint8_t)want, 0};
+		if (send_cmd(g_silent, CMD_SWITCH_MODE, data, 2) == kIOReturnSuccess) {
+			printf("switched to %s (the controller did not answer the mode read)\n", mode_name(want));
+			return 0;
+		}
 	}
-	printf("switched to %s (the controller reconnects)\n", mode_name(want));
-	return 0;
+	if (g_denied)
+		fprintf(stderr, "clawpad: macOS refused to open the controller's configuration channel; trying ClawPad.kext\n");
+	fputs(g_why, stderr);
+	return kext_switch(want);
 }

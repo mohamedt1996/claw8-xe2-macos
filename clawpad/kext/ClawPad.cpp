@@ -8,6 +8,7 @@
 #include <IOKit/usb/StandardUSB.h>
 #include <libkern/OSByteOrder.h>
 #include <libkern/OSAtomic.h>
+#include <pexpert/pexpert.h>
 
 #define LOG(fmt, ...) IOLog("ClawPad: " fmt "\n", ##__VA_ARGS__)
 
@@ -93,6 +94,16 @@ bool ClawPad::start(IOService *provider)
 	}
 	registerService();
 	LOG("%04x:%04x XInput controller as Xbox 360 HID (rumble %s)", fVendor, fProduct, fOut ? "on" : "off");
+	{	// boot-arg clawpadmode=xinput|desktop: sent once per boot (the PID does not show the mode on this firmware)
+		char want[16] = {};
+		static volatile UInt32 sentOnce = 0;
+		if (PE_parse_boot_argn("clawpadmode", want, sizeof(want)) && OSCompareAndSwap(0, 1, &sentOnce)) {
+			if (!strncmp(want, "desktop", sizeof(want)))
+				sendMode(4);
+			else if (!strncmp(want, "xinput", sizeof(want)))
+				sendMode(1);
+		}
+	}
 	return true;
 }
 
@@ -213,6 +224,40 @@ void ClawPad::handleRead(IOReturn status, uint32_t bytes)
 	queueRead();
 }
 
+// ---------------------------------------------------------------- controller mode (configuration interface)
+static constexpr uint8_t kCfgInterface = 1;                 // MI_01 on 0db0:1901 (Windows device manager)
+IOReturn ClawPad::sendMode(uint8_t mode)
+{
+	if (fStopping || !fIntf)
+		return kIOReturnNotReady;
+	uint8_t rep[64] = {0x0f, 0x00, 0x00, 0x3c, 0x24, mode, 0x00};   // SWITCH_MODE <mode> <M keys: default>
+	StandardUSB::DeviceRequest req;
+	req.bmRequestType = 0x21;                                // host to device, class, interface
+	req.bRequest = 0x09;                                     // HID SET_REPORT
+	req.wValue = (uint16_t)((2 << 8) | 0x0f);                // output report 0x0f
+	req.wIndex = kCfgInterface;
+	req.wLength = sizeof(rep);
+	uint32_t done = 0;
+	IOReturn r = fIntf->deviceRequest(req, rep, done, 1000);
+	LOG("mode %u sent to interface %u: 0x%08x (%u bytes)", mode, kCfgInterface, r, done);
+	if (r == kIOReturnSuccess)
+		setProperty("ClawPadModeSent", mode == 4 ? "desktop" : mode == 1 ? "xinput" : "other");
+	return r;
+}
+
+IOReturn ClawPad::setProperties(OSObject *properties)
+{
+	OSDictionary *d = OSDynamicCast(OSDictionary, properties);
+	OSString *m = d ? OSDynamicCast(OSString, d->getObject("ClawPadMode")) : nullptr;
+	if (!m)
+		return kIOReturnUnsupported;
+	if (m->isEqualTo("desktop"))
+		return sendMode(4);
+	if (m->isEqualTo("xinput"))
+		return sendMode(1);
+	return kIOReturnBadArgument;
+}
+
 // ---------------------------------------------------------------- output
 IOReturn ClawPad::sendOut(const uint8_t *data, uint32_t len)
 {
@@ -283,7 +328,6 @@ OSNumber *Xbox360ControllerClass::newLocationIDNumber() const
 }
 
 // ---------------------------------------------------------------- ClawPadMode (firmware mode at boot)
-#include <pexpert/pexpert.h>
 
 OSDefineMetaClassAndStructors(ClawPadMode, IOService)
 
@@ -313,8 +357,9 @@ IOService *ClawPadMode::probe(IOService *provider, SInt32 *score)
 		return nullptr;
 	bool desktop = !strncmp(want, "desktop", sizeof(want));
 	bool xinput = !strncmp(want, "xinput", sizeof(want));
-	if ((!desktop && !xinput) || (desktop && pid == kPidDesktop) || (xinput && pid == kPidXInput))
-		return nullptr;                                                // unknown value, or already in that mode
+	if (!desktop && !xinput)
+		return nullptr;                                                // unknown value
+	// No "already in that mode" by PID: on firmware 0230 the PID stays 1901 in desktop mode too (Windows, measured)
 	return IOService::probe(provider, score);
 }
 

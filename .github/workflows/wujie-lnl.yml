@@ -89,6 +89,7 @@ jobs:
           make -C clawkeyboard
           file clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard
           codesign -v clawkeyboard/build/ClawKeyboard.app
+          codesign -d -r- clawkeyboard/build/ClawKeyboard.app 2>&1 | tee /dev/stderr | grep -q 'designated => identifier "io.github.mohamedt1996.clawkeyboard"'
           perl -e 'alarm 60; exec @ARGV' clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard --check-hotkey   # quick-settings button (F16)
       - name: Probe Apple's images (recovery the tool downloads; full installers in Apple's catalog)
         continue-on-error: true
@@ -117,12 +118,32 @@ jobs:
           grep 'iwlwifi-bz-b0-fm-c0' ../eric-strings.txt | sort -u || { echo "::error::no bz-b0-fm firmware"; exit 1; }
           plutil -extract IOKitPersonalities xml1 -o ../eric-pers.xml "$k/Contents/Info.plist"
           grep -qi 0xa8408086 ../eric-pers.xml
+      - name: IntelBluetoothFirmware with the Claw's BlazarI firmware (ibt-0190-0291)
+        run: |
+          set -euo pipefail
+          git init -q wujie; git -C wujie fetch -q --depth 1 "$WUJIE_URL" "$WUJIE_COMMIT"; git -C wujie checkout -q FETCH_HEAD
+          mkdir -p ibtfw
+          for f in iml.sfi usb.sfi usb.ddc; do
+            curl -sfL --retry 3 -o "ibtfw/ibt-0190-0291-$f" \
+              "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/intel/ibt-0190-0291-$f"
+          done
+          curl -sfL --retry 3 -o ibtfw/LICENCE.ibt_firmware "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/LICENCE.ibt_firmware"
+          shasum -a 256 ibtfw/* | tee ibtfw/SHA256.txt
+          rc=0; python3 tools/patch-ibt-blazari.py wujie/EFI/OC/Kexts/IntelBluetoothFirmware.kext ibtfw ibt-patched/IntelBluetoothFirmware.kext || rc=$?
+          if [ $rc = 0 ]; then strings ibt-patched/IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware > ibt-strings.txt; grep -c 'ibt-0190-0291' ibt-strings.txt
+          elif [ $rc = 3 ]; then echo "::warning::BlazarI firmware does not fit: the Wujie kext stays"; rm -rf ibt-patched
+          else exit $rc; fi
       - name: Package
         run: |
           set -eu
           mkdir -p out/x
           cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
             clawkeyboard/build/ClawKeyboard.app out/x/
+          if [ -d ibt-patched/IntelBluetoothFirmware.kext ]; then
+            cp -R ibt-patched/IntelBluetoothFirmware.kext out/x/; cp ibtfw/SHA256.txt out/x/ibt-0190-0291-SHA256.txt
+            cp ibtfw/LICENCE.ibt_firmware out/x/
+            cp wujie/LICENSES/* out/x/ 2>/dev/null || true
+          fi
           cp eric/LICENSE out/x/AirportItlwm-LICENSE.txt; cp eric/iwlwifi-firmware-license out/x/iwlwifi-firmware-license.txt
           printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
             "$ERIC_URL" "$ERIC_COMMIT" "$GITHUB_SHA" > out/x/SOURCES.txt
@@ -257,6 +278,8 @@ jobs:
           if (-not (Test-Path "${c}:\EFI\OC\ACPI\SSDT-PTSWAK.aml") -or $cfg -notmatch 'SSDT-PTSWAK') { throw 'no shutdown fix (SSDT-PTSWAK) on the drive' }
           if (-not (Test-Path "${c}:\EFI\OC\ACPI\SSDT-GPRW.aml") -or $cfg -notmatch 'SSDT-GPRW' -or $cfg -notmatch 'GPRW to XPRW' -or $cfg -notmatch '_PTS to ZPTS') { throw 'shutdown fix incomplete on the drive (SSDT-GPRW or a rename missing)' }
           if ((Get-Content "${c}:\EFI\OC\ClawModes.txt") -match '^accel=.*-intelxefb_pipeb') { throw 'accel mode still has -intelxefb_pipeb' }
+          if (-not (Select-String -Path "${c}:\EFI\OC\Kexts\IntelBluetoothFirmware.kext\Contents\MacOS\IntelBluetoothFirmware" -Pattern 'ibt-0190-0291-usb.sfi' -SimpleMatch -Quiet)) { throw 'IntelBluetoothFirmware on the drive has no BlazarI firmware (ibt-0190-0291)' }
+          if ((Get-Content -Raw "${c}:\EFI\OC\Kexts\IntelBluetoothFirmware.kext\Contents\Info.plist") -notmatch '<integer>55</integer>') { throw 'IntelBluetoothFirmware does not match 8087:0037' }
           foreach ($f in 'claw-gfx\clawpad', 'claw-gfx\ClawKeyboard.app\Contents\MacOS\ClawKeyboard', 'EFI\OC\Kexts\ClawPad.kext\Contents\MacOS\ClawPad') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
           foreach ($f in 'install-macos.command', 'i', 'Install macOS.terminal', 'wifi-report.command', 'usb-report.command', 'USB report.terminal', 'Claw Sound.command', 'Claw Sound back.command', 'New serial.command', 'tools\macserial', 'finish-setup.command', 'Finish setup.terminal', 'login-keyboard.command', 'Login keyboard.terminal', 'graphics-report.command', 'Graphics report.terminal', 'Controller mouse.command', 'Controller gamepad.command', 'claw-build.txt') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
           if ((Get-Content -Raw "${c}:\claw-gfx\SOURCES.txt") -match '\\') { throw 'claw-gfx\SOURCES.txt has Windows paths (macOS shasum cannot read them)' }

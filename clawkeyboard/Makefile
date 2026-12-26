@@ -8,7 +8,7 @@ $(APP): main.swift Info.plist
 	swiftc -O -target x86_64-apple-macos12 main.swift -o $(APP)/Contents/MacOS/ClawKeyboard
 	cp Info.plist $(APP)/Contents/Info.plist
 	plutil -lint $(APP)/Contents/Info.plist
-	codesign -f -s - $(APP)
+	codesign -f -s - -r='designated => identifier "io.github.mohamedt1996.clawkeyboard"' $(APP)   # same on every build: the Accessibility permission survives updates
 
 clean:
 	rm -rf build

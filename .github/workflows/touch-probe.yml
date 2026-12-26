@@ -224,11 +224,12 @@ jobs:
           lad() { sed -n 's/^ladder=//p' "$d/EFI/OC/ClawModes.txt" | tail -1; }
           base=$(acc)
           $E bash $G ladder start
-          [ "$(lad)" = running:1 ]; ba | grep -q 'clawladder=1'; ba | grep -q -- '-intelxefb_novrr'; ba | grep -q -- '-nmxkeepmetal'; ba | grep -q 'nmxgamma=0'
+          [ "$(lad)" = running:1 ]; ba | grep -q 'clawladder=1'; ba | grep -q -- '-nmxkeepmetal'; ba | grep -q 'nmxgamma=1'   # step 1: the Wujie's own settings
           if ba | grep -q 'debug=0x100'; then echo "test start keeps debug=0x100 (a panic would stop the test)"; exit 1; fi
-          if ba | grep -q 'nmxgamma=1'; then echo "nmxgamma=1 left beside nmxgamma=0 (the first one wins)"; exit 1; fi
+          if ba | grep -q -e '-intelxefb_novrr' -e 'nmxgamma=0'; then echo "step 1 is not the plain accel line"; exit 1; fi
           $E CLAW_LADDER_STEP=1 CLAW_LADDER_HEALTH=failed bash $G ladder check
-          [ "$(lad)" = running:2 ]; ba | grep -q 'clawladder=2'; ba | grep -q -- '-intelxefb_nohwcursor'
+          [ "$(lad)" = running:2 ]; ba | grep -q 'clawladder=2'; ba | grep -q -- '-intelxefb_novrr'; ba | grep -q 'nmxgamma=0'
+          if ba | grep -q 'nmxgamma=1'; then echo "nmxgamma=1 left beside nmxgamma=0 (the first one wins)"; exit 1; fi
           $E CLAW_LADDER_STEP=2 CLAW_LADDER_HEALTH=healthy bash $G ladder check
           [ "$(lad)" = done:2 ]; acc | grep -q -- '-intelxefb_novrr'; ba | grep -q 'nmxgamma=0'; if acc | grep -q 'nmxgamma=1'; then exit 1; fi
           ba | grep -q 'debug=0x100'   # back once the test is over

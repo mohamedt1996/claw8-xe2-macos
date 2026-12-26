@@ -52,14 +52,33 @@ let layouts: [[[Key]]] = [
 // MARK: typing
 
 let source = CGEventSource(stateID: .hidSystemState)
+let accessibilityPane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+var lastTrustNag = Date.distantPast
+
+// Without Accessibility permission macOS drops every synthesized key silently (Dec 26: the keyboard showed and typed
+// nothing). Say so the moment a key is pressed: open the settings pane (at most every 20 s) and tell how to fix it.
+func typingAllowed() -> Bool {
+    if AXIsProcessTrusted() { return true }
+    if Date().timeIntervalSince(lastTrustNag) > 20 {
+        lastTrustNag = Date()
+        NSWorkspace.shared.open(accessibilityPane)
+        let a = NSAlert()
+        a.messageText = "ClawKeyboard can't type yet"
+        a.informativeText = "In Privacy & Security > Accessibility, turn ClawKeyboard on. If it already shows as on, select it, remove it with −, then add it again with + (Applications > ClawKeyboard)."
+        a.runModal()
+    }
+    return false
+}
 
 func post(code: CGKeyCode) {
+    guard typingAllowed() else { return }
     for down in [true, false] {
         CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)?.post(tap: .cghidEventTap)
     }
 }
 
 func post(text: String) {
+    guard typingAllowed() else { return }
     var u = Array(text.utf16)
     for down in [true, false] {
         guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
@@ -201,6 +220,7 @@ final class App: NSObject, NSApplicationDelegate {
         m.addItem(withTitle: "Controller: mouse and keyboard", action: #selector(padDesktop), keyEquivalent: "").target = self
         m.addItem(withTitle: "Controller: gamepad (for games)", action: #selector(padGamepad), keyEquivalent: "").target = self
         m.addItem(.separator())
+        m.addItem(withTitle: "Typing permission (Accessibility)…", action: #selector(openAccessibility), keyEquivalent: "").target = self
         m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         status.menu = m
 
@@ -260,6 +280,7 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func hideFromMenu() { hiddenByUser = true; hide() }
     // The controller's firmware mode, through /usr/local/bin/clawpad (claw-wujie-gfx.sh installs it). The first switch
     // asks for Input Monitoring for ClawKeyboard; the controller reconnects after each switch.
+    @objc func openAccessibility() { NSWorkspace.shared.open(accessibilityPane) }
     @objc func padDesktop() { clawpad("desktop") }
     @objc func padGamepad() { clawpad("xinput") }
     func clawpad(_ mode: String) {

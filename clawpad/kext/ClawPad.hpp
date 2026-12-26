@@ -49,6 +49,13 @@ public:
 	IOReturn updateReport(IOReportChannelList *channels, IOReportUpdateAction action, void *result, void *destination) override;
 
 	IOReturn sendOut(const uint8_t *data, uint32_t len);   // raw XInput output packet (rumble, LED)
+	// Controller mode over the default control pipe, as Windows' MSI Center and Bazzite send it, but as a HID
+	// SET_REPORT to the configuration interface (MI_01, vendor HID FFA0:0001) without that interface's HID driver:
+	// report 0f 00 00 3c 24 <mode> <M keys>. The PID stays 1901 in every mode on firmware 0230 (no reconnect).
+	IOReturn sendMode(uint8_t mode);
+	// clawpad's route when the configuration interface is not reachable as a HID device: setProperties
+	// {"ClawPadMode": "desktop"|"xinput"}; the last mode sent is published as ClawPadModeSent.
+	IOReturn setProperties(OSObject *properties) override;
 	uint16_t vendor() const { return fVendor; }
 	uint16_t product() const { return fProduct; }
 	IOUSBHostInterface *usbInterface() const { return fIntf; }

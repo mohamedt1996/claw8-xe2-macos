@@ -351,6 +351,7 @@ def build_efi(a):
     notes.append("kexts: removed " + ", ".join(REMOVED_KEXTS) + "; the Wujie AirportItlwm build off (no BE201 "
                  "firmware) and its A840 DMA patch off")
 
+    add_ibt(kexts, a.extra_kexts, ["0037"], notes, warns)   # the Claw 8 AI+'s Bluetooth (BlazarI)
     mark_tethering(kexts, notes)
     add_usbmap(cfg, kexts, notes)
     vi = os.path.join(kexts, "VoodooI2C.kext", "Contents", "Info.plist")
@@ -382,27 +383,9 @@ def build_efi(a):
     else:
         warns.append("controller: no ClawPad.kext given (--extra-kexts); the gamepad works only in desktop mode")
 
-    # ---- Bluetooth: the Claw's Intel Bluetooth USB ID, if IntelBluetoothFirmware does not list it
-    ibt = os.path.join(kexts, "IntelBluetoothFirmware.kext", "Contents", "Info.plist")
+    # ---- Bluetooth: the CI's IntelBluetoothFirmware with the Claw's BlazarI firmware, and the Claw's USB ID
     bt_ids = sorted({u.split()[0].split(":")[1] for u in inv.get("usb") or [] if u.lower().startswith("8087:")})
-    if os.path.exists(ibt) and bt_ids:
-        ip = load_plist(ibt)
-        pers = ip["IOKitPersonalities"]
-        known = {v.get("idProduct") for v in pers.values()}
-        tmpl = pers.get("IntelBluetoothFirmware_0036") or next(iter(pers.values()))
-        added = []
-        for pid in bt_ids:
-            if int(pid, 16) not in known:
-                d = dict(tmpl)
-                d["idProduct"] = int(pid, 16)
-                pers[f"IntelBluetoothFirmware_{pid}"] = d
-                added.append(pid)
-        if added:
-            save_plist(ip, ibt)
-            warns.append("Bluetooth: added 8087:" + ", 8087:".join(added) + " to IntelBluetoothFirmware (BE200 "
-                         "personality); whether its firmware set covers the BE201 is untested")
-        else:
-            notes.append("Bluetooth: 8087:" + ", 8087:".join(bt_ids) + " already matched by IntelBluetoothFirmware")
+    add_ibt(kexts, extra, bt_ids, notes, warns)
 
     # ---- audio
     hda = cfg["DeviceProperties"]["Add"].get("PciRoot(0x0)/Pci(0x1F,0x3)", {})
@@ -636,6 +619,36 @@ def mark_tethering(kexts, notes):
             h["OSBundleRequired"] = "Network-Root"
             save_plist(h, hp)
             notes.append("kexts: HoRNDIS marked OSBundleRequired=Network-Root so Android USB tethering also loads in the installer")
+
+
+def add_ibt(kexts, extra, bt_ids, notes, warns):
+    """IntelBluetoothFirmware: the CI's copy (tools/patch-ibt-blazari.py: firmware set ibt-0190-0291 for the Claw's
+    BlazarI, 8087:0037) in place of the Wujie's when the extra kexts have it; then the USB IDs it must match."""
+    dst = os.path.join(kexts, "IntelBluetoothFirmware.kext")
+    src = os.path.join(extra, "IntelBluetoothFirmware.kext") if extra else ""
+    if src and os.path.isdir(src) and os.path.isdir(dst):
+        shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+        notes.append("Bluetooth: IntelBluetoothFirmware with the BlazarI firmware (ibt-0190-0291) for the Claw's BE201")
+    ibt = os.path.join(dst, "Contents", "Info.plist")
+    if not (os.path.exists(ibt) and bt_ids):
+        return
+    ip = load_plist(ibt)
+    pers = ip["IOKitPersonalities"]
+    known = {v.get("idProduct") for v in pers.values()}
+    tmpl = pers.get("IntelBluetoothFirmware_0036") or next(iter(pers.values()))
+    added = []
+    for pid in bt_ids:
+        if int(pid, 16) not in known:
+            d = dict(tmpl)
+            d["idProduct"] = int(pid, 16)
+            pers[f"IntelBluetoothFirmware_{pid}"] = d
+            added.append(pid)
+    if added:
+        save_plist(ip, ibt)
+        notes.append("Bluetooth: IntelBluetoothFirmware matches 8087:" + ", 8087:".join(added))
+    else:
+        notes.append("Bluetooth: 8087:" + ", 8087:".join(bt_ids) + " already matched by IntelBluetoothFirmware")
 
 
 def add_wifi(cfg, kexts, extra, notes, warns):

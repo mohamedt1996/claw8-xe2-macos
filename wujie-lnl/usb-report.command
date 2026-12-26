@@ -26,6 +26,29 @@ out=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/usb-report.txt
 		j=$(tr -d '\n' < "$f"); echo "$j" | grep -o '"exception" *: *{[^}]*}' | head -1; echo "$j" | grep -o '"symbol" *: *"[^"]*"' | head -15 | sed 's/"symbol" *: *//' | tr '\n' ' '; echo; done
 	echo "-- log this start (IntelBluetooth, IBT, bluetoothd errors)"
 	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "IntelBluetooth" OR senderImagePath CONTAINS[c] "IntelBTPatcher" OR senderImagePath CONTAINS[c] "BlueToolFixup" OR eventMessage CONTAINS[c] "IntelBluetooth" OR eventMessage CONTAINS "IBT" OR eventMessage CONTAINS[c] "BlueToolFixup" OR (process == "bluetoothd" AND messageType IN {16, 17})' 2>/dev/null | grep -v "Disconnected from bluetoothd" | tail -150
+	echo; echo "== clock (the Claw started some times with the date months off)"
+	date; date -u; sysctl -n kern.boottime
+	systemsetup -getusingnetworktime 2>/dev/null; systemsetup -getnetworktimeserver 2>/dev/null
+	log show --last boot --style compact --predicate 'process == "timed" OR (process == "kernel" AND eventMessage CONTAINS[c] "RTC")' 2>/dev/null | tail -25
+	echo; echo "== audio"
+	(kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | grep -i -E 'AppleALC|SimpleHDA|AppleHDA|VoodooHDA' | awk '{print $NF, $(NF-1)}'
+	ioreg -lw0 -r -n HDEF 2>/dev/null | grep -E '"layout-id"|"alc-layout-id"|"IOName"' | head -5
+	system_profiler SPAudioDataType 2>/dev/null | head -30
+	echo; echo "== Wi-Fi (no network names)"
+	(kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | grep -i -E 'itlwm|Airport' | awk '{print $NF, $(NF-1)}'
+	system_profiler SPAirPortDataType -detailLevel mini 2>/dev/null | grep -E 'Card Type|Firmware Version|Status:|Supported PHY|Country Code|MAC Address' | sed 's/\(MAC Address: *\).*/\1(hidden)/' | head -10
+	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "Airport" AND messageType IN {16, 17}' 2>/dev/null | tail -20
+	echo; echo "== touch (VoodooI2C)"
+	(kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | grep -i -E 'VoodooI2C|VoodooInput' | awk '{print $NF, $(NF-1)}'
+	ioreg -lw0 -r -c VoodooI2CHIDDevice 2>/dev/null | grep -E '^\+-o|"IOName"|"VendorID"|"ProductID"' | head -10
+	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "VoodooI2C"' 2>/dev/null | tail -30
+	echo; echo "== battery"
+	pmset -g batt 2>/dev/null
+	ioreg -lw0 -r -c AppleSmartBattery 2>/dev/null | grep -E '"(CurrentCapacity|MaxCapacity|DesignCapacity|CycleCount|IsCharging|ExternalConnected|Voltage|InstantAmperage|Temperature)" =' | head -12
+	(kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | grep -i -E 'SMCBattery|ECEnabler|VirtualSMC' | awk '{print $NF, $(NF-1)}'
+	echo; echo "== sleep"
+	pmset -g 2>/dev/null | head -30
+	pmset -g log 2>/dev/null | grep -E ' (Sleep|Wake|DarkWake|Start|Shutdown) ' | tail -20
 	echo; echo "== kernel log (USB)"; log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "usb" OR eventMessage CONTAINS[c] "xhci"' 2>/dev/null | tail -200
 } > "$out" 2>&1
 echo "USB report saved to $out"
