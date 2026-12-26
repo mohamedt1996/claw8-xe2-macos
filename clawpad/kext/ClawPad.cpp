@@ -14,6 +14,10 @@
 
 OSDefineMetaClassAndStructors(ClawPad, IOService)
 OSDefineMetaClassAndStructors(Xbox360ControllerClass, IOHIDDevice)
+OSDefineMetaClassAndStructors(ClawPadPointer, IOHIDDevice)
+
+// pointer mode asked for in this boot: a controller that reconnects (mode switch, wake) comes back in it
+static volatile bool gPointerWanted = false;
 
 static constexpr uint32_t kXInputReport = 20;     // XInput input packet: 00 14 buttons LT RT LX LY RX RY reserved[6]
 static constexpr uint32_t kMaxErrors = 8;
@@ -93,7 +97,15 @@ bool ClawPad::start(IOService *provider)
 		return false;
 	}
 	registerService();
+	if (ifd) {
+		setProperty("ClawPadInterface", ifd->bInterfaceNumber, 8);
+		setProperty("ClawPadEndpoints", (uint64_t)(((fIn ? 1 : 0) << 1) | (fOut ? 1 : 0)), 8);   // 3 = in and out
+	}
+	setProperty("ClawPadReads", 0ULL, 32);
+	setProperty("ClawPadInputReports", 0ULL, 32);
 	LOG("%04x:%04x XInput controller as Xbox 360 HID (rumble %s)", fVendor, fProduct, fOut ? "on" : "off");
+	if (gPointerWanted)
+		setPointer(true);
 	{	// boot-arg clawpadmode=xinput|desktop: sent once per boot (the PID does not show the mode on this firmware)
 		char want[16] = {};
 		static volatile UInt32 sentOnce = 0;
@@ -137,6 +149,16 @@ void ClawPad::stop(IOService *provider)
 	// IOKit terminates the attached HID child by itself; only ask (asynchronously) if it is still active, and keep our
 	// reference until free(). (The shutdown panic itself was IOHIDDevice::didTerminate run on ClawPad: see the header.)
 	fStopping = true;
+	fPointerOn = false;
+	if (fTimer) {
+		fTimer->cancelTimeout();
+		if (fLoop)
+			fLoop->removeEventSource(fTimer);
+		OSSafeReleaseNULL(fTimer);
+	}
+	OSSafeReleaseNULL(fLoop);
+	if (fPtr && !fPtr->isInactive())
+		fPtr->terminate(kIOServiceRequired);
 	if (fHid && !fHid->isInactive())
 		fHid->terminate(kIOServiceRequired);
 	teardown();
@@ -146,6 +168,8 @@ void ClawPad::stop(IOService *provider)
 void ClawPad::free()
 {
 	OSSafeReleaseNULL(fHid);
+	OSSafeReleaseNULL(fPtr);
+	OSSafeReleaseNULL(fPtrReport);
 	IOService::free();
 }
 
@@ -195,8 +219,12 @@ void ClawPad::handleRead(IOReturn status, uint32_t bytes)
 {
 	if (fStopping || status == kIOReturnAborted || status == kIOReturnNotResponding || status == kIOReturnNoDevice)
 		return;
+	if (++fReads == 1 || (fReads & 1023) == 0)
+		setProperty("ClawPadReads", fReads, 32);                   // completions of the interrupt read, any kind
 	if (status != kIOReturnSuccess) {
+		setProperty("ClawPadLastReadError", (uint64_t)status, 32);
 		if (++fErrors > kMaxErrors) {
+			setProperty("ClawPadInputStopped", "too many read errors");
 			LOG("too many read errors (last 0x%08x), stopping input", status);
 			return;
 		}
@@ -207,8 +235,13 @@ void ClawPad::handleRead(IOReturn status, uint32_t bytes)
 	}
 	fErrors = 0;
 	const uint8_t *in = static_cast<const uint8_t *>(fInBuf->getBytesNoCopy());
+	if (fReads <= 4 || (fReads & 255) == 0)                         // what the pad sends, for the report
+		if (OSData *d = OSData::withBytes(in, bytes < 20 ? bytes : 20)) { setProperty("ClawPadLastPacket", d); d->release(); }
 	// 00 14: input state. Other packets (01: LED status, 02/03: link/headset, 08: rumble ack) are not input.
 	if (bytes >= 14 && in[0] == 0x00 && in[1] == 0x14 && fHid) {
+		fButtons = (uint16_t)(in[2] | (in[3] << 8));           // raw XInput state for pointer mode (Y up = positive)
+		fLX = (int16_t)OSReadLittleInt16(in, 6); fLY = (int16_t)OSReadLittleInt16(in, 8);
+		fRX = (int16_t)OSReadLittleInt16(in, 10); fRY = (int16_t)OSReadLittleInt16(in, 12);
 		uint8_t *rep = static_cast<uint8_t *>(fReport->getBytesNoCopy());
 		bzero(rep, kXInputReport);
 		memcpy(rep, in, bytes < kXInputReport ? bytes : kXInputReport);
@@ -281,6 +314,10 @@ IOReturn ClawPad::setProperties(OSObject *properties)
 	OSDictionary *d = OSDynamicCast(OSDictionary, properties);
 	if (OSData *l = d ? OSDynamicCast(OSData, d->getObject("ClawPadLight")) : nullptr)
 		return sendLight(l);
+	if (OSBoolean *b = d ? OSDynamicCast(OSBoolean, d->getObject("ClawPadPointer")) : nullptr) {
+		gPointerWanted = b->isTrue();
+		return setPointer(b->isTrue());
+	}
 	OSString *m = d ? OSDynamicCast(OSString, d->getObject("ClawPadMode")) : nullptr;
 	if (!m)
 		return kIOReturnUnsupported;
@@ -290,6 +327,144 @@ IOReturn ClawPad::setProperties(OSObject *properties)
 		return sendMode(1);
 	return kIOReturnBadArgument;
 }
+
+// ---------------------------------------------------------------- pointer mode
+static constexpr uint32_t kPtrTickMS = 8, kPtrReport = 5;    // 125 reports a second; buttons X Y wheel pan
+static constexpr int32_t kPtrSpeed = 14;                        // counts a tick at full tilt (about 1750 a second)
+static constexpr uint16_t kBtnA = 0x1000, kBtnB = 0x2000, kBtnX = 0x4000;
+
+static int32_t stickAxis(int32_t v)     // -1000..1000: 15% dead zone, then squared (fine control near the centre)
+{
+	const int32_t dz = 4915;
+	int32_t a = v < 0 ? -v : v;
+	if (a <= dz)
+		return 0;
+	int32_t n = (a - dz) * 1000 / (32767 - dz);
+	if (n > 1000)
+		n = 1000;
+	n = n * n / 1000;
+	return v < 0 ? -n : n;
+}
+
+static int8_t takeCounts(int32_t &acc)
+{
+	int32_t c = acc / 1000;
+	if (c > 127) c = 127;
+	if (c < -127) c = -127;
+	acc -= c * 1000;
+	return (int8_t)c;
+}
+
+IOReturn ClawPad::setPointer(bool on)
+{
+	if (fStopping)
+		return kIOReturnNotReady;
+	if (!on) {
+		fPointerOn = false;
+		if (fTimer)
+			fTimer->cancelTimeout();
+		if (fPtr && fPtrReport && fPtrLast) {                       // let go of a held button
+			bzero(fPtrReport->getBytesNoCopy(), kPtrReport);
+			fPtr->handleReport(fPtrReport, kIOHIDReportTypeInput);
+			fPtrLast = 0;
+		}
+		setProperty("ClawPadPointer", false);
+		return kIOReturnSuccess;
+	}
+	if (!fPtrReport) {
+		fPtrReport = IOBufferMemoryDescriptor::withCapacity(kPtrReport, kIODirectionOutIn);
+		if (!fPtrReport)
+			return kIOReturnNoResources;
+		fPtrReport->setLength(kPtrReport);
+	}
+	if (!fPtr) {
+		ClawPadPointer *p = OSTypeAlloc(ClawPadPointer);
+		if (!p || !p->init(nullptr) || !p->attach(this) || !p->start(this)) {
+			LOG("cannot start the pointer device");
+			if (p) {
+				p->detach(this);
+				p->release();
+			}
+			return kIOReturnError;
+		}
+		fPtr = p;
+	}
+	if (!fLoop) {
+		fLoop = IOWorkLoop::workLoop();
+		if (!fLoop)
+			return kIOReturnNoResources;
+	}
+	if (!fTimer) {
+		fTimer = IOTimerEventSource::timerEventSource(this, pointerTimer);
+		if (!fTimer || fLoop->addEventSource(fTimer) != kIOReturnSuccess) {
+			OSSafeReleaseNULL(fTimer);
+			return kIOReturnNoResources;
+		}
+	}
+	fAccX = fAccY = fAccW = fAccP = 0;
+	fPointerOn = true;
+	fTimer->setTimeoutMS(kPtrTickMS);
+	setProperty("ClawPadPointer", true);
+	LOG("pointer mode on");
+	return kIOReturnSuccess;
+}
+
+void ClawPad::pointerTimer(OSObject *owner, IOTimerEventSource *sender)
+{
+	ClawPad *me = OSDynamicCast(ClawPad, owner);
+	if (!me || me->fStopping || !me->fPointerOn)
+		return;
+	me->pointerTick();
+	if (me->fPointerOn && !me->fStopping)
+		sender->setTimeoutMS(kPtrTickMS);
+}
+
+void ClawPad::pointerTick()
+{
+	if (!fPtr || !fPtrReport)
+		return;
+	uint16_t b = fButtons;
+	fAccX += stickAxis(fLX) * kPtrSpeed;
+	fAccY -= stickAxis(fLY) * kPtrSpeed;              // stick up (positive) moves the pointer up (HID: negative Y)
+	fAccW += stickAxis(fRY) / 4;                      // right stick: about 30 wheel steps a second at full tilt
+	fAccP += stickAxis(fRX) / 4;
+	uint8_t buttons = (uint8_t)(((b & kBtnA) ? 1 : 0) | ((b & kBtnB) ? 2 : 0) | ((b & kBtnX) ? 4 : 0));
+	int8_t dx = takeCounts(fAccX), dy = takeCounts(fAccY), w = takeCounts(fAccW), pan = takeCounts(fAccP);
+	if (!dx && !dy && !w && !pan && buttons == fPtrLast)
+		return;
+	uint8_t *r = static_cast<uint8_t *>(fPtrReport->getBytesNoCopy());
+	r[0] = buttons; r[1] = (uint8_t)dx; r[2] = (uint8_t)dy; r[3] = (uint8_t)w; r[4] = (uint8_t)pan;
+	fPtr->handleReport(fPtrReport, kIOHIDReportTypeInput);
+	fPtrLast = buttons;
+	if (++fPtrReports == 1 || (fPtrReports & 1023) == 0)
+		setProperty("ClawPadPointerReports", fPtrReports, 32);
+}
+
+static const uint8_t kMouseDescriptor[] = {
+	0x05, 0x01, 0x09, 0x02, 0xA1, 0x01,       // Generic Desktop, Mouse, Application
+	0x09, 0x01, 0xA1, 0x00,                   //   Pointer, Physical
+	0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02,   // 3 buttons
+	0x95, 0x01, 0x75, 0x05, 0x81, 0x03,       //     padding
+	0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06,   // X Y wheel
+	0x05, 0x0C, 0x0A, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,   // AC Pan
+	0xC0, 0xC0
+};
+
+IOReturn ClawPadPointer::newReportDescriptor(IOMemoryDescriptor **descriptor) const
+{
+	IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::withBytes(kMouseDescriptor, sizeof(kMouseDescriptor), kIODirectionOutIn);
+	if (!b)
+		return kIOReturnNoResources;
+	*descriptor = b;
+	return kIOReturnSuccess;
+}
+OSString *ClawPadPointer::newManufacturerString() const { return OSString::withCString("MSI"); }
+OSString *ClawPadPointer::newProductString() const { return OSString::withCString("MSI Claw sticks as pointer"); }
+OSString *ClawPadPointer::newTransportString() const { return OSString::withCString("Virtual"); }
+OSNumber *ClawPadPointer::newVendorIDNumber() const { return OSNumber::withNumber(0x0db0, 32); }
+OSNumber *ClawPadPointer::newProductIDNumber() const { return OSNumber::withNumber(0x19ff, 32); }
+OSNumber *ClawPadPointer::newPrimaryUsageNumber() const { return OSNumber::withNumber(kHIDUsage_GD_Mouse, 32); }
+OSNumber *ClawPadPointer::newPrimaryUsagePageNumber() const { return OSNumber::withNumber(kHIDPage_GenericDesktop, 32); }
 
 // ---------------------------------------------------------------- output
 IOReturn ClawPad::sendOut(const uint8_t *data, uint32_t len)

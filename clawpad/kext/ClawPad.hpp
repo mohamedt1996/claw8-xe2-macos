@@ -12,8 +12,11 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/usb/IOUSBHostInterface.h>
 #include <IOKit/usb/IOUSBHostPipe.h>
+#include <IOKit/IOWorkLoop.h>
+#include <IOKit/IOTimerEventSource.h>
 
 class Xbox360ControllerClass;
+class ClawPadPointer;
 
 class ClawPad : public IOService {
 	OSDeclareDefaultStructors(ClawPad)
@@ -29,8 +32,24 @@ class ClawPad : public IOService {
 	Xbox360ControllerClass *fHid = nullptr;
 	volatile bool fStopping = false;
 	uint32_t fErrors = 0;
+	uint32_t fReads = 0;
 	uint32_t fReports = 0, fOther = 0;     // input-state packets passed on, other packets (ioreg: ClawPadInputReports)
 	uint16_t fVendor = 0, fProduct = 0;
+	// Pointer mode: the sticks move the pointer through a second HID device (a plain mouse), made here in the kernel,
+	// so no app and no Input Monitoring permission is needed (Dec 26: ClawKeyboard got no controller input at all)
+	ClawPadPointer *fPtr = nullptr;
+	IOWorkLoop *fLoop = nullptr;
+	IOTimerEventSource *fTimer = nullptr;
+	IOBufferMemoryDescriptor *fPtrReport = nullptr;
+	volatile bool fPointerOn = false;
+	volatile int16_t fLX = 0, fLY = 0, fRX = 0, fRY = 0;
+	volatile uint16_t fButtons = 0;
+	int32_t fAccX = 0, fAccY = 0, fAccW = 0, fAccP = 0;
+	uint8_t fPtrLast = 0;
+	uint32_t fPtrReports = 0;
+	static void pointerTimer(OSObject *owner, IOTimerEventSource *sender);
+	void pointerTick();
+	IOReturn setPointer(bool on);
 
 	static void readDone(void *owner, void *param, IOReturn status, uint32_t bytes);
 	void handleRead(IOReturn status, uint32_t bytes);
@@ -95,4 +114,19 @@ class ClawPadMode : public IOService {
 public:
 	IOService *probe(IOService *provider, SInt32 *score) override;
 	bool start(IOService *provider) override;
+};
+
+// The pointer: a relative mouse (3 buttons, X, Y, wheel, horizontal pan) fed by ClawPad's timer in pointer mode.
+class ClawPadPointer : public IOHIDDevice {
+	OSDeclareDefaultStructors(ClawPadPointer)
+
+public:
+	IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const override;
+	OSString *newManufacturerString() const override;
+	OSString *newProductString() const override;
+	OSString *newTransportString() const override;
+	OSNumber *newVendorIDNumber() const override;
+	OSNumber *newProductIDNumber() const override;
+	OSNumber *newPrimaryUsageNumber() const override;
+	OSNumber *newPrimaryUsagePageNumber() const override;
 };

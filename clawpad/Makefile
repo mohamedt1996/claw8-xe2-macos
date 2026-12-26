@@ -39,4 +39,4 @@ clean:
 
 build/clawbright: tool/clawbright.c
 	@mkdir -p build
-	clang -arch x86_64 -mmacosx-version-min=11.0 -O2 -Wall -Wextra $< -o $@
+	clang -arch x86_64 -mmacosx-version-min=11.0 -O2 -Wall -Wextra $< -o $@ -framework IOKit -framework CoreFoundation

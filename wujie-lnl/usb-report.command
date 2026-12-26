@@ -41,6 +41,8 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	echo "-- mode as the controller reports it (clawpad)"
 	if [ -x /usr/local/bin/clawpad ]; then /usr/local/bin/clawpad 2>&1 & p=$!; ( sleep 10; kill $p 2>/dev/null ) & k=$!; wait $p; echo "(exit $?)"; kill $k 2>/dev/null
 	else echo "clawpad not installed"; fi
+	echo "-- controller driver (clawpad status: reads, input packets, last packet, pointer mode)"
+	[ -x /usr/local/bin/clawpad ] && /usr/local/bin/clawpad status 2>&1 | head -30
 	echo "-- ClawKeyboard log (menu choices, clawpad answers, controller as mouse)"
 	for f in /Users/*/Library/Logs/ClawKeyboard.log; do [ -f "$f" ] && tail -40 "$f"; done
 	echo "-- kernel log this start (ClawPad, USB HID drivers)"

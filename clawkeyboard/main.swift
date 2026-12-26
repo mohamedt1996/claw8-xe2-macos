@@ -5,6 +5,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import IOKit.hid
+import IOKit.pwr_mgt
 import Darwin
 
 // MARK: keys
@@ -100,6 +101,10 @@ final class StickMouse {
             Unmanaged<StickMouse>.fromOpaque(ctx!).takeUnretainedValue().input(value)
         }, Unmanaged.passUnretained(self).toOpaque())
         IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        if IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted {
+            let ok = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+            clawLog("controller as mouse: Input Monitoring \(ok ? "granted" : "not granted (Privacy & Security > Input Monitoring)")")
+        }
         let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
         clawLog(String(format: "controller as mouse: on (HID open 0x%08x)", r))
         manager = m
@@ -484,6 +489,7 @@ final class ControlsWindow: NSObject {
         screenPending = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: w)
     }
+    func showStickStatus(_ t: String) { status?.stringValue = t }
     @objc func mouseMode() { app?.padDesktop(); refreshMode() }
     @objc func gamepadMode() { app?.padGamepad(); refreshMode() }
     @objc func pickColor(_ b: NSButton) {
@@ -541,6 +547,62 @@ extension NSColor {
     }
 }
 
+// MARK: power button: screen off and on, as a Mac's short press
+// One press puts the screen to sleep (backlight fully off: the brightness helper sets the panel's PWM to 0 while the
+// display sleeps) and the next press, or a touch, wakes it. The Claw itself keeps running: real sleep is not
+// switched on (it is not known to wake on this hardware). Works only where macOS passes the power button to apps as
+// the system-defined power key (NX_POWER_KEY); ClawKeyboard.log says whether it saw one. Menu: off switch.
+final class PowerKey {
+    private var tap: CFMachPort?
+    private var logged = 0
+    var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "powerKeyScreen") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "powerKeyScreen") }
+    }
+    func start() {
+        guard tap == nil else { return }
+        let mask: CGEventMask = 1 << 14     // NX_SYSDEFINED
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
+                                callback: { _, type, event, info in
+                                    Unmanaged<PowerKey>.fromOpaque(info!).takeUnretainedValue().handle(type, event)
+                                }, userInfo: me)
+        guard let tap = tap else { clawLog("power key: no event tap"); return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0), .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+    }
+    static func displayAsleep() -> Bool {
+        let w = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IODisplayWrangler"))
+        guard w != 0 else { return false }
+        defer { IOObjectRelease(w) }
+        let pm = IORegistryEntryCreateCFProperty(w, "IOPowerManagement" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [String: Any]
+        return ((pm?["CurrentPowerState"] as? Int) ?? 4) <= 2
+    }
+    func handle(_ type: CGEventType, _ e: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }
+            return Unmanaged.passUnretained(e)
+        }
+        guard let ns = NSEvent(cgEvent: e), ns.subtype.rawValue == 8 else { return Unmanaged.passUnretained(e) }
+        let code = (ns.data1 & 0xFFFF0000) >> 16, down = ((ns.data1 & 0xFF00) >> 8) == 0x0A
+        guard code == 6 else { return Unmanaged.passUnretained(e) }       // NX_POWER_KEY
+        if logged < 4 { logged += 1; clawLog("power key: seen (\(down ? "down" : "up")), \(enabled ? "screen on/off" : "passed on")") }
+        guard enabled else { return Unmanaged.passUnretained(e) }
+        if down {
+            if PowerKey.displayAsleep() {
+                var id: IOPMAssertionID = 0
+                IOPMAssertionDeclareUserActivity("ClawKeyboard power button" as CFString, kIOPMUserActiveLocal, &id)
+                if id != 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { IOPMAssertionRelease(id) } }
+            } else {
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset"); p.arguments = ["displaysleepnow"]
+                try? p.run()
+            }
+        }
+        return nil                                                        // no shut-down dialog
+    }
+}
+let powerKey = PowerKey()
+
 final class App: NSObject, NSApplicationDelegate {
     var panel: KeyPanel!
     var keyboard: KeyboardView!
@@ -548,6 +610,8 @@ final class App: NSObject, NSApplicationDelegate {
     var autoItem: NSMenuItem!
     var mouseItem: NSMenuItem!
     var padItem: NSMenuItem!
+    var powerItem: NSMenuItem!
+    @objc func togglePowerKey() { powerKey.enabled.toggle(); powerItem.state = powerKey.enabled ? .on : .off }
     var observer: AXObserver?
     var observedPid: pid_t = 0
     var hideWork: DispatchWorkItem?
@@ -588,13 +652,24 @@ final class App: NSObject, NSApplicationDelegate {
         padItem = m.addItem(withTitle: "Controller: gamepad (for games)", action: #selector(padGamepad), keyEquivalent: "")
         padItem.target = self
         m.addItem(withTitle: "Controller: MSI desktop mode (firmware)", action: #selector(padFirmwareDesktop), keyEquivalent: "").target = self
+        powerItem = m.addItem(withTitle: "Power button turns the screen off and on", action: #selector(togglePowerKey), keyEquivalent: "")
+        powerItem.target = self; powerItem.state = powerKey.enabled ? .on : .off
+        powerKey.start()
         m.addItem(withTitle: "Screen brightness, controller and lights…", action: #selector(showControls), keyEquivalent: "").target = self
         m.addItem(.separator())
         m.addItem(withTitle: "Typing permission (Accessibility)…", action: #selector(openAccessibility), keyEquivalent: "").target = self
         m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         status.menu = m
         markPad()
-        if stickMouseOn { stickMouse.start() }
+        if stickMouseOn {
+            if defaults.object(forKey: "pointerStarting") != nil {   // the last start with pointer mode did not get 30 s in
+                defaults.removeObject(forKey: "pointerStarting")
+                stickMouseOn = false
+                clawLog("controller as mouse: not started (the last start with it on ended within 30 s); choose it again in the menu")
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.startPointer(atLogin: true) }
+            }
+        }
         controls = ControlsWindow(app: self)
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.controls.reapply(); screenBrightness.reapply() }   // at login
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -663,18 +738,55 @@ final class App: NSObject, NSApplicationDelegate {
         get { defaults.object(forKey: "stickMouse") as? Bool ?? false }
         set { defaults.set(newValue, forKey: "stickMouse") }
     }
+    // Mouse: ClawPad.kext's pointer mode first (a mouse made in the kernel: no permission, also in other apps'
+    // full-screen windows); ClawKeyboard's own stick reader only when the kext can't (older ClawPad).
+    var stickStatus = ""
     @objc func padDesktop() {
         clawpad("xinput", quiet: true)
-        stickMouseOn = true; stickMouse.start(); markPad()
+        stickMouseOn = true; markPad()
+        startPointer(atLogin: false)
+    }
+    func startPointer(atLogin: Bool) {
+        let r = runClawpad(["pointer", "on"])
+        if r.ok {
+            stickMouse.stop()
+            stickStatus = "Sticks move the pointer (controller driver). Left stick moves, A clicks, B right-clicks, right stick scrolls."
+            clawLog("controller as mouse: ClawPad pointer mode on")
+        } else {
+            stickMouse.start()
+            stickStatus = "The controller driver has no pointer mode (\(r.message.trimmingCharacters(in: .whitespacesAndNewlines))); ClawKeyboard reads the sticks instead."
+        }
+        controls?.showStickStatus(stickStatus)
+        // a pointer mode that brought the Claw down must not come back by itself at the next login
+        if atLogin { defaults.set(Date().timeIntervalSince1970, forKey: "pointerStarting") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.defaults.removeObject(forKey: "pointerStarting") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.checkPointerInput() }
+    }
+    /// says in the window why nothing moves: no driver, no packets from the pad, or packets but no stick data
+    func checkPointerInput() {
+        let r = runClawpad(["status"])
+        let t = r.message
+        func num(_ key: String) -> Int? {
+            guard let range = t.range(of: key + ": ") else { return nil }
+            return Int(t[range.upperBound...].prefix { $0.isNumber })
+        }
+        if !r.ok { stickStatus = "The controller driver is not running: the pad is not in XInput mode. Choose Gamepad, then Mouse again." }
+        else if (num("ClawPadReads") ?? 0) == 0 { stickStatus = "The controller driver runs but the pad sends nothing yet. Move a stick; if this stays, send the USB report." }
+        else if (num("ClawPadInputReports") ?? 0) == 0 { stickStatus = "The pad sends packets, but none with stick data (see the USB report)." }
+        controls?.showStickStatus(stickStatus)
+        clawLog("controller status: " + t.replacingOccurrences(of: "\n", with: " | "))
     }
     @objc func padGamepad() {
         stickMouseOn = false; stickMouse.stop(); markPad()
+        _ = runClawpad(["pointer", "off"])
         clawpad("xinput", quiet: false)
+        controls?.showStickStatus("Gamepad: the controller is for games.")
     }
     var controls: ControlsWindow!
     @objc func showControls() { controls.show() }
     @objc func padFirmwareDesktop() {
         stickMouseOn = false; stickMouse.stop(); markPad()
+        _ = runClawpad(["pointer", "off"])
         clawpad("desktop", quiet: false)
     }
     func markPad() { mouseItem.state = stickMouseOn ? .on : .off; padItem.state = stickMouseOn ? .off : .on }

@@ -29,6 +29,8 @@
 #include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
 
 #define CTL(c) ((c) ? 0xC8350u : 0xC8250u)
 #define FREQ(c) (CTL(c) + 4)
@@ -74,6 +76,22 @@ static int pwm_find(int *ctrl, uint32_t *freq)
 		if ((ctl & PWM_ENABLE) && f >= 100) { *ctrl = c; *freq = f; return 0; }
 	}
 	return -1;
+}
+
+/* the display's power state (IODisplayWrangler: 4 on, 3 dimmed, 2 and below off); -1 when it can't be read */
+static int display_state(void)
+{
+	static io_service_t w = 0;
+	if (!w) w = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IODisplayWrangler"));
+	if (!w) return -1;
+	int st = -1;
+	CFTypeRef pm = IORegistryEntryCreateCFProperty(w, CFSTR("IOPowerManagement"), kCFAllocatorDefault, 0);
+	if (pm && CFGetTypeID(pm) == CFDictionaryGetTypeID()) {
+		CFNumberRef n = CFDictionaryGetValue((CFDictionaryRef)pm, CFSTR("CurrentPowerState"));
+		if (n) CFNumberGetValue(n, kCFNumberIntType, &st);
+	}
+	if (pm) CFRelease(pm);
+	return st;
 }
 
 static uint32_t duty_for(double frac, uint32_t freq)
@@ -137,10 +155,23 @@ static int set(double frac)
 
 static int follow(void)
 {
-	int last = -1, lastc = -2, misses = 0;
+	int last = -1, lastc = -2, misses = 0, lastoff = -1;
 	uint32_t want = 0;
 	for (;;) {
 		int ui, c; uint32_t freq, duty;
+		/* display asleep: the backlight fully off (the 3% floor is for a screen in use), back on at wake */
+		int ds = display_state(), off = ds >= 0 && ds <= 2;
+		if (off != lastoff) {
+			lastoff = off;
+			last = -1;                                  /* recompute the level when the display comes back */
+			char s[96]; snprintf(s, sizeof s, "display %s (power state %d)", off ? "asleep: backlight off" : "on", ds);
+			status(s);
+		}
+		if (off) {
+			if (!pwm_find(&c, &freq) && !peek(DUTY(c), &duty) && duty != 0) poke(DUTY(c), 0);
+			usleep(250000);
+			continue;
+		}
 		if (sget("debug.intelxefb_bl", &ui)) { sleep(10); continue; }   /* driver not up yet */
 		if (pwm_find(&c, &freq)) {
 			if (lastc != -1 && ++misses > 4) { status("method=none (no PWM controller enabled; the panel may be AUX only)"); lastc = -1; }

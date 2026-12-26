@@ -296,6 +296,59 @@ static int light(int argc, char **argv, IOHIDDeviceRef d, int version)
 	return 0;
 }
 
+// pointer mode in ClawPad.kext: the sticks move the pointer as a mouse (left stick, A click, B right click, X middle,
+// right stick scrolls); kept for the rest of the boot, also when the controller reconnects
+static int pointer(int on)
+{
+	io_service_t svc = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("ClawPad"));
+	if (!svc) {
+		fprintf(stderr, "clawpad: ClawPad.kext is not running (the controller is not in XInput mode, or the kext is not loaded)\n");
+		return 1;
+	}
+	kern_return_t r = IORegistryEntrySetCFProperty(svc, CFSTR("ClawPadPointer"), on ? kCFBooleanTrue : kCFBooleanFalse);
+	IOObjectRelease(svc);
+	if (r != KERN_SUCCESS) { fprintf(stderr, "clawpad: ClawPad.kext refused pointer mode (0x%08x)\n", r); return 1; }
+	printf("pointer mode %s\n", on ? "on" : "off");
+	return 0;
+}
+
+static void print_prop(const void *key, const void *value, void *ctx)
+{
+	char k[128], v[256] = "";
+	if (!CFStringGetCString((CFStringRef)key, k, sizeof k, kCFStringEncodingUTF8) || strncmp(k, "ClawPad", 7)) return;
+	if (CFGetTypeID(value) == CFNumberGetTypeID()) { long long n = 0; CFNumberGetValue((CFNumberRef)value, kCFNumberLongLongType, &n); snprintf(v, sizeof v, "%lld (0x%llx)", n, n); }
+	else if (CFGetTypeID(value) == CFStringGetTypeID()) CFStringGetCString((CFStringRef)value, v, sizeof v, kCFStringEncodingUTF8);
+	else if (CFGetTypeID(value) == CFBooleanGetTypeID()) snprintf(v, sizeof v, "%s", CFBooleanGetValue((CFBooleanRef)value) ? "yes" : "no");
+	else if (CFGetTypeID(value) == CFDataGetTypeID()) {
+		const UInt8 *b = CFDataGetBytePtr((CFDataRef)value); CFIndex n = CFDataGetLength((CFDataRef)value);
+		for (CFIndex i = 0; i < n && i < 40; i++) snprintf(v + strlen(v), sizeof v - strlen(v), "%02x ", b[i]);
+	}
+	printf("  %s: %s\n", k, v);
+	(void)ctx;
+}
+
+// what the controller driver sees: whether ClawPad runs, reads, gets input, and the last packet
+static int status(void)
+{
+	io_iterator_t it;
+	int n = 0;
+	if (IOServiceGetMatchingServices(MACH_PORT_NULL, IOServiceMatching("ClawPad"), &it) == KERN_SUCCESS) {
+		io_service_t s;
+		while ((s = IOIteratorNext(it))) {
+			CFMutableDictionaryRef d = NULL;
+			if (IORegistryEntryCreateCFProperties(s, &d, kCFAllocatorDefault, 0) == KERN_SUCCESS && d) {
+				printf("ClawPad %d:\n", ++n);
+				CFDictionaryApplyFunction(d, print_prop, NULL);
+				CFRelease(d);
+			}
+			IOObjectRelease(s);
+		}
+		IOObjectRelease(it);
+	}
+	if (!n) printf("ClawPad: not running (no XInput interface: the controller is in another mode, or not on USB)\n");
+	return n ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
 	int want = -1;
@@ -305,8 +358,10 @@ int main(int argc, char **argv)
 	else if (!strcmp(arg, "desktop")) want = MODE_DESKTOP;
 	else if (!strcmp(arg, "toggle")) want = 0;
 	else if (!strcmp(arg, "light")) want = -2;
+	else if (!strcmp(arg, "pointer") && argc > 2 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) return pointer(!strcmp(argv[2], "on"));
+	else if (!strcmp(arg, "status")) return status();
 	else if (*arg) {
-		fprintf(stderr, "usage: clawpad [xinput|dinput|desktop|toggle] | clawpad light <effect> [...]\n");
+		fprintf(stderr, "usage: clawpad [xinput|dinput|desktop|toggle] | clawpad light <effect> [...] | clawpad pointer on|off | clawpad status\n");
 		return 2;
 	}
 
