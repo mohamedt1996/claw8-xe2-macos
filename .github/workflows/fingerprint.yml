@@ -13,13 +13,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Fetch NativeTouchID, Lilu SDK and MacKernelSDK
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           . fingerprint/UPSTREAM
           git init -q ntid && git -C ntid fetch -q --depth 1 "$NTID_URL" "$NTID_COMMIT" && git -C ntid checkout -q FETCH_HEAD
           git -C ntid submodule update --init --depth 1 || true
           test "$(git -C ntid rev-parse HEAD)" = "$NTID_COMMIT"
-          curl -fsSL -o lilu.zip "https://github.com/acidanthera/Lilu/releases/download/$LILU_VERSION/Lilu-$LILU_VERSION-DEBUG.zip"
+          # the SDK of the newest Lilu release (headers and libraries; the drive's Lilu is 1.7.3, compatible from 1.2.0)
+          url=$(gh api repos/acidanthera/Lilu/releases/latest --jq '.assets[] | select(.name | endswith("-DEBUG.zip")) | .browser_download_url')
+          echo "Lilu SDK: $url"; echo "$url" > lilu.txt; curl -fsSL -o lilu.zip "$url"
           unzip -q lilu.zip -d lilu && cp -R lilu/Lilu.kext ntid/src/Lilu.kext
           git clone -q --depth 1 https://github.com/acidanthera/MacKernelSDK ntid/src/MacKernelSDK
           python3 fingerprint/patch-no-keybag-cache.py ntid/src
@@ -43,7 +47,7 @@ jobs:
           strings "$K" | grep -q 'lock-screen keybag cache left out' || { echo "::error::patch not in the kext"; exit 1; }
           "$O/ntidd" --list-sensors || true
           printf '%s\n' "NativeTouchID $NTID_URL $NTID_COMMIT (BSD-3-Clause), lock-screen keybag cache left out" \
-            "Lilu $LILU_VERSION DEBUG SDK; built by $GITHUB_REPOSITORY $GITHUB_SHA" > "$O/SOURCES.txt"
+            "Lilu SDK $(cat lilu.txt 2>/dev/null); built by $GITHUB_REPOSITORY $GITHUB_SHA" > "$O/SOURCES.txt"
           (cd "$O" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS)
           (cd out && ditto -c -k --keepParent ClawMac-fingerprint ClawMac-fingerprint.zip)
       - uses: actions/upload-artifact@v4
