@@ -19,6 +19,8 @@
 #include <fcntl.h>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
+#include <IOKit/IOKitLib.h>
+#include <CoreFoundation/CoreFoundation.h>
 #endif
 
 // requests: the only file in an admin-writable folder; everything root writes is in a root-only folder others can read
@@ -92,6 +94,26 @@ static int read_limits(Limits *L, char *raw, size_t rl) {
     parse_limits(raw, L);
     return 0;
 }
+// battery charge limit: ClawPad.kext's ClawCharge (the MSI WMI method, EC 0xD7), 60, 80 or 100 %
+static int charge_get(void) {
+    io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("ClawCharge"));
+    if (!s) return -1;
+    int v = -1;
+    CFTypeRef n = IORegistryEntryCreateCFProperty(s, CFSTR("ClawChargeLimit"), kCFAllocatorDefault, 0);
+    if (n && CFGetTypeID(n) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)n, kCFNumberIntType, &v);
+    if (n) CFRelease(n);
+    IOObjectRelease(s);
+    return v;
+}
+static int charge_set(int v) {
+    if (v != 60 && v != 80 && v != 100) return -1;
+    io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("ClawCharge"));
+    if (!s) return -2;
+    CFNumberRef n = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &v);
+    kern_return_t r = IORegistryEntrySetCFProperty(s, CFSTR("ClawChargeLimit"), n);
+    CFRelease(n); IOObjectRelease(s);
+    return r == KERN_SUCCESS ? 0 : -3;
+}
 static void status(FILE *o) {
     char why[300], raw[8192] = ""; Limits L;
     if (!machine_ok(why, sizeof why)) { fprintf(o, "unavailable: %s\n", why); return; }
@@ -101,6 +123,7 @@ static void status(FILE *o) {
     fprintf(o, "msr_pl1=%.1f msr_pl2=%.1f msr_lock=%d\n", L.msr.pl1, L.msr.pl2, L.msr.lock);
     if (L.mmio.ok) fprintf(o, "mmio_pl1=%.1f%s mmio_pl2=%.1f mmio_lock=%d\n", L.mmio.pl1, L.mmio.pl1on ? "" : " (off)", L.mmio.pl2, L.mmio.lock);
     fprintf(o, "epp=%d\n", epp);
+    int c = charge_get(); if (c >= 0) fprintf(o, "charge=%d\n", c);
 }
 static char chosen_pl1[16] = "default", chosen_mode[16] = "auto";
 static void write_status(const char *note) {
@@ -143,6 +166,10 @@ static void apply(void) {
             if (mw1 < 8000 || mw1 > 28000) mw1 = mw1 < 8000 ? 8000 : 28000;
             if (sset_int("debug.hybridpm.pl2_mw", mw2) || sset_int("debug.hybridpm.pl1_mw", mw1))
                 snprintf(note, sizeof note, "HybridPM refused the limit (%s)", strerror(errno));
+        } else if (!strncmp(line, "charge=", 7)) {
+            int r = charge_set(atoi(line + 7));
+            if (r == -2) snprintf(note, sizeof note, "no charge-limit driver (ClawPad.kext, update the drive)");
+            else if (r) snprintf(note, sizeof note, "the charge limit was not changed");
         } else if (!strncmp(line, "mode=", 5)) {
             const char *m = line + 5; int epp = !strcmp(m, "speed") ? 0 : !strcmp(m, "balanced") ? 128 : !strcmp(m, "battery") ? 192 : -1;
             if (sset_int("debug.hybridpm.epp", epp)) snprintf(note, sizeof note, "HybridPM refused the mode (%s)", strerror(errno));

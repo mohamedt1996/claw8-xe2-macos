@@ -389,6 +389,7 @@ final class ControlsWindow: NSObject {
     private var screenPending: DispatchWorkItem?
     private var tdpControl: NSSegmentedControl!
     private var modeControl: NSSegmentedControl!
+    private var chargeControl: NSSegmentedControl!
     private var powerStatus: NSTextField!
 
     var effect: String { get { defaults.string(forKey: "lightEffect") ?? "solid" } set { defaults.set(newValue, forKey: "lightEffect") } }
@@ -400,7 +401,7 @@ final class ControlsWindow: NSObject {
 
     init(app: App) {
         self.app = app
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 780), styleMask: [.titled, .closable],
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 830), styleMask: [.titled, .closable],
                           backing: .buffered, defer: false)
         super.init()
         window.title = "Quick settings: screen, power, controller and lights"
@@ -436,8 +437,10 @@ final class ControlsWindow: NSObject {
         tdpControl = NSSegmentedControl(labels: App.tdpSteps.map { $0 == "default" ? "Default" : "\($0) W" }, trackingMode: .selectOne,
                                         target: self, action: #selector(pickTdp))
         modeControl = NSSegmentedControl(labels: App.modes.map { $0.1 }, trackingMode: .selectOne, target: self, action: #selector(pickMode))
-        for c in [tdpControl!, modeControl!] { c.font = .systemFont(ofSize: 16); c.segmentDistribution = .fillEqually }
-        v.addArrangedSubview(tdpControl); v.addArrangedSubview(modeControl)
+        chargeControl = NSSegmentedControl(labels: ["Charge to 60%", "Charge to 80%", "Charge to 100%"], trackingMode: .selectOne,
+                                           target: self, action: #selector(pickCharge))
+        for c in [tdpControl!, modeControl!, chargeControl!] { c.font = .systemFont(ofSize: 16); c.segmentDistribution = .fillEqually }
+        v.addArrangedSubview(tdpControl); v.addArrangedSubview(modeControl); v.addArrangedSubview(chargeControl)
         powerStatus = NSTextField(labelWithString: ""); powerStatus.font = .systemFont(ofSize: 14); powerStatus.textColor = .secondaryLabelColor
         v.addArrangedSubview(powerStatus)
         v.addArrangedSubview(label("Controller"))
@@ -482,9 +485,11 @@ final class ControlsWindow: NSObject {
         guard let a = app else { return }
         tdpControl.selectedSegment = App.tdpSteps.firstIndex(of: a.tdpChoice) ?? 0
         modeControl.selectedSegment = App.modes.firstIndex { $0.0 == a.modeChoice } ?? 0
+        chargeControl.selectedSegment = App.charges.firstIndex(of: a.chargeChoice) ?? -1
         powerStatus.stringValue = a.tdpStatus?.title ?? ""
     }
     @objc func pickTdp() { guard let a = app, tdpControl.selectedSegment >= 0 else { return }; a.tdpChoice = App.tdpSteps[tdpControl.selectedSegment]; a.sendPower("pl1=\(a.tdpChoice)"); refreshPower() }
+    @objc func pickCharge() { guard let a = app, chargeControl.selectedSegment >= 0 else { return }; a.chargeChoice = App.charges[chargeControl.selectedSegment]; a.sendPower("charge=\(a.chargeChoice)"); refreshPower() }
     @objc func pickMode() { guard let a = app, modeControl.selectedSegment >= 0 else { return }; a.modeChoice = App.modes[modeControl.selectedSegment].0; a.sendPower("mode=\(a.modeChoice)"); refreshPower() }
     func show() {
         refreshMode()
@@ -856,6 +861,35 @@ final class TouchPanel {
 }
 let touchPanel = TouchPanel()
 
+/// The MSI button: in XInput mode the controller sends it as the Xbox Guide button (button 11 of ClawPad's gamepad).
+/// A press opens or closes the quick settings, as MSI's overlay does in Windows; games still see the button too.
+final class GuideButton {
+    private var manager: IOHIDManager?
+    var onPress: (() -> Void)?
+    var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "msiButtonQuickSettings") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "msiButtonQuickSettings") }
+    }
+    func start() {
+        guard manager == nil else { return }
+        let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        IOHIDManagerSetDeviceMatching(m, [kIOHIDVendorIDKey: 0x045e, kIOHIDProductIDKey: 0x028e] as CFDictionary)
+        IOHIDManagerRegisterInputValueCallback(m, { ctx, _, _, v in
+            let e = IOHIDValueGetElement(v)
+            guard IOHIDElementGetUsagePage(e) == UInt32(kHIDPage_Button), IOHIDElementGetUsage(e) == 11, IOHIDValueGetIntegerValue(v) != 0 else { return }
+            let g = Unmanaged<GuideButton>.fromOpaque(ctx!).takeUnretainedValue()
+            guard g.enabled else { return }
+            clawLog("MSI button pressed")
+            DispatchQueue.main.async { g.onPress?() }
+        }, Unmanaged.passUnretained(self).toOpaque())
+        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
+        clawLog(String(format: "MSI button: watching (HID open 0x%08x)", r))
+        manager = m
+    }
+}
+let guideButton = GuideButton()
+
 final class TouchScroll {
     private var tap: CFMachPort?
     private var retry: Timer?
@@ -1084,11 +1118,15 @@ final class App: NSObject, NSApplicationDelegate {
     var mouseItem: NSMenuItem!
     var padItem: NSMenuItem!
     var powerItem: NSMenuItem!
+    var msiItem: NSMenuItem!
+    @objc func toggleMsiButton() { guideButton.enabled.toggle(); msiItem.state = guideButton.enabled ? .on : .off }
     var touchItem: NSMenuItem!
     @objc func toggleTouchScroll() { touchScroll.enabled.toggle(); touchItem.state = touchScroll.enabled ? .on : .off; clawLog("touch scroll: \(touchScroll.enabled ? "on" : "off")") }
     // MARK: power limit (TDP) and speed mode: requests to the root helper clawpower (com.claw.power), which asks
     // HybridPM inside MSI's range and writes what really applies to /var/run/claw/power.status. Cleared at restart.
-    var tdpItems: [NSMenuItem] = [], modeItems: [NSMenuItem] = []
+    var tdpItems: [NSMenuItem] = [], modeItems: [NSMenuItem] = [], chargeItems: [NSMenuItem] = []
+    var chargeChoice = ""
+    static let charges = ["60", "80", "100"]
     var tdpStatus: NSMenuItem!
     var tdpChoice = "default", modeChoice = "auto"
     static let tdpSteps = ["default", "8", "12", "15", "17", "20", "25", "28"]
@@ -1105,7 +1143,13 @@ final class App: NSObject, NSApplicationDelegate {
             let it = mode.addItem(withTitle: t, action: #selector(pickMode(_:)), keyEquivalent: "")
             it.target = self; it.representedObject = k; modeItems.append(it)
         }
+        let charge = NSMenu()
+        for v in App.charges {
+            let it = charge.addItem(withTitle: v == "100" ? "Full (100%)" : "Stop at \(v)% (kinder to the battery)", action: #selector(pickCharge(_:)), keyEquivalent: "")
+            it.target = self; it.representedObject = v; chargeItems.append(it)
+        }
         let a = m.addItem(withTitle: "Power limit (TDP)", action: nil, keyEquivalent: ""); m.setSubmenu(tdp, for: a)
+        let c = m.addItem(withTitle: "Battery charge limit", action: nil, keyEquivalent: ""); m.setSubmenu(charge, for: c)
         let b = m.addItem(withTitle: "Speed mode", action: nil, keyEquivalent: ""); m.setSubmenu(mode, for: b)
         markPower()
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.readPowerStatus() }
@@ -1114,8 +1158,10 @@ final class App: NSObject, NSApplicationDelegate {
     func markPower() {
         for it in tdpItems { it.state = (it.representedObject as? String) == tdpChoice ? .on : .off }
         for it in modeItems { it.state = (it.representedObject as? String) == modeChoice ? .on : .off }
+        for it in chargeItems { it.state = (it.representedObject as? String) == chargeChoice ? .on : .off }
     }
     @objc func pickTdp(_ it: NSMenuItem) { tdpChoice = it.representedObject as? String ?? "default"; sendPower("pl1=\(tdpChoice)") }
+    @objc func pickCharge(_ it: NSMenuItem) { chargeChoice = it.representedObject as? String ?? "100"; sendPower("charge=\(chargeChoice)") }
     @objc func pickMode(_ it: NSMenuItem) { modeChoice = it.representedObject as? String ?? "auto"; sendPower("mode=\(modeChoice)") }
     /// only the value that changed: the helper keeps the other one (and says what it holds in its status)
     func sendPower(_ line: String) {
@@ -1137,6 +1183,7 @@ final class App: NSObject, NSApplicationDelegate {
         // what the helper holds (after a restart of this app, the menu shows the helper's choice, not its own default)
         if let c = kv["chosen_pl1"], App.tdpSteps.contains(c), c != tdpChoice { tdpChoice = c; markPower() }
         if let c = kv["chosen_mode"], App.modes.contains(where: { $0.0 == c }), c != modeChoice { modeChoice = c; markPower() }
+        if let c = kv["charge"], c != chargeChoice { chargeChoice = c; markPower() }
         var t = "Power limit now: " + (kv["pl1_now"].map { "\($0) W" } ?? "?")
         if let b = kv["pl2_now"], b != kv["pl1_now"] { t += ", short bursts up to \(b) W" }
         if kv["msr_lock"] == "1" { t += " (locked by the firmware)" }
@@ -1197,6 +1244,13 @@ final class App: NSObject, NSApplicationDelegate {
         powerKey.start()
         m.addItem(withTitle: "Quick settings: screen, power, controller and lights…", action: #selector(showControls), keyEquivalent: "").target = self
         buildPowerMenu(m)
+        msiItem = m.addItem(withTitle: "MSI button opens quick settings", action: #selector(toggleMsiButton), keyEquivalent: "")
+        msiItem.target = self; msiItem.state = guideButton.enabled ? .on : .off
+        guideButton.onPress = { [weak self] in
+            guard let self = self else { return }
+            if self.controls.window.isVisible { self.controls.window.orderOut(nil) } else { self.showControls() }
+        }
+        guideButton.start()
         m.addItem(.separator())
         m.addItem(withTitle: "Typing permission (Accessibility)…", action: #selector(openAccessibility), keyEquivalent: "").target = self
         m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")

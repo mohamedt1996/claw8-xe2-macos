@@ -759,3 +759,85 @@ void ClawPadAux::stop(IOService *provider)
 	teardown();
 	IOService::stop(provider);
 }
+
+// ---------------------------------------------------------------------------------------------- ClawCharge
+#include <IOKit/acpi/IOACPIPlatformDevice.h>
+#include <IOKit/IOUserClient.h>
+
+OSDefineMetaClassAndStructors(ClawCharge, IOService)
+
+static const uint8_t kMsiWmiGuid[16] = { 0x6A, 0x0F, 0xBC, 0xAB, 0xA1, 0x8E, 0xD1, 0x11, 0x00, 0xA0, 0xC9, 0x06, 0x29, 0x10, 0x00, 0x00 };
+static constexpr uint8_t kChargeAddr = 0xD7;
+static constexpr uint32_t kGetData = 0x1B, kSetData = 0x1C;
+
+IOService *ClawCharge::probe(IOService *provider, SInt32 *score)
+{
+	IOACPIPlatformDevice *dev = OSDynamicCast(IOACPIPlatformDevice, provider);
+	if (!dev || dev->validateObject("WMAM") != kIOReturnSuccess)
+		return nullptr;
+	OSObject *wdg = nullptr;   // only the MSI interface (other WMI devices of the Claw have no WMAM, or another GUID)
+	if (dev->evaluateObject("_WDG", &wdg) != kIOReturnSuccess || !wdg)
+		return nullptr;
+	OSData *d = OSDynamicCast(OSData, wdg);
+	bool msi = d && d->getLength() >= 16 && !memcmp(d->getBytesNoCopy(), kMsiWmiGuid, 16);
+	wdg->release();
+	return msi ? IOService::probe(provider, score) : nullptr;
+}
+
+IOReturn ClawCharge::wmam(uint32_t method, uint8_t addr, uint8_t value, uint8_t *out)
+{
+	uint8_t in[32] = { addr, value };
+	OSNumber *a0 = OSNumber::withNumber(0ULL, 32), *a1 = OSNumber::withNumber(method, 32);
+	OSData *a2 = OSData::withBytes(in, sizeof in);
+	OSObject *args[3] = { a0, a1, a2 }, *res = nullptr;
+	IOReturn r = (a0 && a1 && a2) ? fAcpi->evaluateObject("WMAM", &res, args, 3) : kIOReturnNoMemory;
+	if (a0) a0->release(); if (a1) a1->release(); if (a2) a2->release();
+	if (r == kIOReturnSuccess) {
+		OSData *rd = OSDynamicCast(OSData, res);
+		if (!rd || rd->getLength() < 2) r = kIOReturnUnderrun;
+		else if (out) *out = ((const uint8_t *)rd->getBytesNoCopy())[1];
+	}
+	if (res) res->release();
+	return r;
+}
+
+void ClawCharge::publish()
+{
+	uint8_t v = 0;
+	IOReturn r = wmam(kGetData, kChargeAddr, 0, &v);
+	setProperty("ClawChargeRead", (uint64_t)r, 32);
+	if (r == kIOReturnSuccess) {
+		setProperty("ClawChargeLimit", (uint64_t)(v & 0x7F), 32);
+		setProperty("ClawChargeLimitOn", (v & 0x80) ? kOSBooleanTrue : kOSBooleanFalse);
+	}
+}
+
+bool ClawCharge::start(IOService *provider)
+{
+	if (!IOService::start(provider))
+		return false;
+	fAcpi = OSDynamicCast(IOACPIPlatformDevice, provider);
+	if (!fAcpi)
+		return false;
+	publish();
+	registerService();
+	IOLog("ClawCharge: MSI WMI found; charge limit %u\n", getProperty("ClawChargeLimit") ? ((OSNumber *)getProperty("ClawChargeLimit"))->unsigned32BitValue() : 0);
+	return true;
+}
+
+IOReturn ClawCharge::setProperties(OSObject *properties)
+{
+	OSDictionary *d = OSDynamicCast(OSDictionary, properties);
+	OSNumber *n = d ? OSDynamicCast(OSNumber, d->getObject("ClawChargeLimit")) : nullptr;
+	if (!n)
+		return kIOReturnUnsupported;
+	if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
+		return kIOReturnNotPrivileged;
+	uint32_t v = n->unsigned32BitValue();
+	if (v != 60 && v != 80 && v != 100)
+		return kIOReturnBadArgument;
+	IOReturn r = wmam(kSetData, kChargeAddr, (uint8_t)(v | 0x80), nullptr);
+	setProperty("ClawChargeWrite", (uint64_t)r, 32);
+	publish();
+	return r;
+}

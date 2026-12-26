@@ -157,3 +157,18 @@ public:
 	bool willTerminate(IOService *provider, IOOptionBits options) override;
 	bool didTerminate(IOService *provider, IOOptionBits options, bool *defer) override;
 };
+
+// The Claw's battery charge limit, the one MSI Center sets in Windows: the MSI WMI device (PNP0C14 with the
+// ABBC0F6A-8EA1-11D1-00A0-C90629100000 interface) writes EC byte 0xD7 = limit | 0x80 through its own WMAM method
+// (method 0x1C, as Linux's msi-wmi-platform does for "charge_control_end_threshold"). Only this: 60, 80 or 100 %,
+// set by root through the ClawChargeLimit property; no other EC access. The EC keeps it (as it does Windows' value).
+class ClawCharge : public IOService {
+	OSDeclareDefaultStructors(ClawCharge)
+	class IOACPIPlatformDevice *fAcpi = nullptr;
+	IOReturn wmam(uint32_t method, uint8_t addr, uint8_t value, uint8_t *out);
+	void publish();
+public:
+	IOService *probe(IOService *provider, SInt32 *score) override;
+	bool start(IOService *provider) override;
+	IOReturn setProperties(OSObject *properties) override;
+};

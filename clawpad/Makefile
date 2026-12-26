@@ -43,4 +43,4 @@ build/clawbright: tool/clawbright.c
 
 build/clawpower: tool/clawpower.c
 	@mkdir -p build
-	clang -arch x86_64 -mmacosx-version-min=11.0 -O2 -Wall -Wextra $< -o $@
+	clang -arch x86_64 -mmacosx-version-min=12.0 -O2 -Wall -Wextra $< -o $@ -framework IOKit -framework CoreFoundation
