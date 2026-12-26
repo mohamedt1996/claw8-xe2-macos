@@ -551,7 +551,9 @@ jobs:
           echo | "$A" --cli-check "$F" | grep -q "installed: ${GITHUB_SHA::7}  latest: ${GITHUB_SHA::7}  needs Windows: no"
           chk cmp "$D/claw-gfx/claw-wujie-gfx.sh" wujie-lnl/claw-wujie-gfx.sh
           # equals ClawMacSetup's Apply on the same drive (modes apart: his is accel, the Windows test display)
-          python3 tools/drive-diff.py --loose-mode "$D" "$T/ut/upgraded" CLAW-REPORT.txt CLAW-CHECK.txt smbios.txt \
+          # allowed: claw-build.txt (the Windows test runs the script without ClawMacSetup's build name; checked above),
+          # tools/macserial (Apply's, for New serial; the c8719ac test drive predates it, his drive has it from f753461)
+          python3 tools/drive-diff.py --loose-mode "$D" "$T/ut/upgraded" CLAW-REPORT.txt CLAW-CHECK.txt smbios.txt claw-build.txt tools/macserial \
             'EFI/OC/config.plist.bak-*' 'efi-backups/*' 'reports/*'
           # the drive's own Claw Update (now on CLAWMAC) finds the update in Downloads, and a second run changes nothing
           mkdir -p "$HOME/Downloads"; cp "$T/mu/ClawMac-update.zip" "$HOME/Downloads/"
