@@ -937,7 +937,7 @@ sdcard() {   # on|off|status
 # Fingerprint (test): NativeTouchID (lzhoang2801, BSD-3) built without its lock-screen keybag cache, so nothing made
 # from the Mac password is kept; Touch ID for sudo (separate switch), saved passwords and passkeys. The kext goes on the
 # EFI after Lilu (backup first), the daemon to the same places as upstream. "off" takes out all of it: kext, Kernel >
-# Add entry, daemon, ntidctl, its state folder and our sudo_local; off also clears the fingers added in macOS (Windows Hello's stay).
+# Add entry, daemon, ntidctl, its state folder and our sudo_local; off first clears the fingers added in macOS (only those: NativeTouchID's own tag).
 FP_SRC() { echo "$CLAWMAC_ROOT/claw-gfx/fingerprint"; }
 FP_STAMP=/usr/local/share/claw/fingerprint-on
 FP_SUDO=/usr/local/share/claw/fingerprint-sudo-local
@@ -977,7 +977,8 @@ fp_efi() {   # add|remove
 	fi
 	if [ $1 = add ] && { [ ! -f "$MNT/EFI/$OCN/Kexts/NativeTouchID.kext/Contents/Info.plist" ] || [ ! -f "$MNT/EFI/$OCN/Kexts/NativeTouchID.kext/Contents/MacOS/NativeTouchID" ] \
 		|| ! plutil -lint "$(CFG)" >/dev/null; }; then
-		rm -rf "$MNT/EFI/$OCN/Kexts/NativeTouchID.kext"; cp "$bk/EFI/$OCN/config.plist" "$(CFG)"; efi_unmount; die "EFI check failed: put back as before"
+		rm -rf "$MNT/EFI/$OCN/Kexts/NativeTouchID.kext"; cp "$bk/EFI/$OCN/config.plist" "$(CFG)"
+		cp "$bk/EFI/$OCN/ClawModes.txt" "$MNT/EFI/$OCN/ClawModes.txt" 2>/dev/null; efi_unmount; die "EFI check failed: put back as before"
 	fi
 	efi_unmount
 }
@@ -1018,19 +1019,28 @@ fingerprint() {   # on|off|sudo-on|sudo-off|status
 		launchctl bootstrap system /Library/LaunchDaemons/$FP_LABEL.plist 2>/dev/null || true
 		mkdir -p "$(dirname $FP_STAMP)"; touch $FP_STAMP
 		ok "fingerprint (test) on: restart, then System Settings > Touch ID & Password > Add Fingerprint"
-		echo "The lock screen keeps asking for your password: this build keeps nothing made from it.";;
+		echo "The lock screen keeps asking for your password: this build keeps nothing made from it."
+		echo "The reader gets its settings for each session; if it refuses that, they are stored on it (ntidd's log says which). The effect on Windows Hello is untested on this Claw.";;
 	off)
 		fp_sudo off
-		# the prints macOS added (tagged by NativeTouchID) come off the reader; Windows Hello's stay
-		if [ -x /usr/local/bin/ntidctl ] && launchctl print system/$FP_LABEL >/dev/null 2>&1; then
-			r=$(tmo 15 /usr/local/bin/ntidctl clear 2>&1 | head -3); ok "macOS fingerprints: ${r:-no answer from ntidd}"
+		# the prints macOS added (tagged by NativeTouchID) come off the reader first; ntidd is started for it if it isn't
+		# running. If that fails, everything stays as it is and off stops here, so they can still be cleared.
+		if [ -f $FP_STAMP ] || [ -x /usr/local/libexec/ntidd ]; then
+			if ! launchctl print system/$FP_LABEL >/dev/null 2>&1 && [ -f /Library/LaunchDaemons/$FP_LABEL.plist ]; then
+				launchctl bootstrap system /Library/LaunchDaemons/$FP_LABEL.plist 2>/dev/null; sleep 3
+			fi
+			r=""; [ -x /usr/local/bin/ntidctl ] && r=$(tmo 20 /usr/local/bin/ntidctl clear 2>&1 | head -3)
+			if [[ "$r" == ok:* ]]; then ok "macOS fingerprints cleared from the reader"
+			elif [ -z "${CLAW_FP_FORCE_OFF:-}" ]; then
+				die "the fingers added in macOS couldn't be cleared from the reader (${r:-ntidd did not answer}), so nothing was removed. Restart and turn it off again; or, to remove it anyway (those fingers stay on the reader, unused, until the fingerprint is turned on and off again): sudo CLAW_FP_FORCE_OFF=1 bash claw-wujie-gfx.sh fingerprint off"
+			else warn "fingers added in macOS left on the reader (${r:-ntidd did not answer}); removing the rest as asked"; fi
 		fi
 		launchctl bootout system/$FP_LABEL 2>/dev/null || true
 		rm -f /Library/LaunchDaemons/$FP_LABEL.plist /usr/local/libexec/ntidd /usr/local/bin/ntidctl /var/run/ntid.sock /var/log/ntidd.log
 		rm -rf /var/db/NativeTouchID
 		fp_efi remove
 		rm -f $FP_STAMP
-		ok "fingerprint (test) off: restart to unload it. Windows Hello's prints are untouched";;
+		ok "fingerprint (test) off: restart to unload it. Nothing here deletes Windows Hello's prints";;
 	sudo-on) [ -f $FP_STAMP ] || die "turn the fingerprint on first"; fp_sudo on;;
 	sudo-off) fp_sudo off;;
 	*) die "fingerprint on|off|sudo-on|sudo-off|status";;

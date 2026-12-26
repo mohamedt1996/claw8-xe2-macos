@@ -654,7 +654,9 @@ jobs:
           chk grep -q '^kext.NativeTouchID.kext=display,accel' "$M"
           chk test -x /usr/local/libexec/ntidd; chk test -f /usr/local/share/claw/fingerprint-on
           echo | "$A" --cli-fingerprint sudo-on > /dev/null; chk grep -q pam_tid.so /etc/pam.d/sudo_local
-          echo | "$A" --cli-fingerprint off | tee "$T/fp2.log"
+          if ! echo | "$A" --cli-fingerprint off > "$T/fp2.log" 2>&1; then cat "$T/fp2.log"   # no reader here: off refuses until forced
+            chk grep -q "couldn't be cleared" "$T/fp2.log"; chk test -f /usr/local/share/claw/fingerprint-on
+            sudo env CLAW_CLAWMAC="$D" CLAW_FP_FORCE_OFF=1 bash "$D/claw-gfx/claw-wujie-gfx.sh" fingerprint off | tee -a "$T/fp2.log"; fi
           for f in /usr/local/libexec/ntidd /usr/local/bin/ntidctl /Library/LaunchDaemons/com.lzhoang2801.ntidd.plist /var/db/NativeTouchID \
                    /etc/pam.d/sudo_local /usr/local/share/claw/fingerprint-on /usr/local/share/claw/fingerprint-sudo-local \
                    "$D/EFI/OC/Kexts/NativeTouchID.kext"; do chk test ! -e "$f"; done

@@ -29,3 +29,35 @@ t = t.replace(old, '    if (tool == "reset") {\n'
                    '    if (false) {   // the original reset, unreachable\n', 1)
 open(g, "w").write(t)
 print("patched", g)
+
+# The reader's settings block: upstream (like libfprint's goodixmoc) sends it with "write to flash" at every open,
+# so it stays on the reader that Windows uses too. This build sends it session-only first (sub-command 0x00, not
+# stored) and stores it only if the reader refuses that, logging which one happened.
+t = open(g).read()
+old = ('    std::vector<uint8_t> cfgBody;\n'
+       '    if (!sendCommand(\n'
+       '            kCmdUpdateConfig, kSubWriteConfigFlash, sensorCfg_, sizeof(sensorCfg_), cfgBody, false, 0, errorOut)) {\n'
+       '        usb_.close();\n'
+       '        return false;\n'
+       '    }\n')
+assert t.count(old) == 1, "config write not found: upstream changed, check the patch"
+new = ('    std::vector<uint8_t> cfgBody;\n'
+       '    std::string cfgErr;\n'
+       '    // Claw build: the settings for this session only first (not stored on the reader); stored only if refused\n'
+       '    if (sendCommand(kCmdUpdateConfig, 0x00U, sensorCfg_, sizeof(sensorCfg_), cfgBody, false, 0, &cfgErr) &&\n'
+       '        !cfgBody.empty() && cfgBody[0] < kGxFailed) {\n'
+       '        logMsg("Claw build: sensor settings for this session only (not stored on the reader)");\n'
+       '    } else {\n'
+       '        logMsg("Claw build: session-only settings refused (%s, 0x%02x): storing them on the reader",\n'
+       '               cfgErr.c_str(), cfgBody.empty() ? 0xFFU : cfgBody[0]);\n'
+       '        cfgBody.clear();\n'
+       '        usb_.clearStalls();\n'
+       '        if (!sendCommand(\n'
+       '                kCmdUpdateConfig, kSubWriteConfigFlash, sensorCfg_, sizeof(sensorCfg_), cfgBody, false, 0, errorOut)) {\n'
+       '            usb_.close();\n'
+       '            return false;\n'
+       '        }\n'
+       '    }\n')
+t = t.replace(old, new, 1)
+open(g, "w").write(t)
+print("patched config write", g)

@@ -12,6 +12,12 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+      - name: Reference, libfprint's goodixmoc settings write (read only)
+        run: |
+          curl -fsSL --retry 3 https://gitlab.freedesktop.org/libfprint/libfprint/-/raw/master/libfprint/drivers/goodixmoc/goodix_proto.h -o proto.h || true
+          curl -fsSL --retry 3 https://gitlab.freedesktop.org/libfprint/libfprint/-/raw/master/libfprint/drivers/goodixmoc/goodix.c -o goodix.c || true
+          grep -n "CFG_TO_FLASH\|UPDATE_CONFIG" proto.h goodix.c || echo "(libfprint not reachable)"
+          grep -n -B4 -A8 "MOC_CMD0_UPDATE_CONFIG" goodix.c | head -40 || true
       - name: Build and check
         run: |
           set -euo pipefail
@@ -55,7 +61,11 @@ jobs:
           chk grep -q 'keeps nothing made from it' on.log
           $G fingerprint sudo-on; chk grep -q pam_tid.so /etc/pam.d/sudo_local
           $G fingerprint status || true
-          $G fingerprint off | tee off.log
+          # off: the fingers added in macOS come off the reader first; with no reader here ntidd can't clear, so off
+          # must refuse and change nothing, then go on only when forced
+          if $G fingerprint off > off0.log 2>&1; then cat off0.log; grep -q 'cleared from the reader' off0.log || { echo "::error::off went on without clearing"; exit 1; }
+          else cat off0.log; chk grep -q "couldn't be cleared" off0.log; chk test -x /usr/local/libexec/ntidd; chk test -f "$D/EFI/OC/Kexts/NativeTouchID.kext/Contents/MacOS/NativeTouchID"
+            sudo env CLAW_CLAWMAC=$D CLAW_EFI_DIR=$D CLAW_FP_FORCE_OFF=1 bash $D/claw-gfx/claw-wujie-gfx.sh fingerprint off | tee off.log; fi
           for f in /usr/local/libexec/ntidd /usr/local/bin/ntidctl /Library/LaunchDaemons/com.lzhoang2801.ntidd.plist /var/db/NativeTouchID \
                    /etc/pam.d/sudo_local /usr/local/share/claw/fingerprint-on /usr/local/share/claw/fingerprint-sudo-local \
                    "$D/EFI/OC/Kexts/NativeTouchID.kext"; do chk test ! -e "$f"; done
