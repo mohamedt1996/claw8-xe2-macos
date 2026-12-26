@@ -890,6 +890,57 @@ final class GuideButton {
 }
 let guideButton = GuideButton()
 
+/// M1 and M2, the back buttons. Nobody knows yet what (if anything) they send to macOS without a mapping written
+/// inside the controller, so this learns it: "Set up M1 and M2" waits for a press of each and keeps whatever HID input
+/// arrives from the controller (page and usage), and nothing is written to the controller. Then a double press of M1
+/// switches between mouse and gamepad, and one press of M2 shows or hides the keyboard, in either controller mode.
+final class BackButtons {
+    struct Key: Equatable { let page: UInt32; let usage: UInt32
+        var text: String { String(format: "%04x:%04x", page, usage) }
+        init(page: UInt32, usage: UInt32) { self.page = page; self.usage = usage }
+        init?(_ t: String?) { let p = (t ?? "").split(separator: ":"); guard p.count == 2, let a = UInt32(p[0], radix: 16), let b = UInt32(p[1], radix: 16) else { return nil }; page = a; usage = b }
+    }
+    private var manager: IOHIDManager?
+    var m1: Key? { get { Key(UserDefaults.standard.string(forKey: "m1Key")) } set { UserDefaults.standard.set(newValue?.text, forKey: "m1Key") } }
+    var m2: Key? { get { Key(UserDefaults.standard.string(forKey: "m2Key")) } set { UserDefaults.standard.set(newValue?.text, forKey: "m2Key") } }
+    var learning: ((Key) -> Void)?
+    var onM1Double: (() -> Void)?, onM2: (() -> Void)?
+    private var lastM1 = Date.distantPast
+    private var logged = Set<String>()
+    // the stick and trigger axes and the face buttons the pad already has never count as M1 or M2
+    static func ordinary(_ k: Key) -> Bool {
+        if k.page == UInt32(kHIDPage_GenericDesktop) && (0x30...0x39).contains(Int(k.usage)) { return true }
+        if k.page == UInt32(kHIDPage_Button) && k.usage <= 11 { return true }
+        return false
+    }
+    func start() {
+        guard manager == nil else { return }
+        let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        IOHIDManagerSetDeviceMatchingMultiple(m, [[kIOHIDVendorIDKey: 0x045e, kIOHIDProductIDKey: 0x028e],
+                                                  [kIOHIDVendorIDKey: 0x0db0]] as CFArray)   // ClawPad, and MSI's own interfaces
+        IOHIDManagerRegisterInputValueCallback(m, { ctx, _, _, v in
+            let e = IOHIDValueGetElement(v)
+            let k = BackButtons.Key(page: IOHIDElementGetUsagePage(e), usage: IOHIDElementGetUsage(e))
+            guard IOHIDValueGetIntegerValue(v) != 0, k.usage != 0, k.usage != 0xFFFFFFFF, !BackButtons.ordinary(k) else { return }
+            let me = Unmanaged<BackButtons>.fromOpaque(ctx!).takeUnretainedValue()
+            DispatchQueue.main.async { me.pressed(k) }
+        }, Unmanaged.passUnretained(self).toOpaque())
+        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
+        clawLog(String(format: "back buttons: watching (HID open 0x%08x), M1 %@, M2 %@", r, m1?.text ?? "not set", m2?.text ?? "not set"))
+        manager = m
+    }
+    func pressed(_ k: Key) {
+        if logged.count < 40, logged.insert(k.text).inserted { clawLog("back buttons: input \(k.text)") }   // for the USB report
+        if let l = learning { learning = nil; l(k); return }
+        if k == m1 {
+            let now = Date()
+            if now.timeIntervalSince(lastM1) < 0.45 { lastM1 = .distantPast; clawLog("M1 double press"); onM1Double?() } else { lastM1 = now }
+        } else if k == m2 { clawLog("M2 press"); onM2?() }
+    }
+}
+let backButtons = BackButtons()
+
 final class TouchScroll {
     private var tap: CFMachPort?
     private var retry: Timer?
@@ -1119,6 +1170,34 @@ final class App: NSObject, NSApplicationDelegate {
     var padItem: NSMenuItem!
     var powerItem: NSMenuItem!
     var msiItem: NSMenuItem!
+    @objc func learnBackButtons() {
+        let a = NSAlert(); a.messageText = "Press M1 (left back button) now"
+        a.informativeText = "Waiting 10 seconds. Nothing is written to the controller."
+        a.addButton(withTitle: "Cancel")
+        var got: [BackButtons.Key] = []
+        func finish(_ text: String) { NSApp.abortModal(); a.window.orderOut(nil); alert("M1 and M2", text) }
+        func waitFor(_ name: String) {
+            backButtons.learning = { k in
+                if got.contains(k) { return }
+                got.append(k)
+                if got.count == 1 { a.messageText = "Now press M2 (right back button)"; waitFor("M2") }
+                else {
+                    backButtons.m1 = got[0]; backButtons.m2 = got[1]
+                    clawLog("back buttons: M1 = \(got[0].text), M2 = \(got[1].text)")
+                    finish("Done. Press M1 twice to switch between mouse and gamepad, and M2 once to show or hide the keyboard.")
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+                guard got.count < (name == "M1" ? 1 : 2), backButtons.learning != nil else { return }
+                backButtons.learning = nil
+                clawLog("back buttons: nothing from \(name) in 10 s")
+                finish("macOS received nothing from \(name). It probably needs a mapping set inside the controller first, which isn't done without your OK. Nothing was changed.")
+            }
+        }
+        waitFor("M1")
+        NSApp.activate(ignoringOtherApps: true)
+        if a.runModal() == .alertFirstButtonReturn { backButtons.learning = nil }
+    }
     @objc func toggleMsiButton() { guideButton.enabled.toggle(); msiItem.state = guideButton.enabled ? .on : .off }
     var touchItem: NSMenuItem!
     @objc func toggleTouchScroll() { touchScroll.enabled.toggle(); touchItem.state = touchScroll.enabled ? .on : .off; clawLog("touch scroll: \(touchScroll.enabled ? "on" : "off")") }
@@ -1251,6 +1330,13 @@ final class App: NSObject, NSApplicationDelegate {
             if self.controls.window.isVisible { self.controls.window.orderOut(nil) } else { self.showControls() }
         }
         guideButton.start()
+        m.addItem(withTitle: "Set up M1 and M2 (back buttons)…", action: #selector(learnBackButtons), keyEquivalent: "").target = self
+        backButtons.onM1Double = { [weak self] in
+            guard let self = self else { return }
+            if self.stickMouseOn { self.padGamepad() } else { self.padDesktop() }
+        }
+        backButtons.onM2 = { [weak self] in self?.toggleFromKey() }
+        backButtons.start()
         m.addItem(.separator())
         m.addItem(withTitle: "Typing permission (Accessibility)…", action: #selector(openAccessibility), keyEquivalent: "").target = self
         m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
