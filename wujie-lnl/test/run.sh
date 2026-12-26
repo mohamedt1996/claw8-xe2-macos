@@ -32,6 +32,8 @@ import os, plistlib, sys
 c = plistlib.load(open(sys.argv[1], "rb")); oc = sys.argv[2]
 add = {e["Path"]: e["Enabled"] for e in c["ACPI"]["Add"]}
 assert add.get("SSDT-PTSWAK.aml") and [p for p in c["ACPI"]["Patch"] if p["Find"] == b"_PTS\x01" and p["Replace"] == b"ZPTS\x01"]
+assert add.get("SSDT-GPRW.aml") and [p for p in c["ACPI"]["Patch"] if p["Find"] == b"GPRW\x02" and p["Replace"] == b"XPRW\x02"]
+assert os.path.isfile(os.path.join(oc, "ACPI/SSDT-GPRW.aml"))
 assert add.get("APIC-Type0.aml") and "SSDT-USBX.aml" in add and "SSDT-EC-USBX.aml" not in add, add
 assert not any(p in add for p in ("SSDT-HECR2.aml", "SSDT-LIDW6.aml", "SSDT-ECW4.aml")), add
 hid = [p for p in c["ACPI"]["Patch"] if "Hide processor" in p["Comment"]]
@@ -108,6 +110,7 @@ md = dict(l.split("=", 1) for l in open(os.path.join(oc, "ClawModes.txt")) if "=
 assert "-intelxefb_pipeb" not in md["accel"].split() and "-intelxefb_pipeb" in md["display"].split(), md
 assert [e for e in c["ACPI"]["Add"] if e["Path"] == "SSDT-PTSWAK.aml"] and os.path.isfile(os.path.join(oc, "ACPI/SSDT-PTSWAK.aml"))
 assert len([p for p in c["ACPI"]["Patch"] if p["Find"] == b"_PTS\x01"]) == 1
+assert len([p for p in c["ACPI"]["Patch"] if p["Find"] == b"GPRW\x02"]) == 1 and os.path.isfile(os.path.join(oc, "ACPI/SSDT-GPRW.aml"))
 print("ok    update of a made drive: both Wi-Fi builds by kernel, HoRNDIS in the installer, mode and Wi-Fi options kept, USB map added (off), accel without pipe B, shutdown fix")
 PY
 # USB map: off on a new drive; the ClawModes line turns it on in every mode

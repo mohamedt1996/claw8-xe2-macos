@@ -11,6 +11,11 @@ out=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/usb-report.txt
 	echo; echo "== controller drivers"; ioreg -lw0 -r -c AppleUSBXHCI 2>/dev/null | grep -E '^\+-o|"IOClass"|"UsbConnector"|"port"|"kUSBSleepPortCurrentLimit"|"IOPowerManagement"' | head -120
 	echo; echo "== ports (IOService plane) and what is on them"; ioreg -r -c AppleUSBHostPort -d 2 -lw0 2>/dev/null | grep -E '\+-o|"UsbConnector"|"port" =|"USB Product Name"|"idVendor"|"idProduct"' | head -250
 	echo; echo "== USB devices"; ioreg -p IOUSB -lw0 2>/dev/null | grep -E '\+-o|"USB Product Name"|"idVendor"|"idProduct"' | head -120
+	echo; echo "== shutdown fix: ACPI tables macOS got (yes = in place)"
+	A=$(ioreg -lw0 -c AppleACPIPlatformExpert 2>/dev/null | grep '"ACPI Tables"' | tr 'A-F' 'a-f')
+	for x in "SSDT-PTSWAK:50545357414b" "_PTS renamed to ZPTS:5a50545301" "SSDT-GPRW:434c415700004750525700000000" "GPRW renamed to XPRW:5850525702"; do
+		case "$A" in *"${x##*:}"*) echo "  ${x%%:*}: yes";; *) echo "  ${x%%:*}: no";; esac; done
+	echo "-- previous shutdown cause (5 = normal Shut down)"; log show --last 3d --style compact --predicate 'eventMessage CONTAINS "Previous shutdown cause"' 2>/dev/null | tail -5
 	echo; echo "== kernel log (USB)"; log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "usb" OR eventMessage CONTAINS[c] "xhci"' 2>/dev/null | tail -200
 } > "$out" 2>&1
 echo "USB report saved to $out"

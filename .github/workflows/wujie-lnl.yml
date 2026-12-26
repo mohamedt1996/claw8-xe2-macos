@@ -40,6 +40,7 @@ jobs:
           set -eu
           t=$(mktemp -d); cp wujie-lnl/acpi/SSDT-USBX.dsl "$t/"; (cd "$t" && iasl -ve SSDT-USBX.dsl >/dev/null)
           cmp "$t/SSDT-USBX.aml" wujie-lnl/acpi/SSDT-USBX.aml
+          cp wujie-lnl/acpi/SSDT-GPRW.dsl "$t/"; (cd "$t" && iasl -ve SSDT-GPRW.dsl >/dev/null); cmp "$t/SSDT-GPRW.aml" wujie-lnl/acpi/SSDT-GPRW.aml
       - name: Adapter self-test (synthetic Claw ACPI dump) + ocvalidate per mode
         run: bash wujie-lnl/test/run.sh dl/wujie dl/oc/Utilities/ocvalidate/ocvalidate.linux
       - name: Script syntax
@@ -252,6 +253,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'ClawUSBMap.kext not enabled after USBToolBox in config.plist' }
           if (-not (Test-Path "${c}:\EFI\BOOT\BOOTx64.efi")) { throw 'boot file gone after the update' }
           if (-not (Test-Path "${c}:\EFI\OC\ACPI\SSDT-PTSWAK.aml") -or $cfg -notmatch 'SSDT-PTSWAK') { throw 'no shutdown fix (SSDT-PTSWAK) on the drive' }
+          if (-not (Test-Path "${c}:\EFI\OC\ACPI\SSDT-GPRW.aml") -or $cfg -notmatch 'SSDT-GPRW' -or $cfg -notmatch 'GPRW to XPRW' -or $cfg -notmatch '_PTS to ZPTS') { throw 'shutdown fix incomplete on the drive (SSDT-GPRW or a rename missing)' }
           if ((Get-Content "${c}:\EFI\OC\ClawModes.txt") -match '^accel=.*-intelxefb_pipeb') { throw 'accel mode still has -intelxefb_pipeb' }
           foreach ($f in 'claw-gfx\clawpad', 'claw-gfx\ClawKeyboard.app\Contents\MacOS\ClawKeyboard', 'EFI\OC\Kexts\ClawPad.kext\Contents\MacOS\ClawPad') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
           foreach ($f in 'install-macos.command', 'i', 'Install macOS.terminal', 'wifi-report.command', 'usb-report.command', 'USB report.terminal', 'Claw Sound.command', 'Claw Sound back.command', 'New serial.command', 'tools\macserial', 'finish-setup.command', 'Finish setup.terminal', 'login-keyboard.command', 'Login keyboard.terminal', 'graphics-report.command', 'Graphics report.terminal', 'Controller mouse.command', 'Controller gamepad.command', 'claw-build.txt') { if (-not (Test-Path "${c}:\$f")) { throw "missing ${c}:\$f" } }
