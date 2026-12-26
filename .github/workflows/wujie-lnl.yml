@@ -570,6 +570,22 @@ jobs:
           # undo puts the newest backup back
           CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$D/Claw Update undo.command"
           chk diff -r "$T/after1/EFI" "$D/EFI"
+          # AirDrop switch (app): only -itlawdl in the extra line and boot-args; mode, Accel result, serials stay;
+          # Undo still means the last update (skips the AirDrop backup); off gives back the same EFI
+          ditto "$D/EFI" "$T/ad0"; sn0=$(plutil -extract PlatformInfo.Generic.SystemSerialNumber raw "$D/EFI/OC/config.plist")
+          echo | "$A" --cli-airdrop on | tee "$T/ad1.log"; chk grep -q 'AirDrop option on (mode accel kept)' "$T/ad1.log"
+          chk test "$(ba "$D")" = "$ba0 -itlawdl"
+          chk grep -q -- '-itlawdl' <(sed -n 's/^extra=//p' "$M"); chk test "$(sed -n 's/^ladder=//p' "$M" | tail -1)" = done:1
+          chk test "$(plutil -extract PlatformInfo.Generic.SystemSerialNumber raw "$D/EFI/OC/config.plist")" = "$sn0"
+          chk test -n "$(ls -d "$D"/efi-backups/*-before-airdrop-on/)"
+          echo | "$A" --cli-airdrop on | tee "$T/ad2.log"; chk grep -q 'already on' "$T/ad2.log"
+          if CLAW_CLAWMAC="$T/d2" CLAW_EFI_DIR="$T/d2" bash -c 'echo | "$0" --cli-airdrop on' "$A" > "$T/ad3.log" 2>&1; then echo "::error::AirDrop changed during an Accel test"; exit 1; fi
+          chk grep -q 'Accel test is running' "$T/ad3.log"
+          echo | "$A" --cli-airdrop off | tee "$T/ad4.log"; chk test "$(ba "$D")" = "$ba0"
+          python3 tools/drive-diff.py "$D/EFI" "$T/ad0" 'OC/config.plist.bak-*'
+          b=$(ls -d "$D"/efi-backups/*/ | grep -v -- -before-airdrop- | tail -1); chk test -n "$b"
+          echo | "$A" --cli-airdrop on > /dev/null; CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$D/Claw Update undo.command" | tee "$T/ad5.log"
+          chk grep -q "$(basename "$b")" "$T/ad5.log"; echo | "$A" --cli-airdrop off > /dev/null
           # the tools step the app runs after the drive update (left out above): apps swapped into /Applications,
           # brightness helper and report job installed; a second run finds them up to date; force swaps over them
           sudo env CLAW_CLAWMAC="$D" bash "$D/claw-gfx/claw-wujie-gfx.sh" tools | tee "$T/t1.log"
@@ -583,7 +599,7 @@ jobs:
           chk test ! -e "/Applications/Claw Update.app.old"; chk test ! -e /Applications/ClawKeyboard.app.old
           codesign -d -r- "/Applications/Claw Update.app" 2>&1 | grep -q 'identifier "io.github.mohamedt1996.clawupdate"' || { echo "::error::Claw Update.app signature"; exit 1; }
           sudo launchctl print system/com.claw.brightness | head -12 || true
-          echo "RESULT: Claw Update (app) from f753461's state kept boot-args (accel), ladder=done:1 and serials, backed up the EFI, put the BlazarI Bluetooth driver on, equals Windows Apply apart from the mode, is idempotent, refuses during a test, undo restores"
+          echo "RESULT: Claw Update (app) from f753461's state kept boot-args (accel), ladder=done:1 and serials, backed up the EFI, put the BlazarI Bluetooth driver on, equals Windows Apply apart from the mode, is idempotent, refuses during a test, undo restores; AirDrop switch on/off changes only -itlawdl"
 
   publish:
     needs: [check, kexts, exe, mac-update]

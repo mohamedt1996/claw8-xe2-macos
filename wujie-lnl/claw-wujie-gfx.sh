@@ -34,7 +34,7 @@ CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
-POS=""; case $CMD in apply-update|efi-restore) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
@@ -673,9 +673,43 @@ apply_update() {   # <ClawMac-update folder>
 	ok "drive scripts and tools from build $(cat "$P/claw-build.txt")"
 	efi_unmount
 }
+# AirDrop (experimental in Eric-AirportItlwm: -itlawdl turns on AWDL; BE200 transfers observed upstream, BE201 not
+# confirmed): only the extra= options change, so the same mode, its boot-args otherwise, the Accel result and the
+# serials stay. The EFI is backed up first; "airdrop off" takes the option out again.
+airdrop() {   # on|off|status
+	local want=$1 m ex new w ba0 ba1 st bk
+	efi_mount
+	ex=$(modes_get extra)
+	case $want in
+	status)
+		case " $ex " in *" -itlawdl "*) ok "AirDrop option on in the EFI (-itlawdl)";; *) ok "AirDrop option off in the EFI";; esac
+		case " $(nvram boot-args 2>/dev/null | cut -f2-) " in *" -itlawdl "*) ok "running with -itlawdl";; *) ok "running without -itlawdl";; esac
+		efi_unmount; return 0;;
+	on|off) ;;
+	*) die "airdrop on|off|status";;
+	esac
+	st=$(modes_get ladder); case $st in running*) die "an Accel test is running ($st): let it finish first";; esac
+	m=$(mode_of); case $m in safe|display|accel) ;; *) die "boot-args were edited by hand ($m): not changed";; esac
+	new=""; for w in $ex; do case $w in -itlawdl|-itlawdlcoex) ;; *) new="$new $w";; esac; done
+	[ $want = on ] && new="$new -itlawdl"
+	new=$(echo $new)
+	if [ "$new" = "$(echo $ex)" ]; then ok "AirDrop option already $want"; efi_unmount; return 0; fi
+	bk="$CLAWMAC_ROOT/efi-backups/$(date +%Y%m%d-%H%M%S)-before-airdrop-$want"
+	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" || die "could not back up the EFI: nothing changed"
+	ok "EFI backed up to ${bk#$CLAWMAC_ROOT/}"
+	ba0=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")
+	modes_set extra "$new"
+	set_mode "$m" >/dev/null
+	ba1=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")
+	[ "$(modes_get ladder)" = "$st" ] || warn "Accel test result was '$st', now '$(modes_get ladder)'"
+	ok "AirDrop option $want (mode $m kept); boot-args now: $ba1"
+	echo "Restart the Claw to use it. With AirDrop on, Wi-Fi may slow down or pause; 'airdrop off' (Claw Update) takes it out."
+	efi_unmount
+}
 efi_restore() {   # [backup folder]: the newest efi-backups entry back onto the EFI
 	local bk=${1:-}
-	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | sort | tail -1)
+	# Undo means the last update: the backups taken before an AirDrop switch are left out (that switch undoes itself)
+	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-' | sort | tail -1)
 	[ -d "$bk/EFI/OC" ] || die "no EFI backup in $CLAWMAC_ROOT/efi-backups"
 	efi_mount
 	rm -rf "$MNT/EFI/OC.restoring" "$MNT/EFI/OC.old" && ditto "$bk/EFI/OC" "$MNT/EFI/OC.restoring" && diff -rq "$bk/EFI/OC" "$MNT/EFI/OC.restoring" >/dev/null ||
@@ -717,6 +751,7 @@ ladder) need_root; case ${MODE_ARG:-start} in
 	health) ladder_health;;
 	*) die "ladder start|check|state|health";; esac;;
 apply-update) need_root; apply_update "${POS:?update folder}";;
+airdrop) [ "${POS:-status}" = status ] || need_root; airdrop "${POS:-status}";;
 efi-restore) need_root; efi_restore "$POS";;
 gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist

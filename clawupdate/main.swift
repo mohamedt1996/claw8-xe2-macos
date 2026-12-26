@@ -169,6 +169,15 @@ func installPayload(_ p: String, password: String, log: @escaping (String) -> Vo
 func undoLast(password: String, log: @escaping (String) -> Void) -> Int32 {
     run("/usr/bin/sudo", sudoArgs(undoScript, []), stdin: (password + "\n").data(using: .utf8), onLine: log).0
 }
+/// AirDrop (experimental in the Wi-Fi driver): only the drive's extra boot-args change (-itlawdl); takes effect after a restart.
+func airdropRunning() -> Bool {
+    let out = run("/usr/sbin/nvram", ["boot-args"]).1
+    return out.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).contains("-itlawdl")
+}
+func setAirdrop(_ on: Bool, password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" airdrop \"$1\"", [on ? "on" : "off"]),
+        stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
 func restartNow() { _ = run("/usr/bin/osascript", ["-e", "tell application \"loginwindow\" to «event aevtrrst»"]) }
 
 // MARK: command line (tests): --cli-check FEED.json | --cli-update FEED.json ZIP | --cli-undo; password on stdin
@@ -188,8 +197,11 @@ func cli(_ a: [String]) -> Int32 {
             return installPayload(p, password: pw, log: say)
         case "--cli-undo":
             return undoLast(password: pw, log: say)
+        case "--cli-airdrop":
+            guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-airdrop on|off"); return 2 }
+            return setAirdrop(a[1] == "on", password: pw, log: say)
         default:
-            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo (password on stdin)"); return 2
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off (password on stdin)"); return 2
         }
     } catch {
         print("NOT UPDATED: \(error)"); return 1
@@ -243,7 +255,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!
+    var airdropWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
     var pwPanel: NSView!
     let pwField = NSSecureTextField()
@@ -267,6 +280,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         checkBtn = bigButton("Check again", self, #selector(check))
         restartBtn = bigButton("Restart now", self, #selector(restart), primary: true)
         laterBtn = bigButton("Later", self, #selector(later))
+        airdropBtn = bigButton("AirDrop (test): off", self, #selector(toggleAirdrop))
         let row = NSStackView(views: [undoBtn, checkBtn]); row.distribution = .fillEqually; row.spacing = 16
         restartRow = NSStackView(views: [restartBtn, laterBtn]); restartRow.distribution = .fillEqually; restartRow.spacing = 16; restartRow.isHidden = true
         bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar; bar.isHidden = true
@@ -275,11 +289,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         logView.isEditable = false; logView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.autoresizingMask = [.width]; logView.textColor = .secondaryLabelColor; logView.backgroundColor = NSColor(white: 0.08, alpha: 1)
-        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, restartRow, scroll])
+        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, airdropBtn, restartRow, scroll])
         mainStack.orientation = .vertical; mainStack.alignment = .leading; mainStack.spacing = 18
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(mainStack)
-        for v in [updateBtn!, row, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
+        for v in [updateBtn!, row, airdropBtn!, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
         NSLayoutConstraint.activate([
             mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 36),
             mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -36),
@@ -309,12 +323,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
     func refreshButtons() {
         undoBtn.isEnabled = !busy && hasBackup()
+        let on = airdropWanted ?? airdropRunning()
+        airdropBtn.title = on ? "AirDrop (test): on, tap to turn off" : "AirDrop (test): off, tap to turn on"
+        airdropBtn.isEnabled = !busy && clawmacPresent()
         guard let f = feed else { updateBtn.isEnabled = false; return }
         updateBtn.isEnabled = !busy && clawmacPresent() && !needsWindows(f)
         updateBtn.title = installedBuild() == f.build ? "Install build \(f.build) again" : "Update to build \(f.build)"
@@ -437,6 +454,32 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if rc != 0 { self.fail("Undo did not finish (the reason is below). The drive starts as before."); return }
                 self.setStatus("The EFI is back as it was before the last update. Restart the Claw to use it.", .systemGreen)
                 DispatchQueue.main.async { self.restartRow.isHidden = false }
+                self.setBusy(false)
+            }
+        }
+    }
+    @objc func toggleAirdrop() {
+        guard !busy else { return }
+        let on = !(airdropWanted ?? airdropRunning())
+        let a = NSAlert()
+        a.messageText = on ? "Turn on AirDrop (test)?" : "Turn off AirDrop (test)?"
+        a.informativeText = on
+            ? "AirDrop on this Wi-Fi card is an experiment and may not work. Wi-Fi stays connected but can slow down while a file is sent. If Wi-Fi drops after a transfer, turn Wi-Fi off and on in Control Center. Only one boot option changes; graphics, the Accel result and your serials stay. The EFI is backed up first. It takes effect after a restart. If Wi-Fi stops working, open Claw Update again and turn it off: that needs no internet."
+            : "Wi-Fi goes back to normal after a restart. Only one boot option changes."
+        a.addButton(withTitle: on ? "Turn on" : "Turn off"); a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        askPassword("Your Mac password, to change the boot option") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true); self.setStatus(on ? "Turning AirDrop on…" : "Turning AirDrop off…", .labelColor)
+            DispatchQueue.global().async {
+                let rc = setAirdrop(on, password: pw, log: self.log)
+                if rc != 0 {
+                    self.log("NOT CHANGED: see the reason above")
+                    self.setStatus("AirDrop was not changed (the reason is below). The drive starts as before.", .systemRed)
+                    self.setBusy(false); return
+                }
+                DispatchQueue.main.async { self.airdropWanted = on; self.restartRow.isHidden = false }
+                self.setStatus(on ? "AirDrop is on from the next restart. Turn on Bluetooth and Wi-Fi, then look for AirDrop in the Finder." : "AirDrop is off from the next restart.", .systemGreen)
                 self.setBusy(false)
             }
         }
