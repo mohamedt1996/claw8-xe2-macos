@@ -478,8 +478,19 @@ final class ControlsWindow: NSObject {
             sub.translatesAutoresizingMaskIntoConstraints = false
             sub.widthAnchor.constraint(equalTo: v.widthAnchor, constant: -36).isActive = true
         }
-        window.contentView = v
+        // in a scroll view: at 1280x800 (HiDPI) the whole panel is taller than the screen; show() fits the window to it
+        let clip = FlippedClip(); clip.drawsBackground = false
+        let sv = NSScrollView(); sv.contentView = clip; sv.hasVerticalScroller = true; sv.drawsBackground = false
+        v.translatesAutoresizingMaskIntoConstraints = false
+        sv.documentView = v
+        v.leadingAnchor.constraint(equalTo: clip.leadingAnchor).isActive = true
+        v.trailingAnchor.constraint(equalTo: clip.trailingAnchor).isActive = true
+        v.topAnchor.constraint(equalTo: clip.topAnchor).isActive = true
+        content = v
+        window.contentView = sv
     }
+    private var content: NSView!
+    final class FlippedClip: NSClipView { override var isFlipped: Bool { true } }
 
     func refreshPower() {
         guard let a = app else { return }
@@ -495,7 +506,13 @@ final class ControlsWindow: NSObject {
         refreshMode()
         refreshPower()
         screen.doubleValue = screenBrightness.level * 100
-        window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+        content.layoutSubtreeIfNeeded()
+        let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let want = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 760, height: content.fittingSize.height))
+        let w = min(want.width, vis.width), h = min(want.height, vis.height)
+        window.setFrame(NSRect(x: vis.midX - w / 2, y: vis.maxY - h, width: w, height: h), display: true)
+        (window.contentView as? NSScrollView)?.documentView?.scroll(.zero)
+        NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
     }
     func refreshMode() {
         let on = app?.stickMouseOn ?? false
