@@ -717,6 +717,8 @@ apply_update() {   # <ClawMac-update folder>
 	[ -f "$P/x/clawbright" ] && cp "$P/x/clawbright" "$CLAWMAC_ROOT/claw-gfx/clawbright"
 	[ -f "$P/x/clawpower" ] && cp "$P/x/clawpower" "$CLAWMAC_ROOT/claw-gfx/clawpower"
 	[ -f "$P/x/ClawTrial.efi" ] && cp "$P/x/ClawTrial.efi" "$CLAWMAC_ROOT/claw-gfx/ClawTrial.efi"
+	[ -f "$P/x/clawvt" ] && cp "$P/x/clawvt" "$CLAWMAC_ROOT/claw-gfx/clawvt"
+	[ -d "$P/x/vt-streams" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/vt-streams"; cp -R "$P/x/vt-streams" "$CLAWMAC_ROOT/claw-gfx/vt-streams"; }
 	[ -d "$P/x/ClawKeyboard.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawKeyboard.app"; cp -R "$P/x/ClawKeyboard.app" "$CLAWMAC_ROOT/claw-gfx/"; }
 	[ -d "$P/x/ClawUpdate.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawUpdate.app"; cp -R "$P/x/ClawUpdate.app" "$CLAWMAC_ROOT/claw-gfx/"; }
 	while IFS='|' read -r src dst; do

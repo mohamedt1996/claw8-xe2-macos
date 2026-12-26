@@ -1,0 +1,165 @@
+// clawvt: what VideoToolbox offers on this Mac and what plays, with unprotected test streams only (no DRM involved).
+// 1. every video decoder VideoToolbox lists (codec, name, hardware flag) and VTIsHardwareDecodeSupported per codec;
+// 2. the screen's extended dynamic range (HDR) headroom, which players use to pick HDR variants;
+// 3. each test file decoded straight through a VTDecompressionSession (default choice, then software only);
+// 4. each HLS test stream played through AVPlayer from a local HTTP server, as the TV app plays HLS, counting the
+//    frames it shows; the multi-variant stream switches from its H.264 variant to its HEVC one halfway.
+// Usage: clawvt <folder with the test streams>      (made by make-streams.sh; nothing here is protected content)
+import AppKit
+import AVFoundation
+import CoreMedia
+import Foundation
+import Network
+import VideoToolbox
+
+setvbuf(stdout, nil, _IOLBF, 0)
+func fourcc(_ v: UInt32) -> String {
+    let b = [24, 16, 8, 0].map { UInt8((v >> UInt32($0)) & 0xff) }
+    return String(bytes: b, encoding: .ascii) ?? String(format: "0x%08x", v)
+}
+func code(_ s: String) -> UInt32 { s.utf8.reduce(0) { ($0 << 8) | UInt32($1) } }
+
+// 1. decoders
+print("== VideoToolbox decoders")
+var list: CFArray?
+if VTCopyVideoDecoderList(nil, &list) == noErr, let a = list as? [[String: Any]] {
+    for d in a.sorted(by: { "\($0[kVTVideoDecoderList_CodecType as String] ?? "")" < "\($1[kVTVideoDecoderList_CodecType as String] ?? "")" }) {
+        let ct = (d[kVTVideoDecoderList_CodecType as String] as? NSNumber).map { fourcc($0.uint32Value) } ?? "?"
+        let name = d[kVTVideoDecoderList_DecoderName as String] as? String ?? "?"
+        let id = d[kVTVideoDecoderList_DecoderID as String] as? String ?? "?"
+        var hw = "?"
+        if #available(macOS 11.0, *), let h = d[kVTVideoDecoderList_IsHardwareAccelerated as String] as? Bool { hw = h ? "hardware" : "software" }
+        print("  \(ct)  \(name)  [\(id)]  \(hw)")
+    }
+} else { print("  (no list)") }
+print("== hardware decode reported to apps (VTIsHardwareDecodeSupported)")
+for c in ["avc1", "hvc1", "hev1", "dvh1", "dvhe", "av01", "vp09"] { print("  \(c): \(VTIsHardwareDecodeSupported(code(c)) ? "yes" : "no")") }
+
+// 2. screen
+print("== screens (HDR headroom: 1.0 means no HDR)")
+if NSScreen.screens.isEmpty { print("  (no screen in this session)") }
+for s in NSScreen.screens {
+    print("  \(Int(s.frame.width))x\(Int(s.frame.height)) potential EDR \(s.maximumPotentialExtendedDynamicRangeColorComponentValue), now \(s.maximumExtendedDynamicRangeColorComponentValue)")
+}
+
+guard CommandLine.arguments.count > 1 else { print("usage: clawvt <streams folder>"); exit(0) }
+let dir = URL(fileURLWithPath: CommandLine.arguments[1])
+
+// 3. straight decode
+final class Counter { var ok = 0; var err: OSStatus = 0 }
+func directDecode(_ file: URL, softwareOnly: Bool) -> String {
+    let asset = AVURLAsset(url: file)
+    guard let track = asset.tracks(withMediaType: .video).first, let reader = try? AVAssetReader(asset: asset) else { return "cannot open" }
+    let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    reader.add(out)
+    guard reader.startReading(), let first = out.copyNextSampleBuffer(), let fd = CMSampleBufferGetFormatDescription(first) else { return "no samples" }
+    var spec: [String: Any] = [:]
+    if softwareOnly { spec[kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String] = false }
+    var session: VTDecompressionSession?
+    let c = Counter()
+    var cb = VTDecompressionOutputCallbackRecord(decompressionOutputCallback: { ref, _, st, _, img, _, _ in
+        let c = Unmanaged<Counter>.fromOpaque(ref!).takeUnretainedValue()
+        if st == noErr && img != nil { c.ok += 1 } else if c.err == 0 { c.err = st }
+    }, decompressionOutputRefCon: Unmanaged.passUnretained(c).toOpaque())
+    let r = VTDecompressionSessionCreate(allocator: nil, formatDescription: fd, decoderSpecification: spec as CFDictionary,
+                                         imageBufferAttributes: nil, outputCallback: &cb, decompressionSessionOut: &session)
+    guard r == noErr, let s = session else { return "session refused (\(r))" }
+    var hwv: CFTypeRef?
+    VTSessionCopyProperty(s, key: kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder, allocator: nil, valueOut: &hwv)
+    var sb: CMSampleBuffer? = first, n = 0
+    while let b = sb, n < 30 {
+        VTDecompressionSessionDecodeFrame(s, sampleBuffer: b, flags: [], frameRefcon: nil, infoFlagsOut: nil); n += 1
+        sb = out.copyNextSampleBuffer()
+    }
+    VTDecompressionSessionWaitForAsynchronousFrames(s); VTDecompressionSessionInvalidate(s)
+    let hw = (hwv as? Bool) == true ? "hardware" : "software"
+    return "\(c.ok)/\(n) frames, \(hw)\(c.err != 0 ? ", first error \(c.err)" : "")"
+}
+func describe(_ file: URL) -> String {
+    let asset = AVURLAsset(url: file)
+    guard let t = asset.tracks(withMediaType: .video).first, let fdAny = t.formatDescriptions.first else { return "?" }
+    let fd = fdAny as! CMFormatDescription
+    let dim = CMVideoFormatDescriptionGetDimensions(fd)
+    let tf = CMFormatDescriptionGetExtension(fd, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String ?? "sdr"
+    return "\(fourcc(CMFormatDescriptionGetMediaSubType(fd))) \(dim.width)x\(dim.height) \(String(format: "%.0f", t.nominalFrameRate)) fps \(tf)"
+}
+print("== straight decode of the test files (30 frames)")
+let files = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "mp4" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+for f in files {
+    print("  \(f.lastPathComponent): \(describe(f))")
+    print("    default: \(directDecode(f, softwareOnly: false))")
+    print("    software only: \(directDecode(f, softwareOnly: true))")
+}
+
+// 4. HLS through AVPlayer, served over HTTP from 127.0.0.1
+let serverQueue = DispatchQueue(label: "http")
+let params = NWParameters.tcp
+params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)   // this Mac only
+let listener = try! NWListener(using: params)
+func mime(_ p: String) -> String { p.hasSuffix(".m3u8") ? "application/vnd.apple.mpegurl" : p.hasSuffix(".m4s") || p.hasSuffix(".mp4") ? "video/mp4" : "application/octet-stream" }
+listener.newConnectionHandler = { conn in
+    conn.start(queue: serverQueue)
+    conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+        let req = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        var path = req.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+        path = path.removingPercentEncoding ?? path
+        let f = dir.appendingPathComponent(String(path.drop(while: { $0 == "/" })))
+        var resp: Data
+        if !path.contains(".."), let body = try? Data(contentsOf: f) {
+            var range: Range<Int>? = nil
+            if let r = req.range(of: "Range: bytes=") {
+                let spec = req[r.upperBound...].prefix { $0 != "\r" }; let p = spec.split(separator: "-", omittingEmptySubsequences: false)
+                if let a = Int(p[0]) { let b = p.count > 1 ? Int(p[1]) ?? body.count - 1 : body.count - 1; range = a..<min(b + 1, body.count) }
+            }
+            let part = range.map { body.subdata(in: $0) } ?? body
+            let head = range.map { "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes \($0.lowerBound)-\($0.upperBound - 1)/\(body.count)\r\n" } ?? "HTTP/1.1 200 OK\r\n"
+            resp = (head + "Content-Type: \(mime(path))\r\nAccept-Ranges: bytes\r\nContent-Length: \(part.count)\r\nConnection: close\r\n\r\n").data(using: .utf8)! + part
+        } else { resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".data(using: .utf8)! }
+        conn.send(content: resp, completion: .contentProcessed { _ in conn.cancel() })
+    }
+}
+let ready = DispatchSemaphore(value: 0)
+listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+listener.start(queue: serverQueue)
+_ = ready.wait(timeout: .now() + 5)
+let port = listener.port?.rawValue ?? 0
+
+func play(_ name: String, seconds: Double, switchAt: Double?) {
+    let url = URL(string: "http://127.0.0.1:\(port)/\(name)")!
+    let item = AVPlayerItem(url: url)
+    let out = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+    item.add(out)
+    if switchAt != nil { item.preferredPeakBitRate = 2_000_000 }   // start on the low (H.264) variant
+    let player = AVPlayer(playerItem: item); player.isMuted = true; player.play()
+    var frames = 0, switched = false, codecs = Set<String>()
+    let t0 = Date()
+    while Date().timeIntervalSince(t0) < seconds {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        let now = item.currentTime()
+        if out.hasNewPixelBuffer(forItemTime: now), out.copyPixelBuffer(forItemTime: now, itemTimeForDisplay: nil) != nil { frames += 1 }
+        for t in item.tracks { if let a = t.assetTrack, a.mediaType == .video, let f = a.formatDescriptions.first { codecs.insert(fourcc(CMFormatDescriptionGetMediaSubType(f as! CMFormatDescription))) } }
+        if let s = switchAt, !switched, Date().timeIntervalSince(t0) > s { item.preferredPeakBitRate = 0; switched = true }
+        if item.status == .failed { break }
+    }
+    var line = "  \(name): \(item.status == .failed ? "FAILED" : "played") \(frames) frames in \(String(format: "%.0f", seconds)) s"
+    if !codecs.isEmpty { line += ", video \(codecs.sorted().joined(separator: "+"))" }
+    if let e = item.error as NSError? { line += ", error \(e.domain) \(e.code)" }
+    print(line)
+    for ev in item.errorLog()?.events ?? [] { print("    error log: \(ev.errorDomain) \(ev.errorStatusCode) \(ev.errorComment ?? "")") }
+    let ev = item.accessLog()?.events ?? []
+    if !ev.isEmpty { print("    variants: " + ev.map { "\(Int($0.indicatedBitrate / 1000)) kbit/s" }.joined(separator: " -> ")) }
+    player.pause(); player.replaceCurrentItem(with: nil)
+}
+print("== HLS through AVPlayer (unprotected test streams, local HTTP)")
+for m in ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter({ $0.hasSuffix("/index.m3u8") || $0.hasSuffix(".m3u8") }).sorted() where m != "master.m3u8" {
+    play(m, seconds: 6, switchAt: nil)
+}
+for sub in ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).sorted() {
+    let p = sub + "/index.m3u8"
+    if FileManager.default.fileExists(atPath: dir.appendingPathComponent(p).path) { play(p, seconds: 6, switchAt: nil) }
+}
+if FileManager.default.fileExists(atPath: dir.appendingPathComponent("master.m3u8").path) {
+    print("  (variant switch: starts capped at 2 Mbit/s on H.264, uncapped at 5 s so it moves to HEVC)")
+    play("master.m3u8", seconds: 12, switchAt: 5)
+}
+listener.cancel()

@@ -73,7 +73,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: ClawTrial.efi (the graphics update's one-time start)
         run: |
-          sudo apt-get install -y -q gnu-efi >/dev/null
+          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q gnu-efi >/dev/null
           wujie-lnl/clawtrial/build.sh out test
       - uses: actions/upload-artifact@v4
         with:
@@ -93,7 +93,7 @@ jobs:
       - name: The note's path on OVMF, and real OpenCore started from the Safe folder
         run: |
           set -euo pipefail
-          sudo apt-get install -y -q qemu-system-x86 ovmf mtools dosfstools >/dev/null
+          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q --no-install-recommends qemu-system-x86 ovmf mtools dosfstools >/dev/null
           [ -e /dev/kvm ] && sudo chmod 666 /dev/kvm || true
           bash wujie-lnl/clawtrial/qemu-test.sh ct
           grep -E '^[A-Z0-9_]+=' wujie-lnl/UPSTREAM > up.env; . ./up.env
@@ -110,8 +110,22 @@ jobs:
           grep -q 'OC: Storage root \\EFI\\OCSAFE' oc.log || { echo "::error::OpenCore did not take EFI\\OCSAFE as its folder"; exit 1; }
           grep -q 'OC: Loaded configuration' oc.log || { echo "::error::OpenCore did not load the Safe folder's config"; exit 1; }
 
+  vtstreams:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unprotected test streams for clawvt (ffmpeg test pattern)
+        run: |
+          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q --no-install-recommends ffmpeg >/dev/null
+          bash tools/clawvt/make-streams.sh "$PWD/vt-streams"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vt-streams
+          path: vt-streams
+
   kexts:
-    needs: clawtrial
+    needs: [clawtrial, vtstreams]
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
@@ -120,6 +134,10 @@ jobs:
         with:
           name: ClawTrial
           path: clawtrial-out
+      - uses: actions/download-artifact@v4
+        with:
+          name: vt-streams
+          path: vt-streams
       - name: Pins
         run: grep -E '^[A-Z0-9_]+=' wujie-lnl/UPSTREAM >> "$GITHUB_ENV"
       - name: MacKernelSDK
@@ -245,6 +263,8 @@ jobs:
           mkdir -p out/x
           cp -R rcr-out/* out/x/
           cp clawtrial-out/ClawTrial.efi out/x/ClawTrial.efi
+          make -C tools/clawvt; cp tools/clawvt/build/clawvt out/x/clawvt; cp -R vt-streams out/x/vt-streams
+          tools/clawvt/build/clawvt out/x/vt-streams | tee clawvt-runner.txt || echo "::warning::clawvt on the build machine ended with $?"
           cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
             clawkeyboard/build/ClawKeyboard.app clawupdate/build/ClawUpdate.app clawpad/build/clawbright clawpad/build/clawpower out/x/
           if [ -d ibt-patched/IntelBluetoothFirmware.kext ]; then
