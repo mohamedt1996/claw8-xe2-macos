@@ -830,7 +830,8 @@ jobs:
           diskutil list "$D"; chk sh -c '! diskutil list "$0" | grep -q MACINSTALL' "$D"
           $G status | tee st2.log; chk grep -q 'free space after macOS' st2.log
           $G run | tee r3.log; chk grep -q 'grew' r3.log
-          s1=$(size); echo "APFS part $s0 -> $s1"; chk test "$s1" -gt "$((s0 + 4000000000))"
+          for i in 1 2 3 4 5 6 7 8 9 10; do s1=$(size); [ "$s1" -gt "$((s0 + 4000000000))" ] && break; sleep 2; done   # diskutil's size can lag the resize
+          echo "APFS part $s0 -> $s1"; chk test "$s1" -gt "$((s0 + 4000000000))"
           $G run | tee r4.log; chk grep -q 'nothing to reclaim' r4.log
           diskutil list "$D" | tee final.txt; chk grep -q CLAWMAC final.txt; chk grep -q EFI final.txt
           diskutil apfs list | grep -A6 "$S" | head -20

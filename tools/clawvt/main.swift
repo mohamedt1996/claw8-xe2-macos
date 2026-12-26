@@ -21,17 +21,27 @@ func code(_ s: String) -> UInt32 { s.utf8.reduce(0) { ($0 << 8) | UInt32($1) } }
 
 // 1. decoders
 print("== VideoToolbox decoders")
-var list: CFArray?
-if VTCopyVideoDecoderList(nil, &list) == noErr, let a = list as? [[String: Any]] {
-    for d in a.sorted(by: { "\($0[kVTVideoDecoderList_CodecType as String] ?? "")" < "\($1[kVTVideoDecoderList_CodecType as String] ?? "")" }) {
-        let ct = (d[kVTVideoDecoderList_CodecType as String] as? NSNumber).map { fourcc($0.uint32Value) } ?? "?"
-        let name = d[kVTVideoDecoderList_DecoderName as String] as? String ?? "?"
-        let id = d[kVTVideoDecoderList_DecoderID as String] as? String ?? "?"
-        var hw = "?"
-        if let k = d.keys.first(where: { $0.contains("HardwareAccelerated") }), let h = d[k] as? Bool { hw = h ? "hardware" : "software" }
-        print("  \(ct)  \(name)  [\(id)]  \(hw)")
+// VTCopyVideoDecoderList isn't in Swift's VideoToolbox overlay: looked up by name; the list's keys as VideoToolbox names them
+typealias CopyList = @convention(c) (CFDictionary?, UnsafeMutablePointer<Unmanaged<CFArray>?>) -> OSStatus
+var listed = false
+if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "VTCopyVideoDecoderList") {   // RTLD_DEFAULT
+    let f = unsafeBitCast(sym, to: CopyList.self)
+    var out: Unmanaged<CFArray>?
+    if f(nil, &out) == noErr, let a = out?.takeRetainedValue() as? [[String: Any]] {
+        listed = true
+        let rows = a.map { d -> String in
+            let ct = (d["CodecType"] as? NSNumber).map { fourcc($0.uint32Value) } ?? "?"
+            let name = d["DecoderName"] as? String ?? d["CodecName"] as? String ?? "?"
+            let id = d["DecoderID"] as? String ?? "?"
+            var hw = "?"
+            if let k = d.keys.first(where: { $0.contains("HardwareAccelerated") }), let h = d[k] as? Bool { hw = h ? "hardware" : "software" }
+            let rating = d.keys.first(where: { $0.contains("Rating") }).flatMap { d[$0] }.map { " rating \($0)" } ?? ""
+            return "  \(ct)  \(name)  [\(id)]  \(hw)\(rating)"
+        }
+        for r in rows.sorted() { print(r) }
     }
-} else { print("  (no list)") }
+}
+if !listed { print("  (no list)") }
 print("== hardware decode reported to apps (VTIsHardwareDecodeSupported)")
 for c in ["avc1", "hvc1", "hev1", "dvh1", "dvhe", "av01", "vp09"] { print("  \(c): \(VTIsHardwareDecodeSupported(code(c)) ? "yes" : "no")") }
 
