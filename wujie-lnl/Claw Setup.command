@@ -5,6 +5,8 @@
 # not been tried with the Accel test yet, it offers to start it (the Claw then restarts by itself a few times).
 cd "$(dirname "$0")" || exit 1
 G=./claw-gfx/claw-wujie-gfx.sh
+mkdir -p reports 2>/dev/null && exec > >(tee -a reports/claw-setup.log) 2>&1   # in ClawMacSetup's hardware report
+echo "== $(date '+%Y-%m-%d %H:%M:%S') Claw Setup, drive files from build $(cat claw-build.txt 2>/dev/null || echo unknown)"
 echo "Claw setup: macOS asks for your Mac password (the one you made in the installer)."
 echo
 restart_needed=no

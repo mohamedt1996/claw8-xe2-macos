@@ -157,7 +157,12 @@ if ($cm) {
     $src = @(Get-ChildItem "$($cm.DriveLetter):\reports" -File -ErrorAction SilentlyContinue) +
            @(Get-ChildItem "$($cm.DriveLetter):\" -File -Filter '*-report.txt' -ErrorAction SilentlyContinue) +
            @(Get-Item "$($cm.DriveLetter):\smbios-old.txt", "$($cm.DriveLetter):\EFI\OC\ClawModes.txt" -ErrorAction SilentlyContinue)
+    $src += @(Get-Item "$($cm.DriveLetter):\claw-build.txt" -ErrorAction SilentlyContinue)
     foreach ($f in $src) { Copy-Item $f.FullName (Join-Path $mo $f.Name) -Force }
+    # names, sizes and dates of the drive's own files (which build's scripts are on it); no file contents
+    Get-ChildItem "$($cm.DriveLetter):\", "$($cm.DriveLetter):\claw-gfx" -File -ErrorAction SilentlyContinue |
+        ForEach-Object { '{0,-44} {1,12} {2:yyyy-MM-dd HH:mm}' -f $_.FullName.Substring(3), $_.Length, $_.LastWriteTime } |
+        Set-Content (Join-Path $mo 'clawmac-files.txt') -Encoding UTF8
     Write-Host "    [OK] macOS reports from $($cm.DriveLetter): ($($src.Count) files) -> $mo" -ForegroundColor Green
 } else { Write-Host '    (no CLAWMAC drive attached: no macOS reports added)' }
 $zip = Join-Path ([Environment]::GetFolderPath('Desktop')) 'ClawMac-report.zip'

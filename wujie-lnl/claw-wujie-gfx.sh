@@ -263,7 +263,8 @@ for pass in 1 2; do
 	R=/Volumes/CLAWMAC/reports; mkdir -p "$R" 2>/dev/null || R=/var/tmp/claw-reports; mkdir -p "$R"
 	for f in usb graphics; do
 		[ -f "$R/$f-report.txt" ] && mv -f "$R/$f-report.txt" "$R/$f-report-previous.txt"
-		CLAW_REPORT_DIR=$R sh "$D/$f-report.command" > /dev/null 2>&1
+		S="/Volumes/CLAWMAC/$f-report.command"; [ -f "$S" ] || S="$D/$f-report.command"   # the drive's is the newest
+		tr -d '\r' < "$S" > "/tmp/claw-$f-report.sh" && CLAW_REPORT_DIR=$R sh "/tmp/claw-$f-report.sh" > /dev/null 2>&1
 	done
 	date > "$R/saved-at.txt"
 	if [ $pass = 1 ] && sysctl -n kern.bootargs | grep -q 'clawladder=' && [ -f /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh ]; then
@@ -348,14 +349,15 @@ uninstall_lib() {
 # start counts as a failure here. ClawMacSetup in Windows (Display, Apply to drive) ends it at any time.
 LADDER=(
 	""
+	"nmxgamma=0 -intelxefb_noscale -intelxefb_norates"
+	"nmxgamma=0 -intelxefb_noscale -intelxefb_norates -intelxefb_novrr -intelxefb_nohwcursor"
+	"nmxgamma=0 -intelxefb_noscale -intelxefb_norates -intelxefb_novrr -intelxefb_nohwcursor nmxasync=0"
 	"-intelxefb_noscale -intelxefb_norates"
 	"-intelxefb_noscale -intelxefb_norates nmxflip=0"
-	"-intelxefb_noscale -intelxefb_norates nmxasync=0"
-	"-intelxefb_noscale -intelxefb_norates nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr"
 	"intelxefb_hidpi=1"
-	"intelxefb_hidpi=1 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr"
+	"intelxefb_hidpi=1 nmxgamma=0 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr"
 )
-LADDER_TOKENS=" -intelxefb_noscale -intelxefb_norates nmxflip=0 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr intelxefb_hidpi=1 -nvaccelverbose "
+LADDER_TOKENS=" nmxgamma=0 -intelxefb_noscale -intelxefb_norates nmxflip=0 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr intelxefb_hidpi=1 -nvaccelverbose "
 LADDER_LOG=${CLAW_LADDER_LOG:-/Volumes/CLAWMAC/reports/accel-ladder.txt}
 modes_set() {   # key value: the key's line replaced (all of them), or added
 	local f="$MNT/EFI/OC/ClawModes.txt" t; t=$(mktemp)
@@ -370,10 +372,15 @@ ladder_base() {   # the accel line without any ladder setting or marker
 ladder_note() { mkdir -p "$(dirname "$LADDER_LOG")" 2>/dev/null; echo "$(date '+%Y-%m-%d %H:%M:%S') $*" | tee -a "$LADDER_LOG"; }
 ladder_guard_reset() { [ -n "${CLAW_EFI_DIR:-}" ] && return 0; nvram intelxe-guard=ok >/dev/null 2>&1; nvram intelxe-accel-off=ok >/dev/null 2>&1; true; }
 ladder_reboot() { if [ -n "${CLAW_NO_REBOOT:-}" ]; then echo "(restart skipped: CLAW_NO_REBOOT)"; else sync; shutdown -r now >/dev/null 2>&1 || reboot; fi; }
+ladder_line() {   # base step: the base without the keys the step sets (the kernel takes a boot-arg's first value), then the step
+	local base=$1 step=$2 w k out=""
+	for w in $base; do k=${w%%=*}; [ "$k" != "$w" ] && case " $step " in *" $k="*) continue;; esac; out="$out $w"; done
+	echo $out $step
+}
 ladder_step() {   # n: the EFI to accel with step n
 	local n=$1 base; base=$(ladder_base)
 	modes_set accelbase "$base"
-	modes_set accel "$base ${LADDER[$n]} -nvaccelverbose clawladder=$n"
+	modes_set accel "$(ladder_line "$base" "${LADDER[$n]}") -nvaccelverbose clawladder=$n"
 	modes_set ladder "running:$n"
 	set_mode accel >/dev/null
 	ladder_guard_reset
@@ -410,7 +417,7 @@ ladder_check() {   # at every start (report job); nothing unless this start is a
 	ladder_note "step $n: ${h%% *} (${h#* })"
 	local R; R=$(dirname "$LADDER_LOG"); [ -f "$R/graphics-report.txt" ] && cp -f "$R/graphics-report.txt" "$R/graphics-report-step$n.txt" 2>/dev/null
 	if [ "${h%% *}" = healthy ]; then
-		modes_set accel "$(ladder_base) ${LADDER[$n]}"; modes_set ladder "done:$n"; set_mode accel >/dev/null
+		modes_set accel "$(ladder_line "$(ladder_base)" "${LADDER[$n]}")"; modes_set ladder "done:$n"; set_mode accel >/dev/null
 		ladder_note "Accel works with step $n: kept (${LADDER[$n]:-no extra settings})"
 		efi_unmount; return 0
 	fi
@@ -444,7 +451,7 @@ reports) need_root; install_reports;;
 tools) need_root; install_tools;;
 ladder) need_root; case ${MODE_ARG:-start} in
 	start) efi_mount; [ -n "$(modes_get accel)" ] || die "no accel line in ClawModes.txt"; ladder_step 1; efi_unmount
-	       echo "Accel test set up: the Claw restarts by itself a few times (each start takes about 4 minutes) and ends on a working setting or back in display mode.";;
+	       echo "Accel test set up: the Claw restarts by itself a few times (each start takes about 4 minutes, up to 7 settings) and ends on a working setting or back in display mode.";;
 	check) ladder_check;;
 	state) efi_mount; echo "ladder: $(modes_get ladder)"; efi_unmount;;
 	*) die "ladder start|check|state";; esac;;

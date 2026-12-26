@@ -224,18 +224,20 @@ jobs:
           lad() { sed -n 's/^ladder=//p' "$d/EFI/OC/ClawModes.txt" | tail -1; }
           base=$(acc)
           $E bash $G ladder start
-          [ "$(lad)" = running:1 ]; ba | grep -q 'clawladder=1'; ba | grep -q -- '-intelxefb_noscale'; ba | grep -q -- '-nmxkeepmetal'
+          [ "$(lad)" = running:1 ]; ba | grep -q 'clawladder=1'; ba | grep -q -- '-intelxefb_noscale'; ba | grep -q -- '-nmxkeepmetal'; ba | grep -q 'nmxgamma=0'
+          if ba | grep -q 'nmxgamma=1'; then echo "nmxgamma=1 left beside nmxgamma=0 (the first one wins)"; exit 1; fi
           $E CLAW_LADDER_STEP=1 CLAW_LADDER_HEALTH=failed bash $G ladder check
-          [ "$(lad)" = running:2 ]; ba | grep -q 'clawladder=2'; ba | grep -q 'nmxflip=0'
+          [ "$(lad)" = running:2 ]; ba | grep -q 'clawladder=2'; ba | grep -q -- '-intelxefb_novrr'
           $E CLAW_LADDER_STEP=2 CLAW_LADDER_HEALTH=healthy bash $G ladder check
-          [ "$(lad)" = done:2 ]; acc | grep -q 'nmxflip=0'; ba | grep -q 'nmxflip=0'
+          [ "$(lad)" = done:2 ]; acc | grep -q -- '-intelxefb_novrr'; ba | grep -q 'nmxgamma=0'; if acc | grep -q 'nmxgamma=1'; then exit 1; fi
           if acc | grep -q -e clawladder -e nvaccelverbose; then echo "marker left in the accel line"; exit 1; fi
           $E CLAW_LADDER_STEP=3 CLAW_LADDER_HEALTH=failed bash $G ladder check | grep -q "nothing done"   # stale step: ignored
           sudo env CLAW_EFI_DIR=$d bash $G ladder state | grep -q 'done:2'
+          grep -q 'nmxgamma=1' <<<"$base"
           # all steps fail: back to display, accel line restored
           printf 'ladder=\n' >> "$d/EFI/OC/ClawModes.txt"
           $E bash $G ladder start
-          for n in 1 2 3 4 5 6; do $E CLAW_LADDER_STEP=$n CLAW_LADDER_HEALTH=failed bash $G ladder check >/dev/null; done
+          for n in 1 2 3 4 5 6 7; do $E CLAW_LADDER_STEP=$n CLAW_LADDER_HEALTH=failed bash $G ladder check >/dev/null; done
           [ "$(lad)" = failed ]; [ "$(acc)" = "$base" ]; ba | grep -q -- '-intelxe_noaccel'
           if ba | grep -q clawladder; then echo "ladder marker left in boot-args"; exit 1; fi
           cat "$t/ladder.txt"

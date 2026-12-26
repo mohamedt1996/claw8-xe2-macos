@@ -228,6 +228,7 @@ function Copy-InstallStarters([string]$root) {   # the offline install's script,
     Copy-Item (Join-Path $WujieDir 'controller-mouse.command') (Join-Path $root 'Controller mouse.command')      # sticks = pointer
     Copy-Item (Join-Path $WujieDir 'controller-gamepad.command') (Join-Path $root 'Controller gamepad.command')  # games
     Remove-Item (Join-Path $root 'Install macOS.command') -ErrorAction SilentlyContinue   # an earlier build's; Terminal didn't open it
+    if ($env:CLAWMAC_BUILD) { [IO.File]::WriteAllText((Join-Path $root 'claw-build.txt'), "$env:CLAWMAC_BUILD`n") }   # which build's files (Claw Setup log, report)
     Repair-MacScripts $root
 }
 function Get-MacserialDir {   # OpenCore's macserial (Windows and macOS builds) from the pinned OpenCore zip
