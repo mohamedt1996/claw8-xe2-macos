@@ -29,6 +29,7 @@ class ClawPad : public IOService {
 	Xbox360ControllerClass *fHid = nullptr;
 	volatile bool fStopping = false;
 	uint32_t fErrors = 0;
+	uint32_t fReports = 0, fOther = 0;     // input-state packets passed on, other packets (ioreg: ClawPadInputReports)
 	uint16_t fVendor = 0, fProduct = 0;
 
 	static void readDone(void *owner, void *param, IOReturn status, uint32_t bytes);
@@ -53,6 +54,7 @@ public:
 	// SET_REPORT to the configuration interface (MI_01, vendor HID FFA0:0001) without that interface's HID driver:
 	// report 0f 00 00 3c 24 <mode> <M keys>. The PID stays 1901 in every mode on firmware 0230 (no reconnect).
 	IOReturn sendMode(uint8_t mode);
+	IOReturn sendLight(OSData *data);     // one light-frame write (validated: profile writes to the light frames only)
 	// clawpad's route when the configuration interface is not reachable as a HID device: setProperties
 	// {"ClawPadMode": "desktop"|"xinput"}; the last mode sent is published as ClawPadModeSent.
 	IOReturn setProperties(OSObject *properties) override;

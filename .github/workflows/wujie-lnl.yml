@@ -95,6 +95,12 @@ jobs:
           codesign -v clawkeyboard/build/ClawKeyboard.app
           codesign -d -r- clawkeyboard/build/ClawKeyboard.app 2>&1 | tee /dev/stderr | grep -q 'designated => identifier "io.github.mohamedt1996.clawkeyboard"'
           perl -e 'alarm 60; exec @ARGV' clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard --check-hotkey   # quick-settings button (F16)
+          # lights: reports as Linux hid-msi, Handheld Daemon and Handheld Companion build them (firmware 0230: address 0x024a)
+          r=$(CLAWPAD_DRY=0230 clawpad/build/clawpad light solid rings=FF0000 buttons=0000FF brightness=80 speed=17)
+          [ "$r" = "0f00003c2101024a240001090350$(printf 'ff0000%.0s' 1 2 3 4 5 6 7 8)0000ff$(printf '00%.0s' $(seq 1 23))" ] || { echo "::error::solid light report: $r"; exit 1; }
+          [ "$(CLAWPAD_DRY=0230 clawpad/build/clawpad light rainbow | wc -l | tr -d ' ')" = 4 ]
+          CLAWPAD_DRY=0230 clawpad/build/clawpad light breathe rings=00FF00 | cut -c1-28 | grep -q '^0f00003c2101026e240002' || { echo "::error::second breathe frame not at 0x026e"; exit 1; }
+          [ "$(CLAWPAD_DRY=0211 clawpad/build/clawpad light off | cut -c13-16)" = 01fa ] || { echo "::error::old firmware address"; exit 1; }
       - name: Probe Apple's images (recovery the tool downloads; full installers in Apple's catalog)
         continue-on-error: true
         run: |
@@ -166,6 +172,28 @@ jobs:
             "$ERIC_URL" "$ERIC_COMMIT" "$GITHUB_SHA" > out/x/SOURCES.txt
           (cd out/x && zip -qry ../ClawMac-extra-kexts.zip .)
           unzip -l out/ClawMac-extra-kexts.zip | tail -3
+      - name: ClawMac-update.zip (update the drive from macOS, no Windows round)
+        run: |
+          set -euo pipefail
+          U=out/u/ClawMac-update; mkdir -p "$U"
+          cp -R out/x "$U/x"
+          rsync -a --exclude test --exclude __pycache__ wujie-lnl/ "$U/wujie-lnl/"
+          cp wujie-lnl/claw-update.command "$U/Claw Update.command"; cp wujie-lnl/claw-update.command "$U/u"
+          echo "${GITHUB_SHA::7}" > "$U/claw-build.txt"
+          # macOS has no Python of its own (only a stub that asks for Xcode's tools): a relocatable CPython for the
+          # adapter, python-build-standalone (PSF licence, in python/lib/python3.12/LICENSE.txt)
+          curl -fsSL --retry 3 -o py.tgz "$PYTHON_MAC_URL"
+          echo "$PYTHON_MAC_SHA256  py.tgz" | shasum -a 256 -c
+          tar -xzf py.tgz -C "$U"
+          "$U/python/bin/python3" -I -c 'import plistlib, zipfile, shutil; print("python ok")'
+          "$U/python/bin/python3" -I "$U/wujie-lnl/adapt_wujie_efi.py" --help >/dev/null
+          (cd "$U" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
+          (cd out/u && ditto -c -k --keepParent ClawMac-update ../ClawMac-update.zip)
+          ls -l out/ClawMac-update.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClawMac-update
+          path: out/ClawMac-update.zip
       - uses: actions/upload-artifact@v4
         with:
           name: ClawMac-extra-kexts
@@ -372,6 +400,8 @@ jobs:
             Copy-Item "$work\usb" $dest -Recurse
           }
           Make-Folder "$t\c8719ac\windows\Make-ClawMacUSB.ps1" "$t\upgraded"
+          robocopy "$t\upgraded" "$t\old-pristine" /E /XD com.apple.recovery.boot /NFL /NDL /NJH /NJS | Out-Null   # for the macOS update test
+          New-Item -ItemType Directory -Force "$t\acpi" | Out-Null; Copy-Item "$acpi\DSDT.aml" "$t\acpi\"     # this PC's DSDT, as Apply uses it
           Make-Folder "$env:CLAWMAC_DIR\windows\Make-ClawMacUSB.ps1" "$t\fresh"
           # what the window's Apply runs (Display, USB map on, no Wi-Fi test); the fresh one gets the same mode and options
           subst Q: "$t\upgraded"; subst R: "$t\fresh"
@@ -388,6 +418,14 @@ jobs:
             CLAW-REPORT.txt CLAW-CHECK.txt smbios.txt 'EFI/OC/config.plist.bak-*'
           if ($LASTEXITCODE) { throw 'Apply over a c8719ac drive leaves it different from a fresh drive (list above)' }
           Write-Host 'upgrade test ok: Apply over a c8719ac drive gives the same files as a fresh drive of this build'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-test
+          path: |
+            ${{ runner.temp }}/upg/old-pristine
+            ${{ runner.temp }}/upg/upgraded
+            ${{ runner.temp }}/upg/acpi/DSDT.aml
+            !${{ runner.temp }}/upg/upgraded/com.apple.recovery.boot
       - name: Screenshots into the log (base64, for reviewers without artifact access)
         if: always()
         shell: pwsh
@@ -407,8 +445,65 @@ jobs:
           name: ClawMacSetup
           path: ClawMacSetup.exe
 
+  mac-update:
+    needs: [kexts, exe]
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClawMac-update
+          path: ${{ runner.temp }}/mu
+      - uses: actions/download-artifact@v4
+        with:
+          name: upgrade-test
+          path: ${{ runner.temp }}/ut
+      - name: Claw Update in macOS over a c8719ac drive with Accel working keeps serials, mode and Accel, and equals Apply from Windows
+        run: |
+          set -euo pipefail
+          T=$RUNNER_TEMP; (cd "$T/mu" && ditto -x -k ClawMac-update.zip .); P=$T/mu/ClawMac-update
+          ls "$T/ut"; D=$T/drive; ditto "$T/ut/old-pristine" "$D"
+          G=$P/wujie-lnl/claw-wujie-gfx.sh; M=$D/EFI/OC/ClawModes.txt; W=$T/ut/upgraded/EFI/OC/ClawModes.txt
+          ba() { /usr/libexec/PlistBuddy -c "Print :NVRAM:Add:7C436110-AB2A-4BBB-A880-FE41995C9F82:boot-args" "$1/EFI/OC/config.plist"; }
+          # his state: USB map on in every mode, the Wi-Fi options of the Windows Apply, Accel working with step 2 kept
+          acc=$(sed -n 's/^accel=//p' "$M" | tail -1)
+          grep -v -e '^kext.ClawUSBMap.kext=' -e '^extra=' -e '^accel=' -e '^accelbase=' -e '^ladder' "$M" > "$T/m"
+          grep -e '^kext.ClawUSBMap.kext=' -e '^extra=' "$W" >> "$T/m"
+          printf 'accelbase=%s\naccel=%s nmxgamma=0 -intelxefb_novrr\nladder=done:2\nladdergen=2\n' "$acc" "$acc" >> "$T/m"; cp "$T/m" "$M"
+          sudo env CLAW_EFI_DIR="$D" bash "$G" mode accel
+          ba0=$(ba "$D"); acc0=$(sed -n 's/^accel=//p' "$M" | tail -1); echo "before: $ba0"
+          ditto "$D" "$T/before"
+          # Claw Update as he runs it: from the downloaded update folder (his drive's c8719ac files have no Claw Update)
+          export CLAW_DSDT="$T/ut/acpi/DSDT.aml"   # the Windows test PC's DSDT, which its Apply checked the shutdown fixes against
+          CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$P/Claw Update.command" | tee "$T/u.log"
+          grep -q "the update's files are complete" "$T/u.log"; grep -q 'EFI backed up' "$T/u.log"; grep -q 'boot-args unchanged' "$T/u.log"
+          [ "$(ba "$D")" = "$ba0" ] || { echo "boot-args changed: $(ba "$D")"; exit 1; }
+          [ "$(sed -n 's/^ladder=//p' "$M" | tail -1)" = done:2 ]; [ "$(sed -n 's/^accel=//p' "$M" | tail -1)" = "$acc0" ]
+          b=$(ls -d "$D"/efi-backups/*/ | tail -1); diff -r "$T/before/EFI" "$b/EFI"
+          strings "$D/EFI/OC/Kexts/IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware" | grep -q ibt-0190-0291-usb.sfi
+          grep -q '<integer>55</integer>' "$D/EFI/OC/Kexts/IntelBluetoothFirmware.kext/Contents/Info.plist"
+          [ -f "$D/Claw Update.command" ] && [ -f "$D/Claw Update undo.command" ]; [ "$(cat "$D/claw-build.txt")" = "${GITHUB_SHA::7}" ]
+          cmp "$D/claw-gfx/claw-wujie-gfx.sh" wujie-lnl/claw-wujie-gfx.sh
+          # equals ClawMacSetup's Apply on the same drive (modes apart: his is accel, the Windows test display)
+          python3 tools/drive-diff.py --loose-mode "$D" "$T/ut/upgraded" CLAW-REPORT.txt CLAW-CHECK.txt smbios.txt \
+            'EFI/OC/config.plist.bak-*' 'efi-backups/*' 'reports/*'
+          # the drive's own Claw Update (now on CLAWMAC) finds the update in Downloads, and a second run changes nothing
+          mkdir -p "$HOME/Downloads"; cp "$T/mu/ClawMac-update.zip" "$HOME/Downloads/"
+          ditto "$D" "$T/after1"
+          CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$D/Claw Update.command" | tee "$T/u2.log"; grep -q 'boot-args unchanged' "$T/u2.log"
+          python3 tools/drive-diff.py "$D" "$T/after1" 'EFI/OC/config.plist.bak-*' 'efi-backups/*' 'reports/*'
+          # refused while an Accel test runs, nothing changed
+          ditto "$D" "$T/d2"; sed -i '' 's/^ladder=.*/ladder=running:1/' "$T/d2/EFI/OC/ClawModes.txt"; ditto "$T/d2" "$T/d2b"
+          if CLAW_CLAWMAC="$T/d2" CLAW_EFI_DIR="$T/d2" CLAW_NO_SETUP=1 bash "$P/Claw Update.command" > "$T/u3.log" 2>&1; then echo "updated during an Accel test"; exit 1; fi
+          grep -q 'Accel test is running' "$T/u3.log"; diff -r "$T/d2b/EFI" "$T/d2/EFI"
+          # undo puts the newest backup back
+          CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$D/Claw Update undo.command"
+          diff -r "$T/after1/EFI" "$D/EFI"
+          echo "RESULT: Claw Update from macOS kept boot-args (accel, step 2), ladder=done:2 and serials, backed up the EFI, put the BlazarI Bluetooth driver on, equals Windows Apply apart from the mode, is idempotent, refuses during a test, undo restores"
+
   publish:
-    needs: [check, kexts, exe]
+    needs: [check, kexts, exe, mac-update]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/wujie-lnl')
     runs-on: ubuntu-24.04
     permissions:
@@ -423,13 +518,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ClawMacSetup
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClawMac-update
       - name: Release wujie-lnl-latest
         run: |
-          notes="Built from ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: AirportItlwm with BE201 support (Eric-AirportItlwm), ClawPad.kext, clawpad and ClawKeyboard.app for the MSI Claw 8 AI+, and ClawMacSetup.exe (run it on the Claw in Windows: it builds the macOS USB stick or SSD). What works on a real Claw: see the README on the wujie-lnl branch."
+          notes="Built from ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: AirportItlwm with BE201 support (Eric-AirportItlwm), ClawPad.kext, clawpad and ClawKeyboard.app for the MSI Claw 8 AI+, and ClawMacSetup.exe (run it on the Claw in Windows: it builds the macOS USB stick or SSD). ClawMac-update.zip: updates a made drive from macOS (Safari unpacks it; double-click Claw Update in it). What works on a real Claw: see the README on the wujie-lnl branch."
           gh release view wujie-lnl-latest >/dev/null 2>&1 || \
             gh release create wujie-lnl-latest --prerelease --title "Claw Wi-Fi and controller kexts (wujie-lnl, latest build)" --notes "$notes"
           b=${GITHUB_SHA::7}; cp ClawMacSetup.exe "ClawMacSetup-$b.exe"     # a name per build: no mix-up with an older download
-          gh release upload wujie-lnl-latest ClawMac-extra-kexts.zip ClawMacSetup.exe "ClawMacSetup-$b.exe" --clobber
+          gh release upload wujie-lnl-latest ClawMac-extra-kexts.zip ClawMacSetup.exe "ClawMacSetup-$b.exe" ClawMac-update.zip --clobber
           for a in $(gh release view wujie-lnl-latest --json assets --jq '.assets[].name' | grep '^ClawMacSetup-.*\.exe$' | grep -v "^ClawMacSetup-$b.exe$"); do
             gh release delete-asset wujie-lnl-latest "$a" -y; done
           gh release edit wujie-lnl-latest --notes "$notes" --title "ClawMacSetup build $b ($(date -u '+%b %-d %H:%M') UTC)"

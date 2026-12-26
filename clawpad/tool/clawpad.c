@@ -6,6 +6,10 @@
 //   clawpad desktop         sticks and buttons drive the mouse and keyboard (MSI's desktop mode)
 //   clawpad dinput          generic HID gamepad
 //   clawpad toggle          desktop <-> xinput
+//   clawpad light <effect> [rings=RRGGBB] [buttons=RRGGBB] [brightness=0-100] [speed=0-20]
+//                           the lights around the sticks and under A B X Y; effects: off solid breathe chroma rainbow
+//                           frostfire. Written to the controller's working memory only (no SYNC_TO_ROM), as Handheld
+//                           Daemon and Handheld Companion do: Windows and the next power-on keep MSI's own setting.
 //
 // Protocol from Linux drivers/hid/hid-msi.c (MSI Claw HID configuration driver): 64-byte output report 0x0f
 // "0f 00 00 3c <cmd> <data>"; SWITCH_MODE = 0x24 with <mode> <M-key function>; READ_GAMEPAD_MODE = 0x26, answered
@@ -155,6 +159,143 @@ static int kext_switch(int want)
 	return 0;
 }
 
+
+// ---------------------------------------------------------------- lights
+// Layout from Linux hid-msi (RGB patch, v13), Handheld Daemon and Handheld Companion: WRITE_PROFILE_DATA 0x21,
+// profile 1, big-endian address, then frame_bytes 0x24, 0, frame count, state 0x09, speed (0 fastest .. 20),
+// brightness 0-100, 9 zones x RGB. Zones 0-3: right stick ring, 4-7: left stick ring, 8: A B X Y. Frame k goes to
+// address + k * 0x24 and every frame repeats the header. Address 0x024a on firmware 1.66+, 2.17+ and 3.x+
+// (the Claw 8 AI+'s 0230 included), else 0x01fa.
+enum { ZONES = 9, FRAMES_MAX = 8 };
+typedef struct { uint8_t z[ZONES][3]; } frame_t;
+
+static void fill(frame_t *f, const uint8_t ring[3], const uint8_t btn[3])
+{
+	for (int z = 0; z < ZONES; z++)
+		memcpy(f->z[z], z < 8 ? ring : btn, 3);
+}
+
+static int parse_rgb(const char *s, uint8_t out[3])
+{
+	unsigned v;
+	if (strlen(s) != 6 || sscanf(s, "%6x", &v) != 1)
+		return -1;
+	out[0] = (uint8_t)(v >> 16); out[1] = (uint8_t)(v >> 8); out[2] = (uint8_t)v;
+	return 0;
+}
+
+static int build_frames(const char *effect, const uint8_t ring[3], const uint8_t btn[3], frame_t *fr)
+{
+	static const uint8_t black[3] = {0, 0, 0};
+	memset(fr, 0, sizeof(frame_t) * FRAMES_MAX);
+	if (!strcmp(effect, "off")) { fill(&fr[0], black, black); return 1; }
+	if (!strcmp(effect, "solid")) { fill(&fr[0], ring, btn); return 1; }
+	if (!strcmp(effect, "breathe")) { fill(&fr[0], ring, btn); fill(&fr[1], black, black); return 2; }
+	if (!strcmp(effect, "chroma")) {
+		static const uint8_t c[6][3] = {{255, 0, 0}, {255, 255, 0}, {0, 255, 0}, {0, 255, 255}, {0, 0, 255}, {255, 0, 255}};
+		for (int f = 0; f < 6; f++) fill(&fr[f], c[f], c[f]);
+		return 6;
+	}
+	if (!strcmp(effect, "rainbow")) {
+		static const uint8_t c[4][3] = {{255, 0, 0}, {0, 255, 0}, {0, 255, 255}, {0, 0, 255}};
+		for (int f = 0; f < 4; f++) {
+			for (int z = 0; z < 8; z++) memcpy(fr[f].z[z], c[((z % 4) + f) % 4], 3);
+			memcpy(fr[f].z[8], c[f], 3);
+		}
+		return 4;
+	}
+	if (!strcmp(effect, "frostfire")) {
+		static const uint8_t c[4][3] = {{255, 40, 0}, {0, 0, 0}, {0, 120, 255}, {0, 0, 0}};
+		for (int f = 0; f < 4; f++) {
+			for (int z = 0; z < 4; z++) memcpy(fr[f].z[z], c[(z + f) % 4], 3);
+			for (int z = 4; z < 8; z++) memcpy(fr[f].z[z], c[(z - f + 6) % 4], 3);
+			memcpy(fr[f].z[8], c[f], 3);
+		}
+		return 4;
+	}
+	return 0;
+}
+
+static uint16_t light_addr(int version)   // bcdDevice: 0x0230 = firmware 2.30
+{
+	int major = version >> 8, minor = version & 0xff;
+	if ((major == 1 && minor >= 0x66) || (major == 2 && minor >= 0x17) || major >= 3)
+		return 0x024a;
+	return 0x01fa;
+}
+
+static void light_report(uint8_t out[64], uint16_t addr, int frames, int speed, int bright, const frame_t *f)
+{
+	memset(out, 0, 64);
+	const uint8_t head[] = {0x0f, 0x00, 0x00, 0x3c, 0x21, 0x01, (uint8_t)(addr >> 8), (uint8_t)addr,
+	                        0x24, 0x00, (uint8_t)frames, 0x09, (uint8_t)speed, (uint8_t)bright};
+	memcpy(out, head, sizeof(head));
+	memcpy(out + sizeof(head), f->z, sizeof(f->z));
+}
+
+static int light(int argc, char **argv, IOHIDDeviceRef d, int version)
+{
+	uint8_t ring[3] = {255, 255, 255}, btn[3] = {0, 0, 0};
+	int bright = 80, speed = 10, have_btn = 0;
+	const char *effect = argc > 2 ? argv[2] : "";
+	for (int i = 3; i < argc; i++) {
+		if (!strncmp(argv[i], "rings=", 6) && !parse_rgb(argv[i] + 6, ring)) continue;
+		if (!strncmp(argv[i], "buttons=", 8) && !parse_rgb(argv[i] + 8, btn)) { have_btn = 1; continue; }
+		if (!strncmp(argv[i], "brightness=", 11)) { bright = atoi(argv[i] + 11); continue; }
+		if (!strncmp(argv[i], "speed=", 6)) { speed = atoi(argv[i] + 6); continue; }
+		fprintf(stderr, "clawpad: unknown light option %s\n", argv[i]);
+		return 2;
+	}
+	if (!have_btn) memcpy(btn, ring, 3);
+	bright = bright < 0 ? 0 : bright > 100 ? 100 : bright;
+	speed = speed < 0 ? 0 : speed > 20 ? 20 : speed;
+	frame_t fr[FRAMES_MAX];
+	int n = build_frames(effect, ring, btn, fr);
+	if (!n) {
+		fprintf(stderr, "usage: clawpad light off|solid|breathe|chroma|rainbow|frostfire [rings=RRGGBB] [buttons=RRGGBB] [brightness=0-100] [speed=0-20]\n");
+		return 2;
+	}
+	if (!strcmp(effect, "off")) bright = 0;
+	uint16_t addr = light_addr(version);
+	if (getenv("CLAWPAD_DRY")) {   // CI: the reports, without a controller
+		for (int f = 0; f < n; f++) {
+			uint8_t out[64];
+			light_report(out, (uint16_t)(addr + f * 0x24), n, 20 - speed, bright, &fr[f]);
+			for (int i = 0; i < 64; i++) printf("%02x", out[i]);
+			printf("\n");
+		}
+		return 0;
+	}
+	io_service_t svc = d ? 0 : IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("ClawPad"));
+	if (!d && !svc) {
+		fprintf(stderr, "clawpad: no way to reach the controller's lights (configuration channel and ClawPad.kext)\n");
+		fputs(g_why, stderr);
+		return 1;
+	}
+	for (int f = 0; f < n; f++) {
+		uint8_t out[64];
+		light_report(out, (uint16_t)(addr + f * 0x24), n, 20 - speed, bright, &fr[f]);
+		IOReturn r;
+		if (d) {
+			r = IOHIDDeviceSetReport(d, kIOHIDReportTypeOutput, 0x0f, out, sizeof(out));
+		} else {
+			CFDataRef data = CFDataCreate(NULL, out, sizeof(out));
+			r = IORegistryEntrySetCFProperty(svc, CFSTR("ClawPadLight"), data);
+			CFRelease(data);
+		}
+		if (r != kIOReturnSuccess) {
+			fprintf(stderr, "clawpad: light frame %d of %d not sent (0x%08x)\n", f + 1, n, r);
+			if (svc) IOObjectRelease(svc);
+			return 1;
+		}
+		CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.03, false);   // the controller takes one write at a time
+	}
+	if (svc) IOObjectRelease(svc);
+	printf("lights: %s, %d frame(s), brightness %d, speed %d, address 0x%04x (firmware %x.%02x)%s\n", effect, n, bright,
+	       speed, addr, version >> 8, version & 0xff, d ? "" : " through ClawPad.kext");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	int want = -1;
@@ -163,11 +304,14 @@ int main(int argc, char **argv)
 	else if (!strcmp(arg, "dinput")) want = MODE_DINPUT;
 	else if (!strcmp(arg, "desktop")) want = MODE_DESKTOP;
 	else if (!strcmp(arg, "toggle")) want = 0;
+	else if (!strcmp(arg, "light")) want = -2;
 	else if (*arg) {
-		fprintf(stderr, "usage: clawpad [xinput|dinput|desktop|toggle]\n");
+		fprintf(stderr, "usage: clawpad [xinput|dinput|desktop|toggle] | clawpad light <effect> [...]\n");
 		return 2;
 	}
 
+	if (want == -2 && getenv("CLAWPAD_DRY"))
+		return light(argc, argv, NULL, (int)strtol(getenv("CLAWPAD_DRY"), NULL, 16));
 	IOHIDManagerRef m = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
 	int vid = MSI_VID;
 	CFNumberRef v = CFNumberCreate(NULL, kCFNumberIntType, &vid);
@@ -179,6 +323,22 @@ int main(int argc, char **argv)
 	IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
 	IOHIDManagerOpen(m, kIOHIDOptionsTypeNone);   // per-device opens below say what failed
 	IOHIDDeviceRef d = find_config(m);
+	if (want == -2) {   // lights: the configuration channel, or a silent but writable one, or ClawPad.kext
+		IOHIDDeviceRef ld = d ? d : g_silent;
+		int version = ld ? prop_int(ld, CFSTR(kIOHIDVersionNumberKey)) : 0;
+		if (!ld) {   // the kext's USB device knows the firmware version too
+			io_service_t u = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("ClawPad"));
+			if (u) {
+				CFTypeRef t = IORegistryEntrySearchCFProperty(u, kIOServicePlane, CFSTR("bcdDevice"), kCFAllocatorDefault,
+				                                               kIORegistryIterateRecursively | kIORegistryIterateParents);
+				if (t && CFGetTypeID(t) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)t, kCFNumberIntType, &version);
+				if (t) CFRelease(t);
+				IOObjectRelease(u);
+			}
+		}
+		if (!version) version = 0x0230;   // the Claw 8 AI+ firmware this was checked for
+		return light(argc, argv, ld, version);
+	}
 	if (d) {
 		printf("mode: %s\n", mode_name(g_mode));
 		if (want < 0)

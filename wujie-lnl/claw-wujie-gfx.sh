@@ -85,8 +85,10 @@ find_idx() { # array key value -> index of the first dict in array whose key equ
 }
 mode_of() {
 	local ba m; ba=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)" 2>/dev/null)
-	for m in safe display accel; do
-		[ "$ba" = "$(modes_get base) $(modes_get $m)" ] && { echo $m; return; }
+	ba=$(echo $ba)
+	for m in safe display accel; do   # set_mode writes base + mode + extra (Wi-Fi and sound options)
+		[ "$ba" = "$(echo $(modes_get base) $(modes_get $m) $(modes_get extra))" ] && { echo $m; return; }
+		[ "$ba" = "$(echo $(modes_get base) $(modes_get $m))" ] && { echo $m; return; }
 	done
 	echo "custom (boot-args edited by hand)"
 }
@@ -523,6 +525,90 @@ ladder_check() {   # at every start (report job); nothing unless this start is a
 	efi_unmount; ladder_reboot
 }
 
+
+# ---- Update from macOS (no Windows round, no Secure Boot switch): a ClawMac-update folder from the release
+# (ClawMac-update.zip, downloaded by him; nothing here downloads). Same as ClawMacSetup's Apply: adapt_wujie_efi.py
+# update on the EFI (newest drivers; serials, mode, boot-args and the Accel result kept), then the drive's scripts.
+# The whole EFI folder is copied to CLAWMAC/efi-backups first; `efi-restore` puts the newest backup back.
+UPD_STARTERS='install-macos.command|install-macos.command
+install-macos.command|i
+wifi-report.command|wifi-report.command
+Install macOS.terminal|Install macOS.terminal
+usb-report.command|usb-report.command
+USB report.terminal|USB report.terminal
+graphics-report.command|graphics-report.command
+Graphics report.terminal|Graphics report.terminal
+login-keyboard.command|login-keyboard.command
+Login keyboard.terminal|Login keyboard.terminal
+finish-setup.command|finish-setup.command
+Finish setup.terminal|Finish setup.terminal
+new-serial.command|New serial.command
+claw-sound.command|Claw Sound.command
+claw-sound.command|Claw Sound back.command
+controller-mouse.command|Controller mouse.command
+controller-gamepad.command|Controller gamepad.command
+Claw Setup.command|Claw Setup.command
+claw-update.command|Claw Update.command
+claw-update-undo.command|Claw Update undo.command'
+CLAWMAC_ROOT=${CLAW_CLAWMAC:-/Volumes/CLAWMAC}
+apply_update() {   # <ClawMac-update folder>
+	local P=$1 py ba0 ba1 m st bk old new L src dst
+	[ -f "$P/wujie-lnl/adapt_wujie_efi.py" ] && [ -d "$P/x" ] || die "$P is not a ClawMac update folder"
+	py=$P/python/bin/python3
+	[ -x "$py" ] || chmod -R u+x "$P/python/bin" 2>/dev/null
+	"$py" -I -c 'import plistlib' 2>/dev/null || die "the update's own Python does not run ($py)"
+	[ -d "$CLAWMAC_ROOT/claw-gfx" ] || die "$CLAWMAC_ROOT is not the CLAWMAC drive (no claw-gfx)"
+	efi_mount
+	st=$(modes_get ladder)
+	case $st in running*) die "an Accel test is running ($st): let it finish, then update";; esac
+	# the drive's graphics payload (claw-gfx, made in Windows from pinned sources) has to be the one this update
+	# expects: its SOURCES.txt names the pins; a newer graphics driver comes only through ClawMacSetup's Apply
+	local pin v
+	for pin in H3C_COMMIT UPSTREAM_ZIP_URL; do
+		v=$(sed -n "s/^$pin=//p" "$P/wujie-lnl/UPSTREAM" | tr -d '\r')
+		[ -z "$v" ] || grep -qF "$v" "$CLAWMAC_ROOT/claw-gfx/SOURCES.txt" 2>/dev/null ||
+			die "this update has a new graphics driver ($pin): use ClawMacSetup's Apply in Windows for it"
+	done
+	m=$(mode_of); case $m in safe|display|accel) ;; *) die "boot-args were edited by hand ($m): not updated";; esac
+	ba0=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")
+	bk="$CLAWMAC_ROOT/efi-backups/$(date +%Y%m%d-%H%M%S)-before-$(tr -dc 'A-Za-z0-9.' < "$P/claw-build.txt" | cut -c1-20)"
+	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" || die "could not back up the EFI to $bk"
+	ok "EFI backed up to ${bk#$CLAWMAC_ROOT/}"
+	# CLAW_DSDT: an ACPI dump's DSDT, as ClawMacSetup passes its own (tests); in macOS the drive already has the
+	# Claw's shutdown fixes from Windows, and update only adds what is missing
+	if ! "$py" -I "$P/wujie-lnl/adapt_wujie_efi.py" update --oc "$MNT/EFI/OC" --extra-kexts "$P/x" ${CLAW_DSDT:+--dsdt "$CLAW_DSDT"}; then
+		rm -rf "$MNT/EFI/OC" && ditto "$bk/EFI/OC" "$MNT/EFI/OC"
+		die "the EFI update failed: the backup is back in place"
+	fi
+	set_mode "$m" >/dev/null      # kernel extension switches from ClawModes.txt for the same mode, as Apply does
+	ba1=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")
+	if [ "$ba0" = "$ba1" ]; then ok "EFI updated; mode $m and its boot-args unchanged"
+	else warn "boot-args changed: before '$ba0', now '$ba1'"; fi
+	[ "$(modes_get ladder)" = "$st" ] || warn "Accel test result was '$st', now '$(modes_get ladder)'"
+	# the drive's scripts and tools, as ClawMacSetup's Apply copies them
+	L=$P/wujie-lnl
+	cp "$L/claw-wujie-gfx.sh" "$CLAWMAC_ROOT/claw-gfx/claw-wujie-gfx.sh"
+	[ -f "$P/x/clawpad" ] && cp "$P/x/clawpad" "$CLAWMAC_ROOT/claw-gfx/clawpad"
+	[ -d "$P/x/ClawKeyboard.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawKeyboard.app"; cp -R "$P/x/ClawKeyboard.app" "$CLAWMAC_ROOT/claw-gfx/"; }
+	while IFS='|' read -r src dst; do
+		[ -f "$L/$src" ] && cp "$L/$src" "$CLAWMAC_ROOT/$dst"
+	done <<<"$UPD_STARTERS"
+	rm -f "$CLAWMAC_ROOT/Install macOS.command"
+	cp "$P/claw-build.txt" "$CLAWMAC_ROOT/claw-build.txt"
+	ok "drive scripts and tools from build $(cat "$P/claw-build.txt")"
+	efi_unmount
+}
+efi_restore() {   # [backup folder]: the newest efi-backups entry back onto the EFI
+	local bk=${1:-}
+	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | sort | tail -1)
+	[ -d "$bk/EFI/OC" ] || die "no EFI backup in $CLAWMAC_ROOT/efi-backups"
+	efi_mount
+	rm -rf "$MNT/EFI.restoring" && ditto "$bk/EFI" "$MNT/EFI.restoring" || die "could not copy $bk"
+	rm -rf "$MNT/EFI" && mv "$MNT/EFI.restoring" "$MNT/EFI" || die "restore failed: the backup is still in $bk"
+	ok "EFI restored from ${bk#$CLAWMAC_ROOT/}"
+	efi_unmount
+}
+
 case $CMD in
 status) status;;
 install)
@@ -552,6 +638,8 @@ ladder) need_root; case ${MODE_ARG:-start} in
 	state) efi_mount; ladder_state; efi_unmount;;
 	health) ladder_health;;
 	*) die "ladder start|check|state|health";; esac;;
+apply-update) need_root; apply_update "${1:?update folder}";;
+efi-restore) need_root; efi_restore "${1:-}";;
 gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
 *) sed -n '2,18p' "$0"; exit 2;;

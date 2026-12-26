@@ -4,6 +4,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import IOKit.hid
 
 // MARK: keys
 
@@ -54,6 +55,126 @@ let layouts: [[[Key]]] = [
 let source = CGEventSource(stateID: .hidSystemState)
 let accessibilityPane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
 var lastTrustNag = Date.distantPast
+
+// MARK: log (~/Library/Logs/ClawKeyboard.log, read by usb-report.command)
+
+let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ClawKeyboard.log")
+func clawLog(_ line: String) {
+    let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    let text = "\(f.string(from: Date())) \(line)\n"
+    if let h = try? FileHandle(forWritingTo: logURL) { h.seekToEndOfFile(); h.write(text.data(using: .utf8)!); try? h.close() }
+    else { try? text.write(to: logURL, atomically: true, encoding: .utf8) }
+}
+
+// MARK: controller as mouse
+// The Claw's controller stays in gamepad mode (ClawPad.kext shows it as an Xbox 360 pad, 045e:028e) and this moves the
+// pointer from it: left stick moves, A clicks, B right-clicks, right stick scrolls. The firmware's own desktop mode
+// (clawpad desktop) moved nothing in macOS 26 on Dec 26, and this way games still get the gamepad when it is off.
+// Needs the Accessibility permission the keyboard already has (synthesized mouse events).
+final class StickMouse {
+    private var manager: IOHIDManager?
+    private var timer: Timer?
+    private var lx = 0.0, ly = 0.0, rx = 0.0, ry = 0.0
+    private var a = false, b = false, aDown = false, bDown = false
+    private var seen = false
+    private(set) var running = false
+    var speed: Double { UserDefaults.standard.object(forKey: "stickSpeed") as? Double ?? 1400 }   // points per second, full tilt
+
+    func start() {
+        guard !running else { return }
+        running = true; seen = false
+        let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        let pads: [[String: Any]] = [
+            [kIOHIDVendorIDKey: 0x045e, kIOHIDProductIDKey: 0x028e],                                        // ClawPad
+            [kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop, kIOHIDDeviceUsageKey: kHIDUsage_GD_GamePad],
+        ]
+        IOHIDManagerSetDeviceMatchingMultiple(m, pads as CFArray)
+        IOHIDManagerRegisterDeviceMatchingCallback(m, { ctx, _, _, dev in
+            let name = IOHIDDeviceGetProperty(dev, kIOHIDProductKey as CFString) as? String ?? "?"
+            let vid = IOHIDDeviceGetProperty(dev, kIOHIDVendorIDKey as CFString) as? Int ?? 0
+            let pid = IOHIDDeviceGetProperty(dev, kIOHIDProductIDKey as CFString) as? Int ?? 0
+            clawLog(String(format: "controller as mouse: gamepad found: %@ %04x:%04x", name, vid, pid))
+        }, nil)
+        IOHIDManagerRegisterInputValueCallback(m, { ctx, _, _, value in
+            Unmanaged<StickMouse>.fromOpaque(ctx!).takeUnretainedValue().input(value)
+        }, Unmanaged.passUnretained(self).toOpaque())
+        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
+        clawLog(String(format: "controller as mouse: on (HID open 0x%08x)", r))
+        manager = m
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { [weak self] _ in self?.tick(1.0 / 120) }
+    }
+
+    func stop() {
+        guard running else { return }
+        running = false
+        timer?.invalidate(); timer = nil
+        if let m = manager { IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone)) }
+        manager = nil
+        if aDown { button(.leftMouseUp, .left); aDown = false }
+        if bDown { button(.rightMouseUp, .right); bDown = false }
+        lx = 0; ly = 0; rx = 0; ry = 0
+        clawLog("controller as mouse: off")
+    }
+
+    private func input(_ v: IOHIDValue) {
+        let e = IOHIDValueGetElement(v)
+        let page = IOHIDElementGetUsagePage(e), usage = IOHIDElementGetUsage(e)
+        let raw = Double(IOHIDValueGetIntegerValue(v))
+        if !seen { seen = true; clawLog("controller as mouse: first input from the gamepad") }
+        if page == UInt32(kHIDPage_GenericDesktop) {
+            let lo = Double(IOHIDElementGetLogicalMin(e)), hi = Double(IOHIDElementGetLogicalMax(e))
+            guard hi > lo else { return }
+            let n = (raw - lo) / (hi - lo) * 2 - 1          // -1 ... 1
+            switch Int(usage) {
+            case kHIDUsage_GD_X: lx = n
+            case kHIDUsage_GD_Y: ly = n
+            case kHIDUsage_GD_Rx: rx = n
+            case kHIDUsage_GD_Ry: ry = n
+            default: break
+            }
+        } else if page == UInt32(kHIDPage_Button) {
+            if usage == 1 { a = raw != 0 } else if usage == 2 { b = raw != 0 }
+        }
+    }
+
+    private func shaped(_ x: Double, _ y: Double) -> (Double, Double) {
+        let m = (x * x + y * y).squareRoot(), dz = 0.15
+        guard m > dz else { return (0, 0) }
+        let k = pow(min((m - dz) / (1 - dz), 1), 2) / m
+        return (x * k, y * k)
+    }
+
+    private func location() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
+
+    private func button(_ t: CGEventType, _ which: CGMouseButton) {
+        CGEvent(mouseEventSource: source, mouseType: t, mouseCursorPosition: location(), mouseButton: which)?.post(tap: .cghidEventTap)
+    }
+
+    private func tick(_ dt: Double) {
+        let (mx, my) = shaped(lx, ly)
+        if mx != 0 || my != 0 {
+            var p = location()
+            p.x += CGFloat(mx * speed * dt); p.y += CGFloat(my * speed * dt)
+            var all = CGRect.null
+            var ids = [CGDirectDisplayID](repeating: 0, count: 8); var n: UInt32 = 0
+            CGGetActiveDisplayList(8, &ids, &n)
+            for i in 0..<Int(n) { all = all.union(CGDisplayBounds(ids[i])) }
+            if !all.isNull { p.x = min(max(p.x, all.minX), all.maxX - 1); p.y = min(max(p.y, all.minY), all.maxY - 1) }
+            let t: CGEventType = aDown ? .leftMouseDragged : (bDown ? .rightMouseDragged : .mouseMoved)
+            CGEvent(mouseEventSource: source, mouseType: t, mouseCursorPosition: p, mouseButton: aDown ? .left : .right)?.post(tap: .cghidEventTap)
+        }
+        if a != aDown { aDown = a; button(a ? .leftMouseDown : .leftMouseUp, .left) }
+        if b != bDown { bDown = b; button(b ? .rightMouseDown : .rightMouseUp, .right) }
+        let (sx, sy) = shaped(rx, ry)
+        if sx != 0 || sy != 0 {
+            CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
+                    wheel1: Int32(-sy * 900 * dt), wheel2: Int32(-sx * 900 * dt), wheel3: 0)?.post(tap: .cghidEventTap)
+        }
+    }
+}
+let stickMouse = StickMouse()
+
 
 // Without Accessibility permission macOS drops every synthesized key silently (Dec 26: the keyboard showed and typed
 // nothing). Say so the moment a key is pressed: open the settings pane (at most every 20 s) and tell how to fix it.
@@ -177,11 +298,177 @@ final class KeyboardView: NSView {
 
 // MARK: app
 
+
+// MARK: controller and lights window (big touch targets)
+// Lights: the rings around both sticks and the light under A B X Y, through `clawpad light` (the controller's working
+// memory only; MSI's own setting comes back in Windows and at the next power-on). The choice is set again when
+// ClawKeyboard starts (at login) and after sleep.
+final class ControlsWindow: NSObject {
+    let window: NSWindow
+    weak var app: App?
+    private var pending: DispatchWorkItem?
+    private let defaults = UserDefaults.standard
+    static let colors: [(String, String)] = [("Red", "FF0000"), ("Orange", "FF6000"), ("Yellow", "FFD000"), ("Green", "00FF00"),
+        ("Cyan", "00FFFF"), ("Blue", "0030FF"), ("Purple", "8000FF"), ("Pink", "FF2080"), ("White", "FFFFFF")]
+    static let effects: [(String, String)] = [("Off", "off"), ("Solid", "solid"), ("Breathe", "breathe"), ("Rainbow", "rainbow"),
+        ("Color cycle", "chroma"), ("Frost and fire", "frostfire")]
+    private var targetControl: NSSegmentedControl!
+    private var effectControl: NSSegmentedControl!
+    private var brightness: NSSlider!
+    private var speed: NSSlider!
+    private var status: NSTextField!
+    private var mouseButton: NSButton!
+    private var padButton: NSButton!
+
+    var effect: String { get { defaults.string(forKey: "lightEffect") ?? "solid" } set { defaults.set(newValue, forKey: "lightEffect") } }
+    var ring: String { get { defaults.string(forKey: "lightRings") ?? "FFFFFF" } set { defaults.set(newValue, forKey: "lightRings") } }
+    var buttons: String { get { defaults.string(forKey: "lightButtons") ?? "FFFFFF" } set { defaults.set(newValue, forKey: "lightButtons") } }
+    var bright: Int { get { defaults.object(forKey: "lightBrightness") as? Int ?? 80 } set { defaults.set(newValue, forKey: "lightBrightness") } }
+    var spd: Int { get { defaults.object(forKey: "lightSpeed") as? Int ?? 10 } set { defaults.set(newValue, forKey: "lightSpeed") } }
+    var chosen: Bool { get { defaults.bool(forKey: "lightChosen") } set { defaults.set(newValue, forKey: "lightChosen") } }
+
+    init(app: App) {
+        self.app = app
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 560), styleMask: [.titled, .closable],
+                          backing: .buffered, defer: false)
+        super.init()
+        window.title = "Controller and lights"
+        window.isReleasedWhenClosed = false
+        window.level = .floating
+        build()
+    }
+
+    private func big(_ title: String, _ action: Selector, tag: Int = 0) -> NSButton {
+        let b = NSButton(title: title, target: self, action: action)
+        b.bezelStyle = .regularSquare
+        b.font = .systemFont(ofSize: 18, weight: .medium)
+        b.tag = tag
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        return b
+    }
+    private func label(_ t: String) -> NSTextField {
+        let l = NSTextField(labelWithString: t); l.font = .systemFont(ofSize: 17, weight: .semibold); return l
+    }
+    private func row(_ views: [NSView]) -> NSStackView {
+        let r = NSStackView(views: views); r.orientation = .horizontal; r.distribution = .fillEqually; r.spacing = 10; return r
+    }
+
+    private func build() {
+        let v = NSStackView(); v.orientation = .vertical; v.alignment = .leading; v.spacing = 12
+        v.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
+        v.addArrangedSubview(label("Controller"))
+        mouseButton = big("Mouse (left stick, A click, B right click)", #selector(mouseMode))
+        padButton = big("Gamepad (games)", #selector(gamepadMode))
+        let r0 = row([mouseButton, padButton]); v.addArrangedSubview(r0)
+        v.addArrangedSubview(label("Lights"))
+        targetControl = NSSegmentedControl(labels: ["Rings and buttons", "Rings only", "Buttons only"], trackingMode: .selectOne,
+                                           target: nil, action: nil)
+        targetControl.selectedSegment = 0
+        targetControl.font = .systemFont(ofSize: 16)
+        v.addArrangedSubview(targetControl)
+        var swatches: [NSView] = []
+        for (i, c) in ControlsWindow.colors.enumerated() {
+            let b = big(c.0, #selector(pickColor(_:)), tag: i)
+            b.wantsLayer = true
+            b.contentTintColor = NSColor(hex: c.1)
+            swatches.append(b)
+        }
+        v.addArrangedSubview(row(Array(swatches[0..<5])))
+        v.addArrangedSubview(row(Array(swatches[5...])))
+        effectControl = NSSegmentedControl(labels: ControlsWindow.effects.map { $0.0 }, trackingMode: .selectOne,
+                                           target: self, action: #selector(pickEffect))
+        effectControl.font = .systemFont(ofSize: 16)
+        effectControl.selectedSegment = ControlsWindow.effects.firstIndex { $0.1 == effect } ?? 1
+        v.addArrangedSubview(effectControl)
+        brightness = NSSlider(value: Double(bright), minValue: 0, maxValue: 100, target: self, action: #selector(slid))
+        speed = NSSlider(value: Double(spd), minValue: 0, maxValue: 20, target: self, action: #selector(slid))
+        for sl in [brightness!, speed!] { sl.isContinuous = true; sl.controlSize = .large }
+        v.addArrangedSubview(row([label("Brightness"), brightness]))
+        v.addArrangedSubview(row([label("Effect speed"), speed]))
+        status = NSTextField(labelWithString: ""); status.font = .systemFont(ofSize: 14); status.textColor = .secondaryLabelColor
+        v.addArrangedSubview(status)
+        for sub in v.arrangedSubviews where sub !== status {
+            sub.translatesAutoresizingMaskIntoConstraints = false
+            sub.widthAnchor.constraint(equalTo: v.widthAnchor, constant: -36).isActive = true
+        }
+        window.contentView = v
+    }
+
+    func show() {
+        refreshMode()
+        window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+    }
+    func refreshMode() {
+        let on = app?.stickMouseOn ?? false
+        mouseButton.state = on ? .on : .off; padButton.state = on ? .off : .on
+        mouseButton.setButtonType(.pushOnPushOff); padButton.setButtonType(.pushOnPushOff)
+        mouseButton.state = on ? .on : .off; padButton.state = on ? .off : .on
+    }
+    @objc func mouseMode() { app?.padDesktop(); refreshMode() }
+    @objc func gamepadMode() { app?.padGamepad(); refreshMode() }
+    @objc func pickColor(_ b: NSButton) {
+        let hex = ControlsWindow.colors[b.tag].1
+        switch targetControl.selectedSegment {
+        case 1: ring = hex
+        case 2: buttons = hex
+        default: ring = hex; buttons = hex
+        }
+        if effect == "off" { effect = "solid"; effectControl.selectedSegment = 1 }
+        apply(now: false)
+    }
+    @objc func pickEffect() { effect = ControlsWindow.effects[effectControl.selectedSegment].1; apply(now: false) }
+    @objc func slid() { bright = Int(brightness.doubleValue.rounded()); spd = Int(speed.doubleValue.rounded()); apply(now: false) }
+
+    // debounced: a slider sends many values; the controller takes one write at a time
+    func apply(now: Bool) {
+        chosen = true
+        pending?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.send() }
+        pending = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + (now ? 0 : 0.35), execute: w)
+    }
+    func send() {
+        let args = ["light", effect, "rings=\(ring)", "buttons=\(buttons)", "brightness=\(bright)", "speed=\(spd)"]
+        DispatchQueue.global().async {
+            let r = runClawpad(args)
+            DispatchQueue.main.async { [weak self] in self?.status.stringValue = r.ok ? "Lights set" : "Lights not set: \(r.message)" }
+        }
+    }
+    func reapply() { if chosen { send() } }
+}
+
+struct ClawpadResult { let ok: Bool; let message: String }
+func runClawpad(_ args: [String]) -> ClawpadResult {
+    let tool = "/usr/local/bin/clawpad"
+    guard FileManager.default.isExecutableFile(atPath: tool) else {
+        clawLog("clawpad \(args.joined(separator: " ")): not installed")
+        return ClawpadResult(ok: false, message: "the controller tool is not installed (Claw Setup on CLAWMAC installs it)")
+    }
+    let p = Process(); p.executableURL = URL(fileURLWithPath: tool); p.arguments = args
+    let err = Pipe(), out = Pipe(); p.standardError = err; p.standardOutput = out
+    do { try p.run() } catch { clawLog("clawpad \(args.joined(separator: " ")): \(error)"); return ClawpadResult(ok: false, message: "\(error)") }
+    p.waitUntilExit()
+    let o = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    let e = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    clawLog("clawpad \(args.joined(separator: " ")): exit \(p.terminationStatus); \(o.replacingOccurrences(of: "\n", with: " | "))\(e.replacingOccurrences(of: "\n", with: " | "))")
+    return ClawpadResult(ok: p.terminationStatus == 0, message: e.isEmpty ? o : e)
+}
+
+extension NSColor {
+    convenience init(hex: String) {
+        let v = Int(hex, radix: 16) ?? 0xFFFFFF
+        self.init(srgbRed: CGFloat((v >> 16) & 255) / 255, green: CGFloat((v >> 8) & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
+    }
+}
+
 final class App: NSObject, NSApplicationDelegate {
     var panel: KeyPanel!
     var keyboard: KeyboardView!
     var status: NSStatusItem!
     var autoItem: NSMenuItem!
+    var mouseItem: NSMenuItem!
+    var padItem: NSMenuItem!
     var observer: AXObserver?
     var observedPid: pid_t = 0
     var hideWork: DispatchWorkItem?
@@ -217,12 +504,23 @@ final class App: NSObject, NSApplicationDelegate {
         autoItem.state = autoShow ? .on : .off
         if hotKeyCode >= 0 { m.addItem(withTitle: "Quick-settings button shows or hides it", action: nil, keyEquivalent: "").isEnabled = false }
         m.addItem(.separator())
-        m.addItem(withTitle: "Controller: mouse and keyboard", action: #selector(padDesktop), keyEquivalent: "").target = self
-        m.addItem(withTitle: "Controller: gamepad (for games)", action: #selector(padGamepad), keyEquivalent: "").target = self
+        mouseItem = m.addItem(withTitle: "Controller: mouse and keyboard", action: #selector(padDesktop), keyEquivalent: "")
+        mouseItem.target = self
+        padItem = m.addItem(withTitle: "Controller: gamepad (for games)", action: #selector(padGamepad), keyEquivalent: "")
+        padItem.target = self
+        m.addItem(withTitle: "Controller: MSI desktop mode (firmware)", action: #selector(padFirmwareDesktop), keyEquivalent: "").target = self
+        m.addItem(withTitle: "Controller and lights…", action: #selector(showControls), keyEquivalent: "").target = self
         m.addItem(.separator())
         m.addItem(withTitle: "Typing permission (Accessibility)…", action: #selector(openAccessibility), keyEquivalent: "").target = self
         m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         status.menu = m
+        markPad()
+        if stickMouseOn { stickMouse.start() }
+        controls = ControlsWindow(app: self)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.controls.reapply() }   // at login
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self?.controls.reapply() }
+        }
 
         let hk = registerHotKey()
         if CommandLine.arguments.contains("--check-hotkey") {     // CI: the hot key registers on this macOS
@@ -278,23 +576,31 @@ final class App: NSObject, NSApplicationDelegate {
     func hide() { hideWork?.cancel(); panel.orderOut(nil); keyboard.layer_ = 0; keyboard.shift = false }
     @objc func showFromMenu() { hiddenByUser = false; show() }
     @objc func hideFromMenu() { hiddenByUser = true; hide() }
-    // The controller's firmware mode, through /usr/local/bin/clawpad (claw-wujie-gfx.sh installs it). The first switch
-    // asks for Input Monitoring for ClawKeyboard; the controller reconnects after each switch.
     @objc func openAccessibility() { NSWorkspace.shared.open(accessibilityPane) }
-    @objc func padDesktop() { clawpad("desktop") }
-    @objc func padGamepad() { clawpad("xinput") }
-    func clawpad(_ mode: String) {
-        let tool = "/usr/local/bin/clawpad"
-        guard FileManager.default.isExecutableFile(atPath: tool) else {
-            alert("clawpad is not installed", "Double-click \"Claw Setup\" on CLAWMAC once; it installs the controller tool."); return
-        }
-        let p = Process(); p.executableURL = URL(fileURLWithPath: tool); p.arguments = [mode]
-        let err = Pipe(); p.standardError = err; p.standardOutput = Pipe()
-        do { try p.run() } catch { alert("Could not switch the controller", "\(error)"); return }
-        p.waitUntilExit()
-        if p.terminationStatus != 0 {
-            let msg = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            alert("Could not switch the controller", msg.isEmpty ? "System Settings > Privacy & Security > Input Monitoring: turn on ClawKeyboard, then try again." : msg)
+    // Mouse and keyboard: the pad stays in gamepad mode and the sticks move the pointer (StickMouse); kept across starts.
+    var stickMouseOn: Bool {
+        get { defaults.object(forKey: "stickMouse") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "stickMouse") }
+    }
+    @objc func padDesktop() {
+        clawpad("xinput", quiet: true)
+        stickMouseOn = true; stickMouse.start(); markPad()
+    }
+    @objc func padGamepad() {
+        stickMouseOn = false; stickMouse.stop(); markPad()
+        clawpad("xinput", quiet: false)
+    }
+    var controls: ControlsWindow!
+    @objc func showControls() { controls.show() }
+    @objc func padFirmwareDesktop() {
+        stickMouseOn = false; stickMouse.stop(); markPad()
+        clawpad("desktop", quiet: false)
+    }
+    func markPad() { mouseItem.state = stickMouseOn ? .on : .off; padItem.state = stickMouseOn ? .off : .on }
+    func clawpad(_ mode: String, quiet: Bool) {
+        let r = runClawpad([mode])
+        if !r.ok && !quiet {
+            alert("Could not switch the controller", r.message.isEmpty ? "System Settings > Privacy & Security > Input Monitoring: turn on ClawKeyboard, then try again." : r.message)
         }
     }
     func alert(_ title: String, _ text: String) {

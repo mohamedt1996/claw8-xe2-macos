@@ -248,6 +248,8 @@ function Copy-InstallStarters([string]$root) {   # the offline install's script,
     Copy-Item (Join-Path $WujieDir 'claw-sound.command') (Join-Path $root 'Claw Sound back.command')  # previous one
     Copy-Item (Join-Path $WujieDir 'controller-mouse.command') (Join-Path $root 'Controller mouse.command')      # sticks = pointer
     Copy-Item (Join-Path $WujieDir 'controller-gamepad.command') (Join-Path $root 'Controller gamepad.command')  # games
+    Copy-Item (Join-Path $WujieDir 'claw-update.command') (Join-Path $root 'Claw Update.command')        # later updates from macOS
+    Copy-Item (Join-Path $WujieDir 'claw-update-undo.command') (Join-Path $root 'Claw Update undo.command')
     Remove-Item (Join-Path $root 'Install macOS.command') -ErrorAction SilentlyContinue   # an earlier build's; Terminal didn't open it
     $bld = if ($env:CLAWMAC_BUILD) { $env:CLAWMAC_BUILD } else { 'unknown (not run from ClawMacSetup.exe)' }
     [IO.File]::WriteAllText((Join-Path $root 'claw-build.txt'), "$bld`n")   # which build's files (Claw Setup log, report)

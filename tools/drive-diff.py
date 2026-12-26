@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""drive-diff.py <drive A> <drive B> [allowed path ...]: every difference between two made drives (CLAWMAC trees).
+"""drive-diff.py [--loose-mode] <drive A> <drive B> [allowed path ...]: every difference between two made drives.
+
+--loose-mode: the two drives may be in different EFI modes (config.plist boot-args and kernel extension switches,
+ClawModes.txt accel/ladder lines are not compared).
 
 Files compared by SHA-256; config.plist compared entry by entry without PlatformInfo (each drive gets its own SMBIOS);
 text files listed with their differing lines. Exit 1 when a difference is not in the allowed list."""
@@ -8,7 +11,19 @@ import os
 import plistlib
 import sys
 
-a, b, allowed = sys.argv[1], sys.argv[2], set(sys.argv[3:])
+args = sys.argv[1:]
+loose = "--loose-mode" in args
+args = [x for x in args if x != "--loose-mode"]
+a, b, allowed = args[0], args[1], set(args[2:])
+MODE_LINES = ("accel=", "accelbase=", "ladder=", "laddergen=")
+
+
+def unmode(c):
+    for g in c.get("NVRAM", {}).get("Add", {}).values():
+        g.pop("boot-args", None)
+    for e in c.get("Kernel", {}).get("Add", []):
+        e.pop("Enabled", None)
+    return c
 
 
 def files(root):
@@ -54,11 +69,16 @@ for r in sorted(set(fa) | set(fb)):
     elif r.endswith("config.plist"):
         ca, cb = plistlib.load(open(fa[r], "rb")), plistlib.load(open(fb[r], "rb"))
         ca.pop("PlatformInfo", None); cb.pop("PlatformInfo", None)
+        if loose:
+            ca, cb = unmode(ca), unmode(cb)
         out = []
         walk(ca, cb, "", out)
         if not out:
             continue
         msg = "differs: %s\n      " % r + "\n      ".join(out[:40])
+    elif loose and r.endswith("ClawModes.txt") and [l for l in open(fa[r]).read().replace("\r", "").splitlines() if not l.startswith(MODE_LINES)] == \
+            [l for l in open(fb[r]).read().replace("\r", "").splitlines() if not l.startswith(MODE_LINES)]:
+        continue
     else:
         msg = "differs: %s" % r
         try:

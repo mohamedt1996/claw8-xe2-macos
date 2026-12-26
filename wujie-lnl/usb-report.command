@@ -26,6 +26,19 @@ out=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/usb-report.txt
 		j=$(tr -d '\n' < "$f"); echo "$j" | grep -o '"exception" *: *{[^}]*}' | head -1; echo "$j" | grep -o '"symbol" *: *"[^"]*"' | head -15 | sed 's/"symbol" *: *//' | tr '\n' ' '; echo; done
 	echo "-- log this start (IntelBluetooth, IBT, bluetoothd errors)"
 	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "IntelBluetooth" OR senderImagePath CONTAINS[c] "IntelBTPatcher" OR senderImagePath CONTAINS[c] "BlueToolFixup" OR eventMessage CONTAINS[c] "IntelBluetooth" OR eventMessage CONTAINS "IBT" OR eventMessage CONTAINS[c] "BlueToolFixup" OR (process == "bluetoothd" AND messageType IN {16, 17})' 2>/dev/null | grep -v "Disconnected from bluetoothd" | tail -150
+	echo; echo "== controller (MSI 0db0:1901): USB interfaces and their drivers, ClawPad, the mode switch, lights"
+	ioreg -lw0 -r -c IOUSBHostDevice 2>/dev/null | awk '
+		/\+-o /{ if (keep) print blk; blk=$0; keep=0; next }
+		/"idVendor" = 3504|"VendorID" = 3504|"IOClass" = "(ClawPad|ClawPadMode|Xbox360ControllerClass|AppleUserHIDDevice|IOUSBHostHIDDevice)"/{ keep=1 }
+		/"(bInterfaceNumber|bInterfaceClass|bcdDevice|PrimaryUsagePage|PrimaryUsage|ClawPad[A-Za-z]*|IOClass)" =/{ blk=blk "\n" $0 }
+		END{ if (keep) print blk }' | cut -c1-160 | head -80
+	echo "-- mode as the controller reports it (clawpad)"
+	if [ -x /usr/local/bin/clawpad ]; then /usr/local/bin/clawpad 2>&1 & p=$!; ( sleep 10; kill $p 2>/dev/null ) & k=$!; wait $p; echo "(exit $?)"; kill $k 2>/dev/null
+	else echo "clawpad not installed"; fi
+	echo "-- ClawKeyboard log (menu choices, clawpad answers, controller as mouse)"
+	for f in /Users/*/Library/Logs/ClawKeyboard.log; do [ -f "$f" ] && tail -40 "$f"; done
+	echo "-- kernel log this start (ClawPad, USB HID drivers)"
+	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "ClawPad" OR eventMessage CONTAINS "IOUSBHostHIDDevice" OR eventMessage CONTAINS "AppleUserHIDDevice"' 2>/dev/null | tail -40
 	echo; echo "== clock (the Claw started some times with the date months off)"
 	date; date -u; sysctl -n kern.boottime
 	systemsetup -getusingnetworktime 2>/dev/null; systemsetup -getnetworktimeserver 2>/dev/null

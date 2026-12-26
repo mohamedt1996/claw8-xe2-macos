@@ -26,3 +26,7 @@ EXTRA_KEXTS_URL=https://github.com/Mohamedt1996/claw8-xe2-macos/releases/downloa
 # Python for ClawMacSetup.exe (embedded in the exe, runs the adapter and macrecovery.py): python.org's embeddable zip.
 PYTHON_EMBED_URL=https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip
 PYTHON_EMBED_SHA256=8d3f33be9eb810f23c102f08475af2854e50484b8e4e06275e937be61ce3d2fb
+# Python for "Claw Update" in macOS (ClawMac-update.zip): macOS has no Python of its own; relocatable CPython 3.12.7
+# for x86_64 macOS from python-build-standalone (PSF licence).
+PYTHON_MAC_URL=https://github.com/astral-sh/python-build-standalone/releases/download/20241016/cpython-3.12.7+20241016-x86_64-apple-darwin-install_only_stripped.tar.gz
+PYTHON_MAC_SHA256=848405b92bda20fad1f9bba99234c7d3f11e0b31e46f89835d1cb3d735e932aa

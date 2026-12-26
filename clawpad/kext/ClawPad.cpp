@@ -220,6 +220,12 @@ void ClawPad::handleRead(IOReturn status, uint32_t bytes)
 			OSWriteLittleInt16(rep, off, (uint16_t)~y);
 		}
 		fHid->handleReport(fReport, kIOHIDReportTypeInput);
+		if (++fReports == 1 || (fReports & 1023) == 0)     // the report shows whether input arrives (Dec 26: sticks moved nothing)
+			setProperty("ClawPadInputReports", fReports, 32);
+	} else if (++fOther == 1 || (fOther & 255) == 0) {
+		setProperty("ClawPadOtherPackets", fOther, 32);
+		if (bytes >= 2)
+			setProperty("ClawPadLastOtherPacket", (uint64_t)((in[0] << 8) | in[1]), 16);
 	}
 	queueRead();
 }
@@ -245,9 +251,36 @@ IOReturn ClawPad::sendMode(uint8_t mode)
 	return r;
 }
 
+// A light write from clawpad when the configuration interface is not reachable as a HID device: only
+// WRITE_PROFILE_DATA (0x21) of profile 1 into the light frames (8 frames of 0x24 bytes at 0x01fa, older firmware,
+// or 0x024a, Linux hid-msi's rgb_addr_old/new). Nothing else passes: no SYNC_TO_ROM, no M keys, no reset, no firmware.
+IOReturn ClawPad::sendLight(OSData *data)
+{
+	if (fStopping || !fIntf || !data || data->getLength() < 9 || data->getLength() > 64)
+		return kIOReturnBadArgument;
+	uint8_t rep[64] = {};
+	memcpy(rep, data->getBytesNoCopy(), data->getLength());
+	uint16_t addr = (uint16_t)((rep[6] << 8) | rep[7]);
+	bool inOld = addr >= 0x01fa && addr < 0x01fa + 8 * 0x24, inNew = addr >= 0x024a && addr < 0x024a + 8 * 0x24;
+	if (rep[0] != 0x0f || rep[1] || rep[2] || rep[3] != 0x3c || rep[4] != 0x21 || rep[5] != 0x01 || !(inOld || inNew))
+		return kIOReturnNotPermitted;
+	StandardUSB::DeviceRequest req;
+	req.bmRequestType = 0x21;
+	req.bRequest = 0x09;
+	req.wValue = (uint16_t)((2 << 8) | 0x0f);
+	req.wIndex = kCfgInterface;
+	req.wLength = sizeof(rep);
+	uint32_t done = 0;
+	IOReturn r = fIntf->deviceRequest(req, rep, done, 1000);
+	setProperty("ClawPadLightSent", (uint64_t)r, 32);
+	return r;
+}
+
 IOReturn ClawPad::setProperties(OSObject *properties)
 {
 	OSDictionary *d = OSDynamicCast(OSDictionary, properties);
+	if (OSData *l = d ? OSDynamicCast(OSData, d->getObject("ClawPadLight")) : nullptr)
+		return sendLight(l);
 	OSString *m = d ? OSDynamicCast(OSString, d->getObject("ClawPadMode")) : nullptr;
 	if (!m)
 		return kIOReturnUnsupported;
