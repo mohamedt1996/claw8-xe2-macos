@@ -28,7 +28,7 @@ if VTCopyVideoDecoderList(nil, &list) == noErr, let a = list as? [[String: Any]]
         let name = d[kVTVideoDecoderList_DecoderName as String] as? String ?? "?"
         let id = d[kVTVideoDecoderList_DecoderID as String] as? String ?? "?"
         var hw = "?"
-        if #available(macOS 11.0, *), let h = d[kVTVideoDecoderList_IsHardwareAccelerated as String] as? Bool { hw = h ? "hardware" : "software" }
+        if let k = d.keys.first(where: { $0.contains("HardwareAccelerated") }), let h = d[k] as? Bool { hw = h ? "hardware" : "software" }
         print("  \(ct)  \(name)  [\(id)]  \(hw)")
     }
 } else { print("  (no list)") }
