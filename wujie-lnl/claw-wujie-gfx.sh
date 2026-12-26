@@ -693,13 +693,16 @@ airdrop() {   # on|off|status
 	m=$(mode_of); case $m in safe|display|accel) ;; *) die "boot-args were edited by hand ($m): not changed";; esac
 	new=""; for w in $ex; do case $w in -itlawdl|-itlawdlcoex) ;; *) new="$new $w";; esac; done
 	[ $want = on ] && new="$new -itlawdl"
-	new=$(echo $new)
-	if [ "$new" = "$(echo $ex)" ]; then ok "AirDrop option already $want"; efi_unmount; return 0; fi
+	if [ "$(echo $new)" = "$(echo $ex)" ]; then ok "AirDrop option already $want"; efi_unmount; return 0; fi
 	bk="$CLAWMAC_ROOT/efi-backups/$(date +%Y%m%d-%H%M%S)-before-airdrop-$want"
 	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" || die "could not back up the EFI: nothing changed"
 	ok "EFI backed up to ${bk#$CLAWMAC_ROOT/}"
 	ba0=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")
-	modes_set extra "$new"
+	# the extra line edited in place, line ending kept (a Windows-made drive has CRLF), so off gives back the same file
+	local f="$MNT/EFI/$OCN/ClawModes.txt"
+	grep -q '^extra=' "$f" || printf 'extra=\n' >> "$f"
+	perl -pi -e 's/ -itlawdl(coex)?(?=[ \r\n]|$)//g if /^extra=/' "$f"
+	[ $want = on ] && perl -pi -e 's/^(extra=[^\r\n]*)/$1 -itlawdl/' "$f"
 	set_mode "$m" >/dev/null
 	ba1=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")
 	[ "$(modes_get ladder)" = "$st" ] || warn "Accel test result was '$st', now '$(modes_get ladder)'"
