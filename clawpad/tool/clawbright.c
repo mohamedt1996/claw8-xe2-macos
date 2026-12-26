@@ -111,7 +111,7 @@ static int info(void)
 	if (!sysctlbyname("debug.intelxefb_blinfo", buf, &l, NULL, 0)) printf("driver: %.*s\n", (int)l, buf);
 	for (int c = 0; c < 2; c++) {
 		uint32_t ctl = 0, f = 0, d = 0;
-		int ok = !peek(CTL(c), &ctl) & !peek(FREQ(c), &f) & !peek(DUTY(c), &d);
+		int ok = (peek(CTL(c), &ctl) | peek(FREQ(c), &f) | peek(DUTY(c), &d)) == 0;
 		printf("PWM controller %d: %s CTL 0x%08x (enable %d, polarity %d) FREQ %u DUTY %u (%.1f%%)\n", c, ok ? "" : "unreadable",
 		       ctl, !!(ctl & PWM_ENABLE), !!(ctl & (1u << 29)), f, d, f ? 100.0 * d / f : 0);
 	}

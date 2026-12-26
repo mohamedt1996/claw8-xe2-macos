@@ -526,43 +526,45 @@ jobs:
           # Claw Update app as he uses it (password through sudo's pipe; the runner needs none)
           echo | "$A" --cli-update "$F" "$Z" | tee "$T/u.log"
           grep -q 'download checked' "$T/u.log"; grep -q 'EFI backed up' "$T/u.log"; grep -q 'boot-args unchanged' "$T/u.log"
-          grep -q 'updated EFI complete' "$T/u.log"; [ ! -e "$D/EFI/OC.new" ] && [ ! -e "$D/EFI/OC.old" ]
-          grep -q 'Claw Update app' "$D/reports/claw-update.log" || grep -q 'download checked' "$D/reports/claw-update.log"
-          python3 tools/ibt_fwcheck.py "$K" third_party/linux-firmware/intel
-          [ "$(sed -n 's/^ladder=//p' "$M" | tail -1)" = done:1 ] && [ "$(sed -n 's/^laddergen=//p' "$M" | tail -1)" = 2 ]
-          [ -d "$D/claw-gfx/ClawUpdate.app" ]
+          chk() { "$@" || { echo "::error::check failed: $*"; exit 1; }; }
+          chk grep -q 'updated EFI complete' "$T/u.log"; chk test ! -e "$D/EFI/OC.new"; chk test ! -e "$D/EFI/OC.old"
+          chk grep -q 'download checked' "$D/reports/claw-update.log"
+          chk python3 tools/ibt_fwcheck.py "$K" third_party/linux-firmware/intel
+          echo "ladder: $(grep '^ladder' "$M" | tr '\n' ' ')"
+          chk test "$(sed -n 's/^ladder=//p' "$M" | tail -1)" = done:1; chk test "$(sed -n 's/^laddergen=//p' "$M" | tail -1)" = 2
+          chk test -d "$D/claw-gfx/ClawUpdate.app"; chk test -f "$D/claw-gfx/clawbright"
           # not enough room on the EFI partition: refused before anything is written
           ditto "$D" "$T/d0"; ditto "$T/d0" "$T/d0b"
           if CLAW_CLAWMAC="$T/d0" CLAW_EFI_DIR="$T/d0" CLAW_EFI_FREE_KB=1000 bash "$P/Claw Update.command" > "$T/u0.log" 2>&1; then echo "::error::updated without room"; exit 1; fi
-          grep -q 'MB free' "$T/u0.log"; diff -r "$T/d0b/EFI" "$T/d0/EFI"
+          chk grep -q 'MB free' "$T/u0.log"; chk diff -r "$T/d0b/EFI" "$T/d0/EFI"
           # a power cut between the two renames: OC.old and a checked OC.new; the next run puts the checked one in place
           ditto "$D" "$T/d1"; mv "$T/d1/EFI/OC" "$T/d1/EFI/OC.old"; ditto "$T/d1/EFI/OC.old" "$T/d1/EFI/OC.new"; : > "$T/d1/EFI/OC.new/.claw-checked"
-          sudo env CLAW_EFI_DIR="$T/d1" bash "$G" ladder state; [ -f "$T/d1/EFI/OC/config.plist" ] && [ ! -e "$T/d1/EFI/OC/.claw-checked" ]
+          sudo env CLAW_EFI_DIR="$T/d1" bash "$G" ladder state; chk test -f "$T/d1/EFI/OC/config.plist"; chk test ! -e "$T/d1/EFI/OC/.claw-checked"
           # Gatekeeper: what macOS says of the app downloaded with Safari's quarantine flag (he allows it once)
           ditto "$P/x/ClawUpdate.app" "$T/q/Claw Update.app"; xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$T/q/Claw Update.app"
           spctl --assess --type execute -vv "$T/q/Claw Update.app" 2>&1 || true
           [ "$(ba "$D")" = "$ba0" ] || { echo "boot-args changed: $(ba "$D")"; exit 1; }
-          [ "$(sed -n 's/^accel=//p' "$M" | tail -1)" = "$acc0" ]
-          b=$(ls -d "$D"/efi-backups/*/ | tail -1); diff -r "$T/before/EFI" "$b/EFI"
-          grep -q '<integer>55</integer>' "$D/EFI/OC/Kexts/IntelBluetoothFirmware.kext/Contents/Info.plist"
-          [ -f "$D/Claw Update.command" ] && [ -f "$D/Claw Update undo.command" ]; [ "$(cat "$D/claw-build.txt")" = "${GITHUB_SHA::7}" ]
+          chk test "$(sed -n 's/^accel=//p' "$M" | tail -1)" = "$acc0"
+          b=$(ls -d "$D"/efi-backups/*/ | tail -1); chk diff -r "$T/before/EFI" "$b/EFI"
+          chk grep -q '<integer>55</integer>' "$D/EFI/OC/Kexts/IntelBluetoothFirmware.kext/Contents/Info.plist"
+          chk test -f "$D/Claw Update.command"; chk test -f "$D/Claw Update undo.command"; chk test "$(cat "$D/claw-build.txt")" = "${GITHUB_SHA::7}"
           echo | "$A" --cli-check "$F" | grep -q "installed: ${GITHUB_SHA::7}  latest: ${GITHUB_SHA::7}  needs Windows: no"
-          cmp "$D/claw-gfx/claw-wujie-gfx.sh" wujie-lnl/claw-wujie-gfx.sh
+          chk cmp "$D/claw-gfx/claw-wujie-gfx.sh" wujie-lnl/claw-wujie-gfx.sh
           # equals ClawMacSetup's Apply on the same drive (modes apart: his is accel, the Windows test display)
           python3 tools/drive-diff.py --loose-mode "$D" "$T/ut/upgraded" CLAW-REPORT.txt CLAW-CHECK.txt smbios.txt \
             'EFI/OC/config.plist.bak-*' 'efi-backups/*' 'reports/*'
           # the drive's own Claw Update (now on CLAWMAC) finds the update in Downloads, and a second run changes nothing
           mkdir -p "$HOME/Downloads"; cp "$T/mu/ClawMac-update.zip" "$HOME/Downloads/"
           ditto "$D" "$T/after1"
-          CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$D/Claw Update.command" | tee "$T/u2.log"; grep -q 'boot-args unchanged' "$T/u2.log"
+          CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$D/Claw Update.command" | tee "$T/u2.log"; chk grep -q 'boot-args unchanged' "$T/u2.log"
           python3 tools/drive-diff.py "$D" "$T/after1" 'EFI/OC/config.plist.bak-*' 'efi-backups/*' 'reports/*'
           # refused while an Accel test runs, nothing changed
           ditto "$D" "$T/d2"; sed -i '' 's/^ladder=.*/ladder=running:1/' "$T/d2/EFI/OC/ClawModes.txt"; ditto "$T/d2" "$T/d2b"
           if CLAW_CLAWMAC="$T/d2" CLAW_EFI_DIR="$T/d2" CLAW_NO_SETUP=1 bash "$P/Claw Update.command" > "$T/u3.log" 2>&1; then echo "updated during an Accel test"; exit 1; fi
-          grep -q 'Accel test is running' "$T/u3.log"; diff -r "$T/d2b/EFI" "$T/d2/EFI"
+          chk grep -q 'Accel test is running' "$T/u3.log"; chk diff -r "$T/d2b/EFI" "$T/d2/EFI"
           # undo puts the newest backup back
           CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$D/Claw Update undo.command"
-          diff -r "$T/after1/EFI" "$D/EFI"
+          chk diff -r "$T/after1/EFI" "$D/EFI"
           echo "RESULT: Claw Update (app) from f753461's state kept boot-args (accel), ladder=done:1 and serials, backed up the EFI, put the BlazarI Bluetooth driver on, equals Windows Apply apart from the mode, is idempotent, refuses during a test, undo restores"
 
   publish:
