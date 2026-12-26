@@ -296,6 +296,8 @@ jobs:
           sudo bash "$t/claw-gfx/claw-wujie-gfx.sh" reports; sudo launchctl bootout system/com.claw.reports || true
           [ -x /usr/local/share/claw/claw-wujie-gfx.sh ]
           sudo env CLAW_EFI_DIR=$d CLAW_NO_REBOOT=1 bash $G ladder start; [ "$(lad)" = running:1 ]
+          # an earlier step's test CLAWMAC image: detached, so the only CLAWMAC is this step's
+          for v in $(mount | sed -n 's|^\(/dev/disk[0-9]*\)s[0-9]* on /Volumes/CLAWMAC.*|\1|p' | sort -u); do hdiutil detach -force "$v" || true; done
           # a CLAWMAC partition that macOS has not mounted (as before a login), with no claw-gfx folder on it
           hdiutil create -size 64m -fs MS-DOS -volname CLAWMAC -layout MBRSPUD "$t/cm.dmg" >/dev/null
           dev=$(hdiutil attach -nomount "$t/cm.dmg" | awk 'NR==1{print $1}'); diskutil list "$dev"
