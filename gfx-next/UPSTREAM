@@ -1,0 +1,5 @@
+# The next graphics driver (test): pins for .github/workflows/gfx-next.yml
+LNL_COMMIT=b8b319f465ddd2f496ee2f7b0a95bcd50b4d208a
+MKSDK_COMMIT=3f750085caa17ec3a7880f11c11bf4f48cd6a164
+LILU_COMMIT=05001c3997eb2d7f342ebf006068702732710e37
+VKH_COMMIT=b32b336a4e540ca06c830c48deee337b6f5bca20
