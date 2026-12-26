@@ -24,13 +24,13 @@ jobs:
           # the SDK of the newest Lilu release (headers and libraries; the drive's Lilu is 1.7.3, compatible from 1.2.0)
           url=$(gh api repos/acidanthera/Lilu/releases/latest --jq '.assets[] | select(.name | endswith("-DEBUG.zip")) | .browser_download_url')
           echo "Lilu SDK: $url"; echo "$url" > lilu.txt; curl -fsSL -o lilu.zip "$url"
-          unzip -q lilu.zip -d lilu && cp -R lilu/Lilu.kext ntid/src/Lilu.kext
-          git clone -q --depth 1 https://github.com/acidanthera/MacKernelSDK ntid/src/MacKernelSDK
-          python3 fingerprint/patch-no-keybag-cache.py ntid/src
+          unzip -q lilu.zip -d lilu && cp -R lilu/Lilu.kext ntid/Lilu.kext
+          git clone -q --depth 1 https://github.com/acidanthera/MacKernelSDK ntid/MacKernelSDK
+          python3 fingerprint/patch-no-keybag-cache.py ntid
       - name: Build
         run: |
           set -euo pipefail
-          cd ntid/src
+          cd ntid
           xcodebuild -project NativeTouchID.xcodeproj -alltargets -configuration Release ARCHS=x86_64 \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO SYMROOT="$PWD/build" | tail -40
           ls -R build/Release | head -40
@@ -38,9 +38,9 @@ jobs:
         run: |
           set -euo pipefail
           . fingerprint/UPSTREAM
-          R=ntid/src/build/Release; O=out/ClawMac-fingerprint; mkdir -p "$O"
+          R=ntid/build/Release; O=out/ClawMac-fingerprint; mkdir -p "$O"
           cp -R "$R/NativeTouchID.kext" "$O/"; cp "$R/ntidd" "$R/ntidctl" "$O/"
-          cp ntid/src/NativeTouchID/daemon/com.lzhoang2801.ntidd.plist "$O/"
+          cp ntid/NativeTouchID/daemon/com.lzhoang2801.ntidd.plist "$O/"
           cp ntid/LICENSE* "$O/" 2>/dev/null || true
           K="$O/NativeTouchID.kext/Contents/MacOS/NativeTouchID"
           file "$K" "$O/ntidd" "$O/ntidctl"

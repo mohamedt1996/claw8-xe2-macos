@@ -488,9 +488,10 @@ LADDER_GEN=2
 LADDER_TOKENS=" nmxgamma=0 -intelxefb_noscale -intelxefb_norates nmxflip=0 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr intelxefb_hidpi=1 -nvaccelverbose "
 LADDER_LOG=${CLAW_LADDER_LOG:-/var/tmp/claw-reports/accel-ladder.txt}   # never create /Volumes/CLAWMAC as a folder
 [ -z "${CLAW_LADDER_LOG:-}" ] && [ -d /Volumes/CLAWMAC/claw-gfx ] && LADDER_LOG=/Volumes/CLAWMAC/reports/accel-ladder.txt
-modes_set() {   # key value: the key's line replaced (all of them), or added
+modes_set() {   # key value: the key's first line replaced in place (later ones dropped), or added at the end
 	local f="$MNT/EFI/$OCN/ClawModes.txt" t; t=$(mktemp)
-	tr -d '\r' < "$f" | grep -v "^$1=" > "$t"; printf '%s=%s\n' "$1" "$2" >> "$t"
+	tr -d '\r' < "$f" | K="$1" V="$2" awk 'index($0, ENVIRON["K"] "=") == 1 { if (!done) print ENVIRON["K"] "=" ENVIRON["V"]; done = 1; next }
+		{ print } END { if (!done) print ENVIRON["K"] "=" ENVIRON["V"] }' > "$t"
 	cat "$t" > "$f"; rm -f "$t"
 }
 ladder_base() {   # the accel line without any ladder setting or marker
@@ -703,7 +704,7 @@ airdrop() {   # on|off|status
 	ba1=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")
 	[ "$(modes_get ladder)" = "$st" ] || warn "Accel test result was '$st', now '$(modes_get ladder)'"
 	ok "AirDrop option $want (mode $m kept); boot-args now: $ba1"
-	echo "Restart the Claw to use it. With AirDrop on, Wi-Fi may slow down or pause; 'airdrop off' (Claw Update) takes it out."
+	echo "Restart the Claw to use it. With AirDrop on, Wi-Fi stays connected but can slow down during a transfer; if it drops, turn Wi-Fi off and on. 'airdrop off' (Claw Update) takes it out."
 	efi_unmount
 }
 # Fingerprint (test): NativeTouchID (lzhoang2801, BSD-3) built without its lock-screen keybag cache, so nothing made
