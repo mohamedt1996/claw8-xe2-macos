@@ -240,6 +240,11 @@ func setTvTest(_ on: Bool, log: (String) -> Void) -> Int32 {
     log("ok    TV test \(on ? "on: our video decoders kept out of apps opened from now" : "off: our video decoders back for apps opened from now")")
     return 0
 }
+/// Save report: both reports made now plus the saved ones, one zip on the Desktop, private details left out
+func saveReport(to dir: String, password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" reports-zip \"$1\"", [dir]),
+        stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
 func restartNow() { _ = run("/usr/bin/osascript", ["-e", "tell application \"loginwindow\" to «event aevtrrst»"]) }
 
 // MARK: command line (tests): --cli-check FEED.json | --cli-update FEED.json ZIP | --cli-undo; password on stdin
@@ -259,6 +264,9 @@ func cli(_ a: [String]) -> Int32 {
             return installPayload(p, password: pw, log: say)
         case "--cli-undo":
             return undoLast(password: pw, log: say)
+        case "--cli-report":
+            guard a.count >= 2 else { print("usage: --cli-report FOLDER"); return 2 }
+            return saveReport(to: a[1], password: pw, log: say)
         case "--cli-tvtest":
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-tvtest on|off"); return 2 }
             return setTvTest(a[1] == "on", log: say)
@@ -283,7 +291,7 @@ func cli(_ a: [String]) -> Int32 {
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-airdrop on|off"); return 2 }
             return setAirdrop(a[1] == "on", password: pw, log: say)
         default:
-            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off | --cli-fingerprint on|off|sudo-on|sudo-off (password on stdin)"); return 2
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off | --cli-fingerprint on|off|sudo-on|sudo-off | --cli-report FOLDER (password on stdin)"); return 2
         }
     } catch {
         print("NOT UPDATED: \(error)"); return 1
@@ -337,7 +345,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, fpBtn: NSButton!, fpSudoBtn: NSButton!
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, fpBtn: NSButton!, fpSudoBtn: NSButton!, reportBtn: NSButton!
     var airdropWanted: Bool?, sdWanted: Bool?, logWanted: Bool?, screenWanted: Bool?, fpWanted: Bool?, fpSudoWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
     var pwPanel: NSView!
@@ -360,6 +368,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updateBtn = bigButton("Update", self, #selector(update), primary: true)
         undoBtn = bigButton("Undo last update", self, #selector(undo))
         checkBtn = bigButton("Check again", self, #selector(check))
+        reportBtn = bigButton("Save report", self, #selector(saveReportTapped))
         restartBtn = bigButton("Restart now", self, #selector(restart), primary: true)
         laterBtn = bigButton("Later", self, #selector(later))
         airdropBtn = bigButton("AirDrop (test): off", self, #selector(toggleAirdrop))
@@ -369,7 +378,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         screenBtn = bigButton("USB-C screen (test): off", self, #selector(toggleScreen2))
         reclaimBtn = bigButton("Give the installer's space to macOS…", self, #selector(reclaim))
         tvBtn = bigButton("Apple TV test: off", self, #selector(toggleTvTest))
-        let row = NSStackView(views: [undoBtn, checkBtn]); row.distribution = .fillEqually; row.spacing = 16
+        let row = NSStackView(views: [undoBtn, checkBtn, reportBtn]); row.distribution = .fillEqually; row.spacing = 16
         // two to a row, so the window fits a 1280x800 screen
         func pair(_ a: NSView, _ b: NSView) -> NSStackView { let r = NSStackView(views: [a, b]); r.distribution = .fillEqually; r.spacing = 16; return r }
         let sw0 = pair(backupBtn, reclaimBtn), sw1 = pair(airdropBtn, sdBtn), sw2 = pair(screenBtn, logBtn)
@@ -418,7 +427,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.fpBtn, self.fpSudoBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.fpBtn, self.fpSudoBtn, self.reportBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
@@ -439,6 +448,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         screenBtn.isEnabled = !busy && clawmacPresent()
         tvBtn.title = tvTestOn() ? "Apple TV test: on (our video decoders off), tap to turn off" : "Apple TV test: off, tap to turn on"
         tvBtn.isEnabled = !busy
+        reportBtn.isEnabled = !busy && clawmacPresent()
         let fp = fpWanted ?? fingerprintOn(), fs = fpSudoWanted ?? fingerprintSudoOn()
         fpBtn.title = fp ? "Fingerprint (test): on, tap to turn off" : "Fingerprint (test): off, tap to turn on"
         fpSudoBtn.title = fs ? "Touch ID for sudo: on, tap to turn off" : "Touch ID for sudo: off"
@@ -755,6 +765,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 DispatchQueue.main.async { self.sdWanted = on; self.restartRow.isHidden = false }
                 self.setStatus(on ? "The microSD reader is on from the next restart." : "The microSD reader is off from the next restart.", .systemGreen)
+                self.setBusy(false)
+            }
+        }
+    }
+    @objc func saveReportTapped() {
+        guard !busy, clawmacPresent() else { return }
+        let desk = NSHomeDirectory() + "/Desktop"
+        askPassword("Your Mac password, to make the USB and graphics reports") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true); self.setStatus("Making the reports (up to 5 minutes)…", .labelColor)
+            DispatchQueue.global().async {
+                let rc = saveReport(to: desk, password: pw, log: self.log)
+                self.setStatus(rc == 0 ? "Report saved on your Desktop as ClawMac-report-….zip. Your serial number, names, addresses and device names are left out." : "The report wasn't saved (reason in the list below).",
+                               rc == 0 ? .systemGreen : .systemRed)
+                if rc == 0 { DispatchQueue.main.async { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: desk) } }
                 self.setBusy(false)
             }
         }

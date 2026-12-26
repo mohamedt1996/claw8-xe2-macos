@@ -34,7 +34,7 @@ CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
-POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim|reports-zip) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
@@ -942,6 +942,41 @@ FP_SRC() { echo "$CLAWMAC_ROOT/claw-gfx/fingerprint"; }
 FP_STAMP=/usr/local/share/claw/fingerprint-on
 FP_SUDO=/usr/local/share/claw/fingerprint-sudo-local
 FP_LABEL=com.lzhoang2801.ntidd
+reports_zip() {   # <folder>: both reports made now, with the saved ones from CLAWMAC/reports, in one zip; private details left out
+	local dest=$1 W n u full host f sn uuid mlb rom z
+	[ -d "$dest" ] || die "no folder $dest"
+	W=$(mktemp -d /tmp/claw-report.XXXXXX); n=ClawMac-report-$(date +%Y%m%d-%H%M); mkdir -p "$W/$n"
+	for f in usb graphics; do
+		[ -f "$HERE/../$f-report.command" ] || continue
+		tr -d '\r' < "$HERE/../$f-report.command" > "$W/$f.sh"
+		echo "  making the $f report (up to 4 minutes)"
+		CLAW_REPORT_DIR="$W/$n" tmo 240 sh "$W/$f.sh" > /dev/null 2>&1
+	done
+	for f in "$CLAWMAC_ROOT"/reports/*.txt; do [ -f "$f" ] && cp "$f" "$W/$n/saved-$(basename "$f")"; done
+	# what identifies him or this Claw: serial, UUIDs, MLB, ROM, his names, the Mac's name, addresses, device names
+	u=$(stat -f %Su /dev/console 2>/dev/null); full=$(id -F "$u" 2>/dev/null); host=$(scutil --get ComputerName 2>/dev/null)
+	sn=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | sed -n 's/.*"IOPlatformSerialNumber" = "\(.*\)"/\1/p')
+	uuid=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | sed -n 's/.*"IOPlatformUUID" = "\(.*\)"/\1/p')
+	mlb=$(nvram 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:MLB 2>/dev/null | awk '{print $2}'); rom=$(nvram 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:ROM 2>/dev/null | awk '{print $2}')
+	for f in "$W/$n"/*; do
+		[ -f "$f" ] || continue
+		CLAW_X="$sn|$uuid|$mlb|$rom|$full|$host|$u" perl -pi -e '
+			BEGIN { @x = grep { length($_) >= 3 } split /\|/, $ENV{CLAW_X}; @x = sort { length($b) <=> length($a) } @x; }
+			for my $v (@x) { s/\Q$v\E/<left out>/g; }
+			s/\b([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/<address>/g;
+			s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<account>/g;
+			s/[a-z]+:\/\/[^\s"<>]+/<link>/g;
+			s/("?\b(?:USB Serial Number|kUSBSerialNumberString|IOPlatformSerialNumber|IOPlatformUUID|Serial Number(?: \(system\))?|Hardware UUID|Provisioning UDID|MLB|ROM)"?\s*[=:]\s*)"?[^",\n]+"?/$1<left out>/g;
+			s/^(\s+)[^:\n]*\x27s [^:\n]+:$/$1<device>:/;
+			s/\/Users\/[^\/\s]+/\/Users\/<user>/g;
+		' "$f"
+	done
+	z="$dest/$n.zip"
+	(cd "$W" && ditto -c -k --keepParent "$n" "$z") || die "could not write $z"
+	[ -n "$u" ] && chown "$u" "$z" 2>/dev/null
+	rm -rf "$W"
+	ok "report saved: $z (serial, UUIDs, your names, addresses and device names left out)"
+}
 fp_efi() {   # add|remove
 	local i bk st
 	efi_mount
@@ -1133,6 +1168,7 @@ sdcard) [ "${POS:-status}" = status ] || need_root; sdcard "${POS:-status}";;
 bootlog) [ "${POS:-status}" = status ] || need_root; bootlog "${POS:-status}";;
 screen2) [ "${POS:-status}" = status ] || need_root; screen2 "${POS:-status}";;
 reclaim) reclaim "${POS:-status}";;
+reports-zip) need_root; reports_zip "${POS:?destination folder}";;
 backup) need_root; backup_setup "${POS:?destination folder}";;
 restore-backup) need_root; restore_backup "${POS:?backup folder}";;
 efi-restore) need_root; efi_restore "$POS";;

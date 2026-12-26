@@ -642,6 +642,12 @@ jobs:
           echo | "$A" --cli-bootlog off > /dev/null; echo | "$A" --cli-bootlog on > /dev/null   # other switches work with it on and keep it
           case " $(ba "$D") " in *" -intelxefb_pipeb "*) ;; *) echo "::error::screen2 lost by another switch"; exit 1;; esac
           chk sh -c 'echo | "$0" --cli-screen2 off' "$A"; chk test "$(ba "$D")" = "$ba0"
+          # Save report: both reports in one zip, the Mac's serial, UUID and user name left out
+          mkdir -p "$T/rep"; echo | "$A" --cli-report "$T/rep" | tee "$T/rep.log"; z=$(ls "$T"/rep/ClawMac-report-*.zip | head -1); chk test -n "$z"
+          rm -rf "$T/repx"; mkdir "$T/repx"; ditto -x -k "$z" "$T/repx"; ls -R "$T/repx" | head
+          chk sh -c 'ls "$0"/*/usb-report.txt "$0"/*/graphics-report.txt' "$T/repx"
+          sn=$(ioreg -rd1 -c IOPlatformExpertDevice | sed -n 's/.*"IOPlatformSerialNumber" = "\(.*\)"/\1/p'); uu=$(ioreg -rd1 -c IOPlatformExpertDevice | sed -n 's/.*"IOPlatformUUID" = "\(.*\)"/\1/p')
+          for v in "$sn" "$uu" "/Users/$(id -un)"; do [ ${#v} -ge 3 ] || continue; if grep -rqF "$v" "$T/repx"; then echo "::error::report zip holds a private value"; exit 1; fi; done
           # Apple TV test: this user's apps without our decoders, and back
           echo | "$A" --cli-tvtest on | tee "$T/tv1.log"; chk test -f "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
           chk test "$(launchctl getenv NVMTL_NO_INTELXEDEC)" = 1; chk plutil -lint "$HOME/Library/LaunchAgents/com.claw.tvtest.plist"
