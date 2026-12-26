@@ -24,6 +24,7 @@ K="$O/NativeTouchID.kext/Contents/MacOS/NativeTouchID"
 file "$K" "$O/ntidd" "$O/ntidctl"
 strings "$K" | grep -q 'lock-screen keybag cache left out' || { echo "::error::keybag patch not in the kext"; exit 1; }
 strings "$O/ntidd" | grep -q 'reset left out' || { echo "::error::reader reset not refused in ntidd"; exit 1; }
+strings "$O/ntidd" | grep -q 'reader checked: none left' || { echo "::error::clear check not in ntidd"; exit 1; }
 printf '%s\n' "NativeTouchID $NTID_URL $NTID_COMMIT (BSD-3-Clause): lock-screen keybag cache and the reader's delete-all tool left out" \
   "Lilu SDK $LILU_SDK_URL; built by ${GITHUB_REPOSITORY:-local} ${GITHUB_SHA:-}" > "$O/SOURCES.txt"
 (cd "$O" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS)

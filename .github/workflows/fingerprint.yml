@@ -63,7 +63,7 @@ jobs:
           $G fingerprint status || true
           # off: the fingers added in macOS come off the reader first; with no reader here ntidd can't clear, so off
           # must refuse and change nothing, then go on only when forced
-          if $G fingerprint off > off0.log 2>&1; then cat off0.log; grep -q 'cleared from the reader' off0.log || { echo "::error::off went on without clearing"; exit 1; }
+          if $G fingerprint off > off0.log 2>&1; then cat off0.log; echo "::error::off said the fingers were cleared with no reader here"; exit 1
           else cat off0.log; chk grep -q "couldn't be cleared" off0.log; chk test -x /usr/local/libexec/ntidd; chk test -f "$D/EFI/OC/Kexts/NativeTouchID.kext/Contents/MacOS/NativeTouchID"
             sudo env CLAW_CLAWMAC=$D CLAW_EFI_DIR=$D CLAW_FP_FORCE_OFF=1 bash $D/claw-gfx/claw-wujie-gfx.sh fingerprint off | tee off.log; fi
           for f in /usr/local/libexec/ntidd /usr/local/bin/ntidctl /Library/LaunchDaemons/com.lzhoang2801.ntidd.plist /var/db/NativeTouchID \

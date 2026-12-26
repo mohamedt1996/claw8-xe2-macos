@@ -61,3 +61,71 @@ new = ('    std::vector<uint8_t> cfgBody;\n'
 t = t.replace(old, new, 1)
 open(g, "w").write(t)
 print("patched config write", g)
+
+# "ntidctl clear" (the switch's off) answered "ok" whatever the reader did: onAllIdentitiesCleared() returns nothing,
+# stops quietly when the reader isn't open or its list can't be read, and ignores each delete. This build reads the
+# reader's list again afterwards and answers "ok:" only when the reader is open and no NativeTouchID entry is left;
+# otherwise "error: <reason>", so off keeps everything (unless forced) and says why.
+hp = os.path.join(sys.argv[1], "NativeTouchID", "daemon", "sensors", "goodixmoc", "ntid_goodix_moc.hpp")
+h = open(hp).read()
+old = "    void onAllIdentitiesCleared() override;\n"
+assert h.count(old) == 1, "goodix onAllIdentitiesCleared declaration not found: upstream changed, check the patch"
+h = h.replace(old, old + "    bool handleControlCommand(const std::string &cmd, const std::string &arg, std::string &replyOut) override;\n", 1)
+open(hp, "w").write(h)
+t = open(g).read()
+old = "void NTIDGoodixMocSensor::prepareForSleep() {\n"
+assert t.count(old) == 1, "goodix prepareForSleep not found: upstream changed, check the patch"
+t = t.replace(old, '''// Claw build: how many templates tagged by NativeTouchID are still on the reader ("left=N"), or "error: <reason>"
+bool NTIDGoodixMocSensor::handleControlCommand(const std::string &cmd, const std::string &, std::string &replyOut) {
+    if (cmd != "claw-ntid-left")
+        return false;
+    if (!opened_.load()) { replyOut = "error: the reader isn't open\\n"; return true; }
+    std::lock_guard<std::mutex> lock(usbMutex_);
+    if (!usb_.isOpen()) { replyOut = "error: the reader isn't open\\n"; return true; }
+    std::vector<TemplateEntry> list;
+    std::string err;
+    if (!queryFingerList(list, &err)) { replyOut = "error: the reader's list could not be read (" + err + ")\\n"; return true; }
+    unsigned left = 0;
+    for (const auto &entry : list) {
+        uint32_t uid = 0;
+        uint8_t uuid[16] {};
+        if (parseUserTag(entry.payload.data(), entry.payload.size(), uid, uuid))
+            left++;
+    }
+    replyOut = "left=" + std::to_string(left) + "\\n";
+    return true;
+}
+
+''' + old, 1)
+open(g, "w").write(t)
+rp = os.path.join(sys.argv[1], "NativeTouchID", "daemon", "core", "ntid_bridge_responder.cpp")
+r = open(rp).read()
+old = ('''    if (cmd == "clear") {
+        store_->clearAll();
+        if (sensor_)
+            sensor_->onAllIdentitiesCleared();
+        sendServiceStatus(BM_STATUS_REINIT_SENSOR, 1U, 0, nullptr, 0);
+        return "ok: cleared all stored identities and templates\\n";
+    }
+''')
+assert r.count(old) == 1, "clear command not found: upstream changed, check the patch"
+r = r.replace(old, '''    if (cmd == "clear") {
+        store_->clearAll();
+        if (sensor_)
+            sensor_->onAllIdentitiesCleared();
+        sendServiceStatus(BM_STATUS_REINIT_SENSOR, 1U, 0, nullptr, 0);
+        // Claw build: "ok" only when the reader's own list shows no NativeTouchID entry left
+        if (!sensor_)
+            return "error: no fingerprint reader is open, so nothing was deleted on the reader\\n";
+        std::string left;
+        if (!sensor_->handleControlCommand("claw-ntid-left", "", left))
+            return "error: this reader's driver cannot check what is left on the reader\\n";
+        if (left.rfind("left=0\\n", 0) == 0)
+            return "ok: cleared all stored identities and templates (reader checked: none left)\\n";
+        if (left.rfind("left=", 0) == 0)
+            return "error: " + left.substr(5, left.size() - 6) + " fingers added in macOS are still on the reader\\n";
+        return left;
+    }
+''', 1)
+open(rp, "w").write(r)
+print("patched clear check", rp)
