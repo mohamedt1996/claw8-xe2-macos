@@ -680,6 +680,10 @@ final class ControlsWindow: NSObject {
         padButton = big("Gamepad (games)", #selector(gamepadMode))
         let r0 = row([mouseButton, padButton]); v.addArrangedSubview(r0)
         v.addArrangedSubview(big("Buttons: View, Menu, MSI, quick settings, M1, M2…", #selector(openButtons)))
+        v.addArrangedSubview(label("Game overlay"))
+        overlayCheck = NSButton(checkboxWithTitle: "Show temperature, watts, fans and battery in a corner, over games too", target: self, action: #selector(overlayFlag))
+        hudCheck = NSButton(checkboxWithTitle: "Show fps in Metal games (Apple's Metal HUD, for games opened after this)", target: self, action: #selector(hudFlag))
+        for c in [overlayCheck!, hudCheck!] { c.font = .systemFont(ofSize: 15); v.addArrangedSubview(c) }
         v.addArrangedSubview(label("Lights"))
         targetControl = NSSegmentedControl(labels: ["Rings and buttons", "Rings only", "Buttons only"], trackingMode: .selectOne,
                                            target: nil, action: nil)
@@ -726,6 +730,10 @@ final class ControlsWindow: NSObject {
     final class FlippedClip: NSClipView { override var isFlipped: Bool { true } }
 
     @objc func openButtons() { window.orderOut(nil); buttonsWindow.show() }
+    private var overlayCheck: NSButton!, hudCheck: NSButton!
+    @objc func overlayFlag() { gameOverlay.enabled = overlayCheck.state == .on; app?.overlayItem?.state = gameOverlay.enabled ? .on : .off }
+    @objc func hudFlag() { gameOverlay.metalHUD = hudCheck.state == .on }
+    func refreshOverlay() { overlayCheck?.state = gameOverlay.enabled ? .on : .off; hudCheck?.state = gameOverlay.metalHUD ? .on : .off }
     func refreshPower() {
         guard let a = app else { return }
         tdpControl.selectedSegment = App.tdpSteps.firstIndex(of: a.tdpChoice) ?? 0
@@ -800,6 +808,7 @@ final class ControlsWindow: NSObject {
     func show() {
         refreshMode()
         refreshPower()
+        refreshOverlay()
         screen.doubleValue = screenBrightness.level * 100
         content.layoutSubtreeIfNeeded()
         let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
@@ -1408,6 +1417,107 @@ final class BackButtons {
 }
 let backButtons = BackButtons()
 
+// MARK: game overlay
+/// A small corner display over games (full-screen ones too) that never takes touches or focus: CPU temperature,
+/// package and GPU watts (HybridPM's RAPL counters), fan speeds (the EC, through clawpower), battery, and the GPU's
+/// clock and load where the graphics driver reports them (debug.intelxe.sensors_raw). Off by default. It reads once a
+/// second; what it costs itself is measured and logged. Frames per second come only from Apple's own Metal HUD (a
+/// separate switch, for Metal games opened after it), never estimated here.
+final class GameOverlay {
+    private var panel: NSPanel?
+    private var label: NSTextField!
+    private var timer: Timer?
+    private var lastPkg: (UInt64, UInt64, Double)?   // pkg energy, gt energy, time
+    private var lastEng: (UInt64, UInt64)?
+    private var cpuUsed = 0.0, ticks = 0, since = Date()
+    weak var app: App?
+    var enabled: Bool {
+        get { UserDefaults.standard.bool(forKey: "overlayOn") }
+        set { UserDefaults.standard.set(newValue, forKey: "overlayOn"); newValue ? show() : hide() }
+    }
+    var metalHUD: Bool {
+        get { UserDefaults.standard.bool(forKey: "metalHUD") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "metalHUD")
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            p.arguments = newValue ? ["setenv", "MTL_HUD_ENABLED", "1"] : ["unsetenv", "MTL_HUD_ENABLED"]; try? p.run()
+            clawLog("Metal HUD (fps in Metal games opened from now): \(newValue ? "on" : "off")")
+        }
+    }
+    func startIfOn() { if enabled { show() }; if metalHUD { metalHUD = true } }
+    func toggle() { enabled.toggle() }
+    private func show() {
+        if panel == nil {
+            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 330, height: 112), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.level = .screenSaver; p.ignoresMouseEvents = true; p.hasShadow = false; p.isOpaque = false
+            p.backgroundColor = NSColor.black.withAlphaComponent(0.55); p.hidesOnDeactivate = false
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            label = NSTextField(labelWithString: "…"); label.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+            label.textColor = .white; label.maximumNumberOfLines = 6
+            label.frame = NSRect(x: 10, y: 6, width: 312, height: 100); p.contentView?.addSubview(label)
+            panel = p
+        }
+        if let f = NSScreen.main?.frame { panel?.setFrameOrigin(NSPoint(x: f.minX + 8, y: f.maxY - 120)) }
+        panel?.orderFrontRegardless()
+        lastPkg = nil; lastEng = nil; cpuUsed = 0; ticks = 0; since = Date()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        tick(); clawLog("game overlay: on")
+    }
+    private func hide() { timer?.invalidate(); timer = nil; panel?.orderOut(nil); clawLog("game overlay: off") }
+    private func cpuSeconds() -> Double {
+        var r = rusage(); getrusage(RUSAGE_SELF, &r)
+        return Double(r.ru_utime.tv_sec + r.ru_stime.tv_sec) + Double(r.ru_utime.tv_usec + r.ru_stime.tv_usec) / 1e6
+    }
+    private func tick() {
+        let c0 = cpuSeconds()
+        var lines: [String] = []
+        // HybridPM's debug.hybridpm.state (version 1): u32 version, ncpu, tjmax, pkgTemp; u64 tsc, pkgEnergy, iaEnergy, gtEnergy, raplUnit
+        var buf = [UInt8](repeating: 0, count: 4096); var n = buf.count
+        var cpuLine = "CPU"
+        if sysctlbyname("debug.hybridpm.state", &buf, &n, nil, 0) == 0, n >= 56 {
+            let u32 = { (o: Int) -> UInt32 in buf.withUnsafeBytes { $0.load(fromByteOffset: o, as: UInt32.self) } }
+            let u64 = { (o: Int) -> UInt64 in buf.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: o, as: UInt64.self) } }
+            if u32(0) == 1 {
+                cpuLine += " \(u32(12))°C"
+                let pkg = u64(24) & 0xffffffff, gt = u64(40) & 0xffffffff, unit = pow(0.5, Double((u64(48) >> 8) & 0x1f)), now = ProcessInfo.processInfo.systemUptime
+                if let lp = lastPkg, now > lp.2 {
+                    let (p0, g0, t0) = lp
+                    let dp = Double(UInt32(truncatingIfNeeded: pkg &- p0)) * unit / (now - t0), dg = Double(UInt32(truncatingIfNeeded: gt &- g0)) * unit / (now - t0)
+                    cpuLine += String(format: "  %.1f W package, GPU %.1f W", dp, dg)
+                }
+                lastPkg = (pkg, gt, now)
+            }
+        } else if let t = app?.fan.cpu, t > 0 { cpuLine += " \(t)°C" }
+        lines.append(cpuLine)
+        // the graphics driver's own sensors, where it has them
+        var sb = [UInt8](repeating: 0, count: 512); var sn = sb.count
+        if sysctlbyname("debug.intelxe.sensors_raw", &sb, &sn, nil, 0) == 0, sn >= 48 {
+            let v = { (o: Int) -> UInt32 in sb.withUnsafeBytes { $0.load(fromByteOffset: o, as: UInt32.self) } }
+            if v(8) == 0, v(12) & 1 != 0 {
+                var g = "GPU \(v(24)) MHz"
+                if v(0) >= 2, v(12) & (1 << 8) != 0, sn >= 136 + 32 {   // engine 0's busy ticks over its total ticks
+                    let act = sb.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 136 + 16, as: UInt64.self) }
+                    let tot = sb.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 136 + 24, as: UInt64.self) }
+                    if let le = lastEng, tot > le.1 { g += String(format: ", busy %.0f %%", Double(act &- le.0) * 100 / Double(tot - le.1)) }
+                    lastEng = (act, tot)
+                }
+                lines.append(g)
+            }
+        }
+        if let f = app?.fan, f.rpm[0] > 0 || f.rpm[1] > 0 { lines.append("Fans \(f.rpm[0]) / \(f.rpm[1]) rpm") }
+        let b = readBattery()
+        if b.present { lines.append("Battery \(b.percent) %" + (abs(b.watts) >= 0.1 ? String(format: ", %@ %.1f W", b.watts >= 0 ? "in" : "out", abs(b.watts)) : "")) }
+        label.stringValue = lines.joined(separator: "\n")
+        cpuUsed += cpuSeconds() - c0; ticks += 1
+        if Date().timeIntervalSince(since) >= 60 {
+            clawLog(String(format: "game overlay: its own cost %.2f ms of CPU a second (%d readings)", cpuUsed * 1000 / Double(ticks), ticks))
+            cpuUsed = 0; ticks = 0; since = Date()
+        }
+    }
+}
+let gameOverlay = GameOverlay()
+
 // MARK: front and back buttons
 /// The buttons that can be given actions: View and the MSI button (left), Menu and the quick-settings button (right),
 /// M1 and M2 (back). Each has a press, a double press and a hold, set apart for mouse mode and gamepad mode. Nothing is
@@ -1428,7 +1538,7 @@ final class ButtonMap {
         ("padmode", "Switch mouse / gamepad"), ("screenshot", "Screenshot (to the Desktop)"), ("volup", "Volume up"),
         ("voldown", "Volume down"), ("mute", "Mute"), ("brightup", "Brightness up"), ("brightdown", "Brightness down"),
         ("mission", "Mission Control"), ("desktop", "Show desktop"), ("appswitch", "Switch to the last app"),
-        ("playpause", "Play / pause"), ("screenoff", "Screen off"), ("key:esc", "Key: Escape"), ("key:return", "Key: Return"),
+        ("playpause", "Play / pause"), ("screenoff", "Screen off"), ("overlay", "Game overlay on / off"), ("key:esc", "Key: Escape"), ("key:return", "Key: Return"),
         ("key:space", "Key: Space"), ("key:tab", "Key: Tab"), ("key:cmdq", "Shortcut: quit app (⌘Q)"), ("key:cmdw", "Shortcut: close window (⌘W)"),
         ("key:fullscreen", "Shortcut: full screen (⌃⌘F)"), ("key:spotlight", "Shortcut: Spotlight (⌘Space)"), ("app", "Open an app…"),
     ]
@@ -2075,6 +2185,10 @@ final class App: NSObject, NSApplicationDelegate {
         buildPowerMenu(m)
         msiItem = m.addItem(withTitle: "MSI button opens quick settings", action: #selector(toggleMsiButton), keyEquivalent: "")
         msiItem.target = self; msiItem.state = guideButton.enabled ? .on : .off
+        gameOverlay.app = self
+        overlayItem = m.addItem(withTitle: "Game overlay (temperature, watts, fans, battery)", action: #selector(toggleOverlay), keyEquivalent: "")
+        overlayItem.target = self; overlayItem.state = gameOverlay.enabled ? .on : .off
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { gameOverlay.startIfOn() }
         buttonMap.app = self
         buttonMap.mouseMode = { [weak self] in self?.stickMouseOn ?? false }
         buttonMap.run = { [weak self] a, b, g, mouse in self?.runButtonAction(a, b, g, mouse) }
@@ -2142,9 +2256,12 @@ final class App: NSObject, NSApplicationDelegate {
     func hotKeyDown() { buttonMap.edge(.qs, true) }
     func hotKeyUp() { buttonMap.edge(.qs, false) }
     @objc func showButtons() { buttonsWindow.show() }
+    var overlayItem: NSMenuItem!
+    @objc func toggleOverlay() { gameOverlay.toggle(); overlayItem.state = gameOverlay.enabled ? .on : .off; controls?.refreshOverlay() }
     func runButtonAction(_ a: String, _ b: ClawButton, _ g: ClawGesture, _ mouse: Bool) {
         switch a {
         case "keyboard": toggleFromKey()
+        case "overlay": gameOverlay.toggle(); controls?.refreshOverlay()
         case "quick": if controls.window.isVisible { controls.window.orderOut(nil) } else { showControls() }
         case "padmode": if stickMouseOn { padGamepad() } else { padDesktop() }
         case "screenshot": SysKey.combo(CGKeyCode(kVK_ANSI_3), [.maskCommand, .maskShift])
