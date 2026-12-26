@@ -105,6 +105,8 @@ jobs:
           codesign -v clawkeyboard/build/ClawKeyboard.app
           codesign -d -r- clawkeyboard/build/ClawKeyboard.app 2>&1 | tee /dev/stderr | grep -q 'designated => identifier "io.github.mohamedt1996.clawkeyboard"'
           perl -e 'alarm 60; exec @ARGV' clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard --check-hotkey   # quick-settings button (F16)
+          clawpad/build/clawbright selftest || { echo "::error::clawbright limits"; exit 1; }
+          clawpad/build/clawbright info || true   # no IntelXeFB on the runner: says so
           # lights: reports as Linux hid-msi, Handheld Daemon and Handheld Companion build them (firmware 0230: address 0x024a)
           r=$(CLAWPAD_DRY=0230 clawpad/build/clawpad light solid rings=FF0000 buttons=0000FF brightness=80 speed=17)
           [ "$r" = "0f00003c2101024a240001090350$(printf 'ff0000%.0s' 1 2 3 4 5 6 7 8)0000ff$(printf '00%.0s' $(seq 1 23))" ] || { echo "::error::solid light report: $r"; exit 1; }
@@ -172,7 +174,7 @@ jobs:
           set -eu
           mkdir -p out/x
           cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
-            clawkeyboard/build/ClawKeyboard.app clawupdate/build/ClawUpdate.app out/x/
+            clawkeyboard/build/ClawKeyboard.app clawupdate/build/ClawUpdate.app clawpad/build/clawbright out/x/
           if [ -d ibt-patched/IntelBluetoothFirmware.kext ]; then
             cp -R ibt-patched/IntelBluetoothFirmware.kext out/x/; cp ibtfw/SHA256.txt out/x/ibt-0190-0291-SHA256.txt
             cp ibtfw/LICENCE.ibt-firmware out/x/

@@ -10,6 +10,9 @@ O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/nu
   echo "== IOKit"; ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null | grep -i -e IOClass -e guard -e model -e "IOFB" | head -60
   echo "== sysctl"; sysctl -a 2>/dev/null | grep -i -e intelxe -e nmx | head -80
   echo "== System Profiler"; system_profiler SPDisplaysDataType 2>/dev/null
+  echo "== brightness (clawbright info: PWM registers, DPCD backlight block, what the brightness helper did)"
+  if [ -x /usr/local/bin/clawbright ]; then /usr/local/bin/clawbright info 2>&1 | head -30; else echo "clawbright not installed"; fi
+  log show --last boot --style compact --predicate 'eventMessage CONTAINS "backlight"' 2>/dev/null | tail -20
   K=$(mktemp /tmp/claw-gfxlog.XXXXXX)
   log show --last 24h --style compact --predicate 'eventMessage CONTAINS[c] "IntelXe" OR eventMessage CONTAINS[c] "NMX" OR eventMessage CONTAINS[c] "guard:"' > "$K" 2>/dev/null
   echo "== kernel log, last 24 h (IntelXe, NMX, guard)"

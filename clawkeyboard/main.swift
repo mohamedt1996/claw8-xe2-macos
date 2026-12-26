@@ -5,6 +5,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import IOKit.hid
+import Darwin
 
 // MARK: keys
 
@@ -299,6 +300,66 @@ final class KeyboardView: NSView {
 // MARK: app
 
 
+// MARK: screen brightness
+// The Claw's panel brightness: macOS's own level (DisplayServices, the same as the Displays slider), which the
+// clawbright helper (LaunchDaemon com.claw.brightness) turns into the panel's PWM duty. Where the helper reports no
+// PWM path (/Library/Application Support/Claw/brightness.txt says method=none), a dark layer over the screens dims
+// instead; it never goes below 15%.
+final class ScreenBrightness {
+    typealias GetFn = @convention(c) (UInt32, UnsafeMutablePointer<Float>) -> Int32
+    typealias SetFn = @convention(c) (UInt32, Float) -> Int32
+    private var getFn: GetFn?
+    private var setFn: SetFn?
+    private var layers: [NSWindow] = []
+    private let defaults = UserDefaults.standard
+    init() {
+        if let h = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY) {
+            if let g = dlsym(h, "DisplayServicesGetBrightness") { getFn = unsafeBitCast(g, to: GetFn.self) }
+            if let st = dlsym(h, "DisplayServicesSetBrightness") { setFn = unsafeBitCast(st, to: SetFn.self) }
+        }
+    }
+    var level: Double {
+        if let g = getFn { var f: Float = 0; if g(CGMainDisplayID(), &f) == 0 { return Double(f) } }
+        return defaults.object(forKey: "screenLevel") as? Double ?? 1
+    }
+    func helperMethod() -> String {
+        let t = (try? String(contentsOfFile: "/Library/Application Support/Claw/brightness.txt", encoding: .utf8)) ?? ""
+        if t.contains("method=pwm") { return "pwm" }
+        if t.contains("method=none") { return "none" }
+        return FileManager.default.fileExists(atPath: "/usr/local/bin/clawbright") ? "starting" : "missing"
+    }
+    func set(_ v: Double) {
+        let v = min(max(v, 0), 1)
+        defaults.set(v, forKey: "screenLevel")
+        let r = setFn?(CGMainDisplayID(), Float(v)) ?? -1
+        clawLog("screen brightness \(Int(v * 100))%: DisplayServices \(r), helper \(helperMethod())")
+        dimLayer(helperMethod() == "pwm" ? 1 : v)
+    }
+    /// software dimming when there is no hardware path: a click-through dark layer on every screen
+    func dimLayer(_ v: Double) {
+        let alpha = (1 - max(v, 0.15)) * 0.85
+        if alpha < 0.01 { layers.forEach { $0.orderOut(nil) }; layers = []; return }
+        if layers.count != NSScreen.screens.count {
+            layers.forEach { $0.orderOut(nil) }
+            layers = NSScreen.screens.map { sc in
+                let w = NSWindow(contentRect: sc.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                w.backgroundColor = .black; w.isOpaque = false; w.ignoresMouseEvents = true; w.hasShadow = false
+                w.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) - 1)
+                w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+                w.isReleasedWhenClosed = false
+                return w
+            }
+        }
+        for (w, sc) in zip(layers, NSScreen.screens) { w.setFrame(sc.frame, display: false); w.alphaValue = CGFloat(alpha); w.orderFrontRegardless() }
+    }
+    /// at login: the dark layer again where it is the only way
+    func reapply() {
+        guard let v = defaults.object(forKey: "screenLevel") as? Double else { return }
+        if helperMethod() == "none" { dimLayer(v) }
+    }
+}
+let screenBrightness = ScreenBrightness()
+
 // MARK: controller and lights window (big touch targets)
 // Lights: the rings around both sticks and the light under A B X Y, through `clawpad light` (the controller's working
 // memory only; MSI's own setting comes back in Windows and at the next power-on). The choice is set again when
@@ -319,6 +380,8 @@ final class ControlsWindow: NSObject {
     private var status: NSTextField!
     private var mouseButton: NSButton!
     private var padButton: NSButton!
+    private var screen: NSSlider!
+    private var screenPending: DispatchWorkItem?
 
     var effect: String { get { defaults.string(forKey: "lightEffect") ?? "solid" } set { defaults.set(newValue, forKey: "lightEffect") } }
     var ring: String { get { defaults.string(forKey: "lightRings") ?? "FFFFFF" } set { defaults.set(newValue, forKey: "lightRings") } }
@@ -329,10 +392,10 @@ final class ControlsWindow: NSObject {
 
     init(app: App) {
         self.app = app
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 560), styleMask: [.titled, .closable],
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 650), styleMask: [.titled, .closable],
                           backing: .buffered, defer: false)
         super.init()
-        window.title = "Controller and lights"
+        window.title = "Screen, controller and lights"
         window.isReleasedWhenClosed = false
         window.level = .floating
         build()
@@ -357,6 +420,10 @@ final class ControlsWindow: NSObject {
     private func build() {
         let v = NSStackView(); v.orientation = .vertical; v.alignment = .leading; v.spacing = 12
         v.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
+        v.addArrangedSubview(label("Screen"))
+        screen = NSSlider(value: screenBrightness.level * 100, minValue: 0, maxValue: 100, target: self, action: #selector(screenSlid))
+        screen.isContinuous = true; screen.controlSize = .large
+        v.addArrangedSubview(row([label("Screen brightness"), screen]))
         v.addArrangedSubview(label("Controller"))
         mouseButton = big("Mouse (left stick, A click, B right click)", #selector(mouseMode))
         padButton = big("Gamepad (games)", #selector(gamepadMode))
@@ -397,6 +464,7 @@ final class ControlsWindow: NSObject {
 
     func show() {
         refreshMode()
+        screen.doubleValue = screenBrightness.level * 100
         window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
     }
     func refreshMode() {
@@ -404,6 +472,17 @@ final class ControlsWindow: NSObject {
         mouseButton.state = on ? .on : .off; padButton.state = on ? .off : .on
         mouseButton.setButtonType(.pushOnPushOff); padButton.setButtonType(.pushOnPushOff)
         mouseButton.state = on ? .on : .off; padButton.state = on ? .off : .on
+    }
+    @objc func screenSlid() {
+        screenPending?.cancel()
+        let v = screen.doubleValue / 100
+        let w = DispatchWorkItem { [weak self] in
+            screenBrightness.set(v)
+            let m = screenBrightness.helperMethod()
+            self?.status.stringValue = m == "pwm" ? "Screen \(Int(v * 100))%" : m == "none" ? "Screen \(Int(v * 100))% (dimmed by a dark layer: the panel took no hardware level)" : "Screen \(Int(v * 100))% (the brightness helper is not running yet: Claw Setup installs it)"
+        }
+        screenPending = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: w)
     }
     @objc func mouseMode() { app?.padDesktop(); refreshMode() }
     @objc func gamepadMode() { app?.padGamepad(); refreshMode() }
@@ -509,7 +588,7 @@ final class App: NSObject, NSApplicationDelegate {
         padItem = m.addItem(withTitle: "Controller: gamepad (for games)", action: #selector(padGamepad), keyEquivalent: "")
         padItem.target = self
         m.addItem(withTitle: "Controller: MSI desktop mode (firmware)", action: #selector(padFirmwareDesktop), keyEquivalent: "").target = self
-        m.addItem(withTitle: "Controller and lights…", action: #selector(showControls), keyEquivalent: "").target = self
+        m.addItem(withTitle: "Screen brightness, controller and lights…", action: #selector(showControls), keyEquivalent: "").target = self
         m.addItem(.separator())
         m.addItem(withTitle: "Typing permission (Accessibility)…", action: #selector(openAccessibility), keyEquivalent: "").target = self
         m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
@@ -517,7 +596,7 @@ final class App: NSObject, NSApplicationDelegate {
         markPad()
         if stickMouseOn { stickMouse.start() }
         controls = ControlsWindow(app: self)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.controls.reapply() }   // at login
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.controls.reapply(); screenBrightness.reapply() }   // at login
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self?.controls.reapply() }
         }
