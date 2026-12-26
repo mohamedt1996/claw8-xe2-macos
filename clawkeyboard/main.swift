@@ -749,6 +749,7 @@ func touchSelfTest() -> Int32 {
     check("off: today's behaviour", [(.moved, 0, 1, 1), (.leftDown, 0.1, 1, 1), (.leftDragged, 0.2, 1, 50), (.leftUp, 0.3, 1, 50)], enabled: false) {
         $0 == ["pass"] }
     fails += touchHandleSelfTest()
+    fails += gestureSelfTest()
     return fails == 0 ? 0 : 1
 }
 
@@ -860,6 +861,124 @@ final class TouchPanel {
     func justLifted(_ now: Double) -> Bool { !down && now - lastUp < 0.3 }
 }
 let touchPanel = TouchPanel()
+
+// MARK: touch gestures (test)
+// The touchscreen reports each finger in its own collection (tip, X, Y); the pointer the driver makes follows one of them.
+// With two fingers a pinch zooms (Command + or Command -, as Safari, Preview and most apps take it); with three a
+// swipe up shows Mission Control, down App Exposé, left and right switch desktops (macOS's own Control-arrow shortcuts).
+// While two or more fingers are on, the pointer's moves and drags are held back so the gesture doesn't also scroll.
+enum Gesture: Equatable { case zoomIn, zoomOut, missionControl, appExpose, spaceLeft, spaceRight }
+struct GestureLogic {
+    struct F { var x: Double; var y: Double }   // 0...1 across the screen
+    private var startDist: Double? = nil, startC: (Double, Double)? = nil, maxN = 0, fired3 = false
+    /// fingers: the ones touching now; returns the gestures to do
+    mutating func update(_ fingers: [F]) -> [Gesture] {
+        let n = fingers.count
+        if n < 2 { startDist = nil; startC = nil; maxN = 0; fired3 = false; return [] }
+        if n > maxN { maxN = n; startDist = nil; startC = nil }   // a finger more: start over from here
+        var out: [Gesture] = []
+        if maxN == 2 && n == 2 {
+            let d = hypot(fingers[0].x - fingers[1].x, fingers[0].y - fingers[1].y)
+            if let s = startDist, s > 0.02 {
+                if d / s > 1.25 { out.append(.zoomIn); startDist = d }
+                else if d / s < 0.8 { out.append(.zoomOut); startDist = d }
+            } else { startDist = d }
+        } else if maxN >= 3 && n >= 3 && !fired3 {
+            let cx = fingers.map { $0.x }.reduce(0, +) / Double(n), cy = fingers.map { $0.y }.reduce(0, +) / Double(n)
+            if let c = startC {
+                let dx = cx - c.0, dy = cy - c.1
+                if max(abs(dx), abs(dy)) > 0.12 {
+                    fired3 = true
+                    out.append(abs(dy) >= abs(dx) ? (dy < 0 ? .missionControl : .appExpose) : (dx < 0 ? .spaceRight : .spaceLeft))
+                }
+            } else { startC = (cx, cy) }
+        }
+        return out
+    }
+}
+func gestureSelfTest() -> Int {
+    var fails = 0
+    func run(_ name: String, _ frames: [[(Double, Double)]], _ want: [Gesture]) {
+        var g = GestureLogic(); var got: [Gesture] = []
+        for f in frames { got += g.update(f.map { GestureLogic.F(x: $0.0, y: $0.1) }) }
+        let ok = got == want; if !ok { fails += 1 }
+        print("gesture \(ok ? "ok" : "FAIL"): \(name) \(got)")
+    }
+    run("pinch out", [[(0.4, 0.5), (0.6, 0.5)], [(0.35, 0.5), (0.65, 0.5)], [(0.3, 0.5), (0.7, 0.5)]], [.zoomIn])
+    run("pinch in", [[(0.3, 0.5), (0.7, 0.5)], [(0.4, 0.5), (0.6, 0.5)]], [.zoomOut])
+    run("two fingers still", [[(0.4, 0.5), (0.6, 0.5)], [(0.41, 0.5), (0.6, 0.5)]], [])
+    run("three up once", [[(0.4, 0.8), (0.5, 0.8), (0.6, 0.8)], [(0.4, 0.6), (0.5, 0.6), (0.6, 0.6)], [(0.4, 0.3), (0.5, 0.3), (0.6, 0.3)]], [.missionControl])
+    run("three left", [[(0.6, 0.5), (0.7, 0.5), (0.8, 0.5)], [(0.3, 0.5), (0.4, 0.5), (0.5, 0.5)]], [.spaceRight])
+    run("one finger nothing", [[(0.1, 0.1)], [(0.9, 0.9)]], [])
+    return fails
+}
+final class TouchGestures {
+    private var manager: IOHIDManager?
+    private var logic = GestureLogic()
+    private struct C { var tip = false; var x = 0.0; var y = 0.0 }
+    private var contacts: [UInt32: C] = [:]
+    private(set) var lastMulti = -100.0
+    private var logged = 0
+    var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "touchGestures") as? Bool ?? false }
+        set { UserDefaults.standard.set(newValue, forKey: "touchGestures"); if newValue { start() } }
+    }
+    /// two or more fingers are on (or were, under 0.3 s ago)
+    func multi(_ now: Double) -> Bool { enabled && now - lastMulti < 0.3 }
+    func start() {
+        guard manager == nil, enabled else { return }
+        let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        IOHIDManagerSetDeviceMatchingMultiple(m, [
+            [kIOHIDDeviceUsagePageKey: kHIDPage_Digitizer, kIOHIDDeviceUsageKey: kHIDUsage_Dig_TouchScreen],
+            [kIOHIDPrimaryUsagePageKey: kHIDPage_Digitizer, kIOHIDPrimaryUsageKey: kHIDUsage_Dig_TouchScreen],
+        ] as CFArray)
+        IOHIDManagerRegisterInputValueCallback(m, { ctx, _, _, v in
+            Unmanaged<TouchGestures>.fromOpaque(ctx!).takeUnretainedValue().input(v)
+        }, Unmanaged.passUnretained(self).toOpaque())
+        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
+        clawLog(String(format: "touch gestures: on (HID open 0x%08x)", r))
+        manager = m
+    }
+    func input(_ v: IOHIDValue) {
+        guard enabled else { return }
+        let el = IOHIDValueGetElement(v)
+        guard let parent = IOHIDElementGetParent(el) else { return }
+        let key = UInt32(IOHIDElementGetCookie(parent))
+        let page = IOHIDElementGetUsagePage(el), usage = IOHIDElementGetUsage(el)
+        var c = contacts[key] ?? C()
+        if page == UInt32(kHIDPage_Digitizer) && usage == UInt32(kHIDUsage_Dig_TipSwitch) { c.tip = IOHIDValueGetIntegerValue(v) != 0 }
+        else if page == UInt32(kHIDPage_GenericDesktop) && (usage == UInt32(kHIDUsage_GD_X) || usage == UInt32(kHIDUsage_GD_Y)) {
+            let lo = Double(IOHIDElementGetLogicalMin(el)), hi = Double(IOHIDElementGetLogicalMax(el))
+            let f = hi > lo ? (Double(IOHIDValueGetIntegerValue(v)) - lo) / (hi - lo) : 0
+            if usage == UInt32(kHIDUsage_GD_X) { c.x = f } else { c.y = f }
+        } else { return }
+        contacts[key] = c
+        let on = contacts.values.filter { $0.tip }
+        if on.count >= 2 { lastMulti = ProcessInfo.processInfo.systemUptime }
+        if logged < 6 && on.count >= 2 { logged += 1; clawLog("touch gestures: \(on.count) fingers") }
+        for g in logic.update(on.map { GestureLogic.F(x: $0.x, y: $0.y) }) { perform(g) }
+    }
+    private func perform(_ g: Gesture) {
+        clawLog("touch gestures: \(g)")
+        let (code, flags): (CGKeyCode, CGEventFlags) = {
+            switch g {
+            case .zoomIn: return (24, .maskCommand)          // =
+            case .zoomOut: return (27, .maskCommand)         // -
+            case .missionControl: return (126, .maskControl) // up
+            case .appExpose: return (125, .maskControl)      // down
+            case .spaceLeft: return (123, .maskControl)
+            case .spaceRight: return (124, .maskControl)
+            }
+        }()
+        let src = CGEventSource(stateID: .hidSystemState)
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
+            e?.flags = flags; e?.post(tap: .cghidEventTap)
+        }
+    }
+}
+let touchGestures = TouchGestures()
 
 /// The MSI button: in XInput mode the controller sends it as the Xbox Guide button (button 11 of ClawPad's gamepad).
 /// A press opens or closes the quick settings, as MSI's overlay does in Windows; games still see the button too.
@@ -1005,6 +1124,7 @@ final class TouchScroll {
         }
         let pid = e.getIntegerValueField(.eventSourceUnixProcessID)
         if pid == ownPid { return Unmanaged.passUnretained(e) }
+        if (type == .mouseMoved || type == .leftMouseDragged) && touchGestures.multi(now()) { return nil }   // a gesture, not a scroll
         let sub = e.getIntegerValueField(.mouseEventSubtype)
         let ev: TouchEv
         switch type {
@@ -1170,6 +1290,8 @@ final class App: NSObject, NSApplicationDelegate {
     var padItem: NSMenuItem!
     var powerItem: NSMenuItem!
     var msiItem: NSMenuItem!
+    var gestItem: NSMenuItem!
+    @objc func toggleGestures() { touchGestures.enabled.toggle(); gestItem.state = touchGestures.enabled ? .on : .off; clawLog("touch gestures: \(touchGestures.enabled ? "on" : "off")") }
     @objc func learnBackButtons() {
         let a = NSAlert(); a.messageText = "Press M1 (left back button) now"
         a.informativeText = "Waiting 10 seconds. Nothing is written to the controller."
@@ -1337,6 +1459,9 @@ final class App: NSObject, NSApplicationDelegate {
         }
         backButtons.onM2 = { [weak self] in self?.toggleFromKey() }
         backButtons.start()
+        gestItem = m.addItem(withTitle: "Touch gestures (test): pinch to zoom, three fingers for Mission Control", action: #selector(toggleGestures), keyEquivalent: "")
+        gestItem.target = self; gestItem.state = touchGestures.enabled ? .on : .off
+        touchGestures.start()
         m.addItem(.separator())
         m.addItem(withTitle: "Typing permission (Accessibility)…", action: #selector(openAccessibility), keyEquivalent: "").target = self
         m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
