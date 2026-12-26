@@ -189,6 +189,14 @@ func backupSetup(to dir: String, password: String, log: @escaping (String) -> Vo
     run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" backup \"$1\"", [dir]),
         stdin: (password + "\n").data(using: .utf8), onLine: log).0
 }
+/// Boot messages: -v (and itlwm_log=1) in the boot-args; read from the running boot.
+func bootlogRunning() -> Bool {
+    run("/usr/sbin/sysctl", ["-n", "kern.bootargs"]).1.split(whereSeparator: { $0 == " " || $0 == "\n" }).contains("-v")
+}
+func setBootlog(_ on: Bool, password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" bootlog \"$1\"", [on ? "on" : "off"]),
+        stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
 func restartNow() { _ = run("/usr/bin/osascript", ["-e", "tell application \"loginwindow\" to «event aevtrrst»"]) }
 
 // MARK: command line (tests): --cli-check FEED.json | --cli-update FEED.json ZIP | --cli-undo; password on stdin
@@ -208,6 +216,9 @@ func cli(_ a: [String]) -> Int32 {
             return installPayload(p, password: pw, log: say)
         case "--cli-undo":
             return undoLast(password: pw, log: say)
+        case "--cli-bootlog":
+            guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-bootlog on|off"); return 2 }
+            return setBootlog(a[1] == "on", password: pw, log: say)
         case "--cli-backup":
             guard a.count >= 2 else { print("usage: --cli-backup FOLDER"); return 2 }
             return backupSetup(to: a[1], password: pw, log: say)
@@ -218,7 +229,7 @@ func cli(_ a: [String]) -> Int32 {
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-airdrop on|off"); return 2 }
             return setAirdrop(a[1] == "on", password: pw, log: say)
         default:
-            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER (password on stdin)"); return 2
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off (password on stdin)"); return 2
         }
     } catch {
         print("NOT UPDATED: \(error)"); return 1
@@ -272,8 +283,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!
-    var airdropWanted: Bool?, sdWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!
+    var airdropWanted: Bool?, sdWanted: Bool?, logWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
     var pwPanel: NSView!
     let pwField = NSSecureTextField()
@@ -300,6 +311,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         airdropBtn = bigButton("AirDrop (test): off", self, #selector(toggleAirdrop))
         sdBtn = bigButton("microSD reader (test): off", self, #selector(toggleSdcard))
         backupBtn = bigButton("Back up my setup…", self, #selector(backup))
+        logBtn = bigButton("Boot messages: on", self, #selector(toggleBootlog))
         let row = NSStackView(views: [undoBtn, checkBtn]); row.distribution = .fillEqually; row.spacing = 16
         restartRow = NSStackView(views: [restartBtn, laterBtn]); restartRow.distribution = .fillEqually; restartRow.spacing = 16; restartRow.isHidden = true
         bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar; bar.isHidden = true
@@ -308,11 +320,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         logView.isEditable = false; logView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.autoresizingMask = [.width]; logView.textColor = .secondaryLabelColor; logView.backgroundColor = NSColor(white: 0.08, alpha: 1)
-        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, backupBtn, airdropBtn, sdBtn, restartRow, scroll])
+        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, backupBtn, airdropBtn, sdBtn, logBtn, restartRow, scroll])
         mainStack.orientation = .vertical; mainStack.alignment = .leading; mainStack.spacing = 18
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(mainStack)
-        for v in [updateBtn!, row, backupBtn!, airdropBtn!, sdBtn!, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
+        for v in [updateBtn!, row, backupBtn!, airdropBtn!, sdBtn!, logBtn!, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
         NSLayoutConstraint.activate([
             mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 36),
             mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -36),
@@ -342,7 +354,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
@@ -355,6 +367,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sdBtn.title = sd ? "microSD reader (test): on, tap to turn off" : "microSD reader (test): off, tap to turn on"
         sdBtn.isEnabled = !busy && clawmacPresent()
         backupBtn.isEnabled = !busy && clawmacPresent()
+        let lg = logWanted ?? bootlogRunning()
+        logBtn.title = lg ? "Boot messages: on (scrolling text at start), tap to turn off" : "Boot messages: off, tap to turn on"
+        logBtn.isEnabled = !busy && clawmacPresent()
         guard let f = feed else { updateBtn.isEnabled = false; return }
         updateBtn.isEnabled = !busy && clawmacPresent() && !needsWindows(f)
         updateBtn.title = installedBuild() == f.build ? "Install build \(f.build) again" : "Update to build \(f.build)"
@@ -503,6 +518,25 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 DispatchQueue.main.async { self.airdropWanted = on; self.restartRow.isHidden = false }
                 self.setStatus(on ? "AirDrop is on from the next restart. Turn on Bluetooth and Wi-Fi, then look for AirDrop in the Finder." : "AirDrop is off from the next restart.", .systemGreen)
+                self.setBusy(false)
+            }
+        }
+    }
+    @objc func toggleBootlog() {
+        guard !busy else { return }
+        let on = !(logWanted ?? bootlogRunning())
+        let a = NSAlert()
+        a.messageText = on ? "Show the boot messages again?" : "Start without the boot messages?"
+        a.informativeText = on ? "The scrolling text comes back at start, which helps when something goes wrong." : "The Claw starts with the Apple logo instead of scrolling text, and the Wi-Fi driver's extra log is turned off. Turn it back on here if something needs looking into."
+        a.addButton(withTitle: on ? "Turn on" : "Turn off"); a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        askPassword("Your Mac password, to change the drive's settings") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true)
+            DispatchQueue.global().async {
+                let rc = setBootlog(on, password: pw, log: self.log)
+                if rc == 0 { DispatchQueue.main.async { self.logWanted = on; self.restartRow.isHidden = false } }
+                self.setStatus(rc == 0 ? "Done: it takes effect at the next restart." : "Not changed (the reason is below).", rc == 0 ? .systemGreen : .systemRed)
                 self.setBusy(false)
             }
         }

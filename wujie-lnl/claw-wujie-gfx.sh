@@ -34,7 +34,7 @@ CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
-POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
@@ -733,6 +733,32 @@ airdrop() {   # on|off|status
 	echo "Restart the Claw to use it. With AirDrop on, Wi-Fi stays connected but can slow down during a transfer; if it drops, turn Wi-Fi off and on. 'airdrop off' (Claw Update) takes it out."
 	efi_unmount
 }
+# Boot messages: "off" takes -v (the scrolling text at start) and itlwm_log=1 out of the boot-args, "on" puts -v back.
+# Only the base= and extra= lines change, in place (line endings kept); mode, Accel result and serials stay.
+bootlog() {   # on|off|status
+	local want=$1 m st bk f cur
+	efi_mount
+	f="$MNT/EFI/$OCN/ClawModes.txt"
+	case " $(modes_get base) " in *" -v "*) cur=on;; *) cur=off;; esac
+	case $want in
+	status) ok "boot messages $cur"; efi_unmount; return 0;;
+	on|off) ;;
+	*) efi_unmount; die "bootlog on|off|status";;
+	esac
+	[ "$cur" = "$want" ] && { ok "boot messages already $want"; efi_unmount; return 0; }
+	st=$(modes_get ladder); case $st in running*) efi_unmount; die "an Accel test is running ($st): let it finish first";; esac
+	m=$(mode_of); case $m in safe|display|accel) ;; *) efi_unmount; die "boot-args were edited by hand ($m): not changed";; esac
+	bk="$CLAWMAC_ROOT/efi-backups/$(date +%Y%m%d-%H%M%S)-before-bootlog-$want"
+	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" || { efi_unmount; die "could not back up the EFI: nothing changed"; }
+	if [ $want = off ]; then
+		perl -pi -e 's/(?<=[= ])-v(?=[ \r\n]|$) ?//g if /^base=/; s/ ?itlwm_log=1(?=[ \r\n]|$)//g if /^extra=/' "$f"
+	else
+		perl -pi -e 's/^base=/base=-v / if /^base=/' "$f"
+	fi
+	set_mode "$m" >/dev/null
+	ok "boot messages $want (mode $m kept); boot-args now: $($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")"
+	efi_unmount
+}
 # microSD reader (test): RealtekCardReader.kext (0xFireWolf, beta) for the RTS525A, on the EFI switched off; this
 # turns its ClawModes.txt line on for display and accel (never safe, so Safe mode in ClawMacSetup is the way back).
 sdcard() {   # on|off|status
@@ -892,7 +918,7 @@ restore_backup() {   # <ClawMac-backup folder>
 efi_restore() {   # [backup folder]: the newest efi-backups entry back onto the EFI
 	local bk=${1:-}
 	# Undo means the last update: the backups taken before an AirDrop switch are left out (that switch undoes itself)
-	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-\|-before-fingerprint-\|-before-sdcard-' | sort | tail -1)
+	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-\|-before-fingerprint-\|-before-sdcard-\|-before-bootlog-' | sort | tail -1)
 	[ -d "$bk/EFI/OC" ] || die "no EFI backup in $CLAWMAC_ROOT/efi-backups"
 	efi_mount
 	rm -rf "$MNT/EFI/OC.restoring" "$MNT/EFI/OC.old" && ditto "$bk/EFI/OC" "$MNT/EFI/OC.restoring" && diff -rq "$bk/EFI/OC" "$MNT/EFI/OC.restoring" >/dev/null ||
@@ -937,6 +963,7 @@ apply-update) need_root; apply_update "${POS:?update folder}";;
 airdrop) [ "${POS:-status}" = status ] || need_root; airdrop "${POS:-status}";;
 fingerprint) [ "${POS:-status}" = status ] || need_root; fingerprint "${POS:-status}";;
 sdcard) [ "${POS:-status}" = status ] || need_root; sdcard "${POS:-status}";;
+bootlog) [ "${POS:-status}" = status ] || need_root; bootlog "${POS:-status}";;
 backup) need_root; backup_setup "${POS:?destination folder}";;
 restore-backup) need_root; restore_backup "${POS:?backup folder}";;
 efi-restore) need_root; efi_restore "$POS";;

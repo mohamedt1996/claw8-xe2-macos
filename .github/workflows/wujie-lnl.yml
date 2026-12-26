@@ -615,6 +615,12 @@ jobs:
           chk test "$(ba "$D")" = "$ba0"
           echo | "$A" --cli-sdcard off | tee "$T/sd2.log"
           python3 tools/drive-diff.py "$D/EFI" "$T/sd0" 'OC/config.plist.bak-*'
+          # boot messages off and on: -v out of base, back again; the same EFI after both
+          ditto "$D/EFI" "$T/bl0"
+          echo | "$A" --cli-bootlog off | tee "$T/bl1.log"; chk grep -q 'boot messages off' "$T/bl1.log"
+          case " $(ba "$D") " in *" -v "*) echo "::error::-v still in boot-args"; exit 1;; esac
+          echo | "$A" --cli-bootlog on > /dev/null; chk test "$(ba "$D")" = "$ba0"
+          python3 tools/drive-diff.py "$D/EFI" "$T/bl0" 'OC/config.plist.bak-*'
           # one-tap backup, then restore after a change: the EFI comes back as it was
           mkdir -p "$T/bkdest"; echo | "$A" --cli-backup "$T/bkdest" | tee "$T/bk.log"; chk grep -q 'keep it private' "$T/bk.log"
           bk=$(ls -d "$T"/bkdest/ClawMac-backup-*/ | head -1); chk test -f "$bk/RESTORE.txt"; chk test -f "$bk/EFI/OC/config.plist"
