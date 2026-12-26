@@ -39,7 +39,7 @@ jobs:
           set -euo pipefail
           . fingerprint/UPSTREAM
           R=ntid/build/Release; O=out/ClawMac-fingerprint; mkdir -p "$O"
-          cp -R "$R/NativeTouchID.kext" "$O/"; cp "$R/ntidd" "$R/ntidctl" "$O/"
+          cp -R "$R/NativeTouchID/NativeTouchID.kext" "$O/"; cp "$R/ntidd/ntidd" "$R/ntidctl/ntidctl" "$O/"
           cp ntid/NativeTouchID/daemon/com.lzhoang2801.ntidd.plist "$O/"
           cp ntid/LICENSE* "$O/" 2>/dev/null || true
           K="$O/NativeTouchID.kext/Contents/MacOS/NativeTouchID"
