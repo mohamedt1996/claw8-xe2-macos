@@ -670,6 +670,7 @@ apply_update() {   # <ClawMac-update folder>
 		[ -f "$L/$src" ] && cp "$L/$src" "$CLAWMAC_ROOT/$dst"
 	done <<<"$UPD_STARTERS"
 	rm -f "$CLAWMAC_ROOT/Install macOS.command"
+	[ -f "$L/README.md" ] && cp "$L/README.md" "$CLAWMAC_ROOT/README-wujie-lnl.md"
 	cp "$P/claw-build.txt" "$CLAWMAC_ROOT/claw-build.txt"
 	ok "drive scripts and tools from build $(cat "$P/claw-build.txt")"
 	efi_unmount
