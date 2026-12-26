@@ -260,6 +260,9 @@ install_reports() {   # a boot-time job that saves the USB and graphics reports 
 # Accel step never reaches the login window), saves both reports about 3 minutes in and again 5 minutes later, and runs
 # the Accel test's check on a test start. Nothing here needs a login or a working desktop.
 D=/usr/local/share/claw
+# The crash reports already there when this start began: crashes of this start are the ones not in this list, which
+# does not depend on the clock (the Claw's clock can be months off until Wi-Fi sets it, and then it jumps).
+{ sysctl -n kern.bootsessionuuid; ls /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips 2>/dev/null; } > /var/tmp/claw-ips-at-boot.txt
 C=""   # where CLAWMAC is mounted
 is_mnt() { [ -d "$1" ] && [ "$(stat -f %d "$1")" != "$(stat -f %d /Volumes)" ]; }
 mount_clawmac() {
@@ -418,20 +421,33 @@ secs() { local t=$1 d=0 h=0 m=0 s=0; case $t in *-*) d=${t%%-*}; t=${t#*-};; esa
 	IFS=: read -r a b c <<<"$t"; if [ -n "$c" ]; then h=$a; m=$b; s=$c; else m=$a; s=$b; fi
 	echo $(( 10#$d * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#${s:-0} )); }
 tmo() { local s=$1; shift; "$@" & local p=$!; ( sleep "$s"; kill $p 2>/dev/null ) & local k=$!; wait $p; local r=$?; kill $k 2>/dev/null; return $r; }
-ladder_health() {   # prints "healthy|failed|unsure <details>"
+ws_crashes_now() {   # WindowServer crash reports written since this start began
+	local f n=0 snap=/var/tmp/claw-ips-at-boot.txt bt
+	if [ -f "$snap" ] && [ "$(head -1 "$snap")" = "$(sysctl -n kern.bootsessionuuid 2>/dev/null)" ]; then
+		for f in /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips; do
+			[ -f "$f" ] && ! grep -qxF "$f" "$snap" && n=$((n + 1)); done
+	else   # no list from this start: by date (wrong when the clock is off)
+		bt=$(sysctl -n kern.boottime 2>/dev/null | sed 's/.*sec = \([0-9]*\).*/\1/')
+		for f in /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips; do
+			[ -f "$f" ] && [ "$(stat -f %m "$f")" -ge "${bt:-0}" ] && n=$((n + 1)); done
+	fi
+	echo $n
+}
+ladder_health() {   # prints "healthy|failed|unsure <details>"; nothing here reads the clock
 	if [ -n "${CLAW_LADDER_HEALTH:-}" ]; then echo "$CLAW_LADDER_HEALTH (test)"; return; fi
-	local bt crashes=0 f pid up=0 metal=no held="" fb
-	bt=$(sysctl -n kern.boottime 2>/dev/null | sed 's/.*sec = \([0-9]*\).*/\1/')
-	for f in /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips; do
-		[ -f "$f" ] && [ "$(stat -f %m "$f")" -ge "${bt:-0}" ] && crashes=$((crashes + 1)); done
-	pid=$(pgrep -x WindowServer | head -1); [ -n "$pid" ] && up=$(secs "$(ps -o etime= -p "$pid" | tr -d ' ')")
+	local crashes pid pid2 steady=no metal=no held="" fb
+	crashes=$(ws_crashes_now)
+	pid=$(pgrep -x WindowServer | head -1)
+	sleep "${CLAW_STEADY_SECS:-45}"   # the same WindowServer and no new crash over this wait = steady
+	pid2=$(pgrep -x WindowServer | head -1); crashes=$(ws_crashes_now)
+	[ -n "$pid" ] && [ "$pid" = "$pid2" ] && steady=yes
 	tmo 60 system_profiler SPDisplaysDataType 2>/dev/null | grep -Eqi 'Metal( Support| Family)?: *(Metal|Supported)' && metal=yes
 	fb=$(tmo 30 ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null)
 	grep -q '"IntelXeFBGuard" = "cleared: healthy"' <<<"$fb" && grep -q '"IntelXeFBAccelAllowed" = Yes' <<<"$fb" && metal=yes   # the driver's own check: 120 accelerated frames, a minute steady
 	grep -q '"IntelXeFBAccelHeld"' <<<"$fb" && held=$(sed -n 's/.*"IntelXeFBAccelHeld" = "\(.*\)"/\1/p' <<<"$fb" | head -1)
-	local d="WindowServer crashes this start $crashes, up ${up}s, Metal $metal${held:+, acceleration held: $held}"
-	if [ -n "$held" ] || [ "$crashes" -ge 1 ] || [ -z "$pid" ]; then echo "failed $d"
-	elif [ "$up" -ge 60 ] && [ $metal = yes ]; then echo "healthy $d"
+	local d="WindowServer crashes this start $crashes, steady $steady, Metal $metal${held:+, acceleration held: $held}"
+	if [ -n "$held" ] || [ "$crashes" -ge 1 ] || [ -z "$pid2" ]; then echo "failed $d"
+	elif [ $steady = yes ] && [ $metal = yes ]; then echo "healthy $d"
 	else echo "unsure $d"; fi
 }
 ladder_check() {   # at every start (report job); nothing unless this start is a ladder step

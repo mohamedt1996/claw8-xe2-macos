@@ -14,6 +14,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/hid/IOHIDManager.h>
 #include <IOKit/hid/IOHIDKeys.h>
+#include <IOKit/hid/IOHIDLib.h>      // IOHIDCheckAccess / IOHIDRequestAccess (Input Monitoring)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,6 +59,18 @@ static IOReturn send_cmd(IOHIDDeviceRef d, uint8_t cmd, const uint8_t *data, int
 	return IOHIDDeviceSetReport(d, kIOHIDReportTypeOutput, 0x0f, out, sizeof(out));
 }
 
+// What each MSI HID interface did, for the message when none answered (no permission looks like no controller).
+static int g_seen = 0, g_denied = 0, g_quiet = 0;
+static char g_why[1024];
+
+static void note(IOHIDDeviceRef d, const char *what, IOReturn r)
+{
+	size_t l = strlen(g_why);
+	if (l < sizeof(g_why) - 80)
+		snprintf(g_why + l, sizeof(g_why) - l, "  0db0:%04x (out %d bytes): %s 0x%08x\n", prop_int(d, CFSTR(kIOHIDProductIDKey)),
+		         prop_int(d, CFSTR(kIOHIDMaxOutputReportSizeKey)), what, r);
+}
+
 // the configuration interface: the MSI HID interface with 64-byte output reports that answers READ_GAMEPAD_MODE
 static IOHIDDeviceRef find_config(IOHIDManagerRef m)
 {
@@ -70,18 +83,30 @@ static IOHIDDeviceRef find_config(IOHIDManagerRef m)
 	IOHIDDeviceRef found = NULL;
 	for (CFIndex i = 0; i < n && !found; i++) {
 		IOHIDDeviceRef d = (IOHIDDeviceRef)devs[i];
+		g_seen++;
 		if (prop_int(d, CFSTR(kIOHIDMaxOutputReportSizeKey)) < 64)
 			continue;
-		if (IOHIDDeviceOpen(d, kIOHIDOptionsTypeNone) != kIOReturnSuccess)
+		IOReturn r = IOHIDDeviceOpen(d, kIOHIDOptionsTypeNone);
+		if (r != kIOReturnSuccess) {
+			if (r == kIOReturnNotPermitted || r == kIOReturnNotPrivileged)
+				g_denied++;
+			note(d, "cannot open", r);
 			continue;
+		}
 		IOHIDDeviceScheduleWithRunLoop(d, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
 		IOHIDDeviceRegisterInputReportCallback(d, g_in, sizeof(g_in), on_input, NULL);
 		g_mode = -1;
-		if (send_cmd(d, CMD_READ_MODE, NULL, 0) == kIOReturnSuccess)
+		for (int t = 0; t < 3 && g_mode < 0; t++) {      // up to 3 asks, 0.5 s each: a busy controller answers late
+			r = send_cmd(d, CMD_READ_MODE, NULL, 0);
+			if (r != kIOReturnSuccess)
+				break;
 			CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
+		}
 		if (g_mode >= 0) {
 			found = (IOHIDDeviceRef)CFRetain(d);
 		} else {
+			g_quiet++;
+			note(d, r != kIOReturnSuccess ? "mode request refused" : "no answer to the mode request", r);
 			IOHIDDeviceRegisterInputReportCallback(d, g_in, sizeof(g_in), NULL, NULL);
 			IOHIDDeviceUnscheduleFromRunLoop(d, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
 			IOHIDDeviceClose(d, kIOHIDOptionsTypeNone);
@@ -105,6 +130,9 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
+	// Input Monitoring: ask once (macOS shows its own prompt for the app that runs this); without it opens fail
+	if (IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted)
+		IOHIDRequestAccess(kIOHIDRequestTypeListenEvent);
 	IOHIDManagerRef m = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
 	int vid = MSI_VID;
 	CFNumberRef v = CFNumberCreate(NULL, kCFNumberIntType, &vid);
@@ -119,7 +147,13 @@ int main(int argc, char **argv)
 	}
 	IOHIDDeviceRef d = find_config(m);
 	if (!d) {
-		fprintf(stderr, "clawpad: no MSI Claw controller answered (vendor 0db0)\n");
+		if (!g_seen)
+			fprintf(stderr, "clawpad: macOS lists no MSI controller (vendor 0db0): check that the USB map is on (ClawMacSetup, Apply with USB map)\n");
+		else if (g_denied)
+			fprintf(stderr, "clawpad: macOS did not let this app talk to the controller. Allow the app that ran this (ClawKeyboard or Terminal) under System Settings > Privacy & Security > Input Monitoring, then try again.\n");
+		else
+			fprintf(stderr, "clawpad: the MSI controller did not answer (vendor 0db0, %d interface(s) seen)\n", g_seen);
+		fputs(g_why, stderr);
 		return 1;
 	}
 	printf("mode: %s\n", mode_name(g_mode));

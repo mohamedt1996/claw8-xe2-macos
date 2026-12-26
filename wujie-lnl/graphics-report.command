@@ -18,8 +18,16 @@ O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/nu
   echo "== this boot, first driver lines (IntelXe, NMX, guard)"
   [ -n "$bt" ] && awk -v b="$(date -r "$bt" '+%Y-%m-%d %H:%M:%S')" 'substr($0, 1, 19) >= b' "$K" | head -300
   rm -f "$K"
+  # this start's crash reports first (not in the list the start job saved), then the rest by date: the Claw's clock
+  # can be months off until Wi-Fi sets it, so dates alone can put this start's crashes behind older ones
+  ws_ips() {
+    snap=/var/tmp/claw-ips-at-boot.txt; all=$(ls -t /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips 2>/dev/null)
+    if [ -f "$snap" ] && [ "$(head -1 "$snap")" = "$(sysctl -n kern.bootsessionuuid 2>/dev/null)" ]; then
+      echo "$all" | grep -vxF -f "$snap"; echo "$all" | grep -xF -f "$snap"
+    else echo "$all"; fi | sed '/^$/d'
+  }
   echo "== WindowServer crash reports (newest 4): reason, Apple's crash note, crashed thread"
-  for f in $(ls -t /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips 2>/dev/null | head -4); do
+  for f in $(ws_ips | head -4); do
     echo "-- $(basename "$f")"
     j=$(tr -d '\n' < "$f")
     for k in exception termination asi; do echo "$j" | grep -o "\"$k\" *: *{[^}]*}" | head -1 | cut -c1-1500; done
@@ -28,8 +36,8 @@ O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/nu
   done
   # whole crash reports beside the report (the crash note can be longer than a line), and WindowServer's own log
   # lines for the 3 seconds before the newest crashes: CoreDisplay's assert text and what it read just before
-  C="$(dirname "$O")/crash"; mkdir -p "$C" 2>/dev/null && for f in $(ls -t /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips 2>/dev/null | head -4); do cp -f "$f" "$C/" 2>/dev/null; done
-  for f in $(ls -t /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips 2>/dev/null | head -2); do
+  C="$(dirname "$O")/crash"; mkdir -p "$C" 2>/dev/null && for f in $(ws_ips | head -4); do cp -f "$f" "$C/" 2>/dev/null; done
+  for f in $(ws_ips | head -2); do
     ts=$(basename "$f" | sed -n 's/.*-\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\)-\([0-9][0-9]\)\([0-9][0-9]\)\([0-9][0-9]\).*/\1 \2:\3:\4/p')
     [ -n "$ts" ] || continue
     e=$(date -j -f '%Y-%m-%d %H:%M:%S' "$ts" +%s 2>/dev/null) || continue

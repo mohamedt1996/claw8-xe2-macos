@@ -315,7 +315,18 @@ jobs:
           [ "$(lad)" = running:2 ] || { echo "ladder did not move on: $(lad)"; exit 1; }
           [ -s /Volumes/CLAWMAC/reports/graphics-report.txt ]
           # the real health check finishes on this Mac (no driver: not healthy) and does not hang
-          sudo bash $G ladder health | tee "$t/h"
+          sudo env CLAW_STEADY_SECS=5 bash $G ladder health | tee "$t/h"
           grep -Eq '^(failed|unsure|healthy) ' "$t/h"
+          # crashes of this start do not depend on the clock: an old report dated in the future (clock was ahead) does
+          # not count, a new one dated in the past (clock behind, as on his Claw) does
+          DR=/Library/Logs/DiagnosticReports; sudo mkdir -p $DR
+          sudo touch -t 202801010000 $DR/WindowServer-2028-01-01-000000.ips
+          { sysctl -n kern.bootsessionuuid; ls $DR/WindowServer*.ips $DR/Retired/WindowServer*.ips 2>/dev/null; } | sudo tee /var/tmp/claw-ips-at-boot.txt >/dev/null
+          sudo env CLAW_STEADY_SECS=2 bash $G ladder health | tee "$t/h2"; grep -q 'crashes this start 0' "$t/h2"
+          sudo touch -t 202001010000 $DR/WindowServer-2020-01-01-000000.ips
+          sudo env CLAW_STEADY_SECS=2 bash $G ladder health | tee "$t/h3"; grep -q '^failed .*crashes this start 1' "$t/h3"
+          r=$(mktemp -d); sudo env CLAW_REPORT_DIR="$r" sh wujie-lnl/graphics-report.command >/dev/null
+          sed -n '/== WindowServer crash reports/,+1p' "$r/graphics-report.txt" | grep -q 'WindowServer-2020-01-01-000000.ips'   # this start's first
+          sudo rm -f $DR/WindowServer-2028-01-01-000000.ips $DR/WindowServer-2020-01-01-000000.ips
           diskutil unmount /Volumes/CLAWMAC >/dev/null; hdiutil detach "$dev" >/dev/null
-          echo "RESULT: start job mounted CLAWMAC itself, used the system copy of the script, a hung report was cut off, failed step 1 moved to step 2"
+          echo "RESULT: start job mounted CLAWMAC itself, used the system copy of the script, a hung report was cut off, failed step 1 moved to step 2; crash count and report order ignore the clock"
