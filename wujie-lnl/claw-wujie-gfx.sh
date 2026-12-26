@@ -757,7 +757,7 @@ airdrop() {   # on|off|status
 # CLAW_RECLAIM_STORE (tests): the APFS part to use in place of the running system's.
 RC_JUNK='^(\.fseventsd|\.Spotlight-V100|\.Trashes|\.TemporaryItems|\.DS_Store|\.DocumentRevisions-V100|\.VolumeIcon\.icns|\.apdisk|System Volume Information|\$RECYCLE\.BIN|\._.*)$'
 RC_OK='^(InstallAssistant\.pkg|InstallAssistant\.pkg\.part|InstallAssistant\.pkg\.download|Install macOS.*\.app)$'
-rc_plist() { plutil -extract "${2//:/.}" raw -o - - <<<"$1" 2>/dev/null; }   # raw: a value, or an array's count
+rc_plist() { plutil -extract "${2//:/.}" raw -o - - <<<"$1" 2>/dev/null; }
 rc_find() {   # sets RC_STORE RC_DISK RC_NEXT RC_NEXTNAME RC_NEXTSIZE RC_FREE (bytes of free space right after the APFS part)
 	local info cont i n id
 	RC_STORE=${CLAW_RECLAIM_STORE:-}
@@ -770,7 +770,7 @@ rc_find() {   # sets RC_STORE RC_DISK RC_NEXT RC_NEXTNAME RC_NEXTSIZE RC_FREE (b
 	[ -n "$RC_STORE" ] || { echo "no APFS part found"; return 1; }
 	RC_DISK=$(rc_plist "$(diskutil info -plist "$RC_STORE")" ParentWholeDisk)
 	info=$(diskutil list -plist "$RC_DISK" 2>/dev/null)
-	n=$(rc_plist "$info" AllDisksAndPartitions:0:Partitions); n=${n:-0}
+	n=0; while [ -n "$(rc_plist "$info" AllDisksAndPartitions:0:Partitions:$n:DeviceIdentifier)" ]; do n=$((n + 1)); done
 	RC_NEXT=""; RC_NEXTNAME=""; RC_NEXTSIZE=0; RC_FREE=0
 	for ((i = 0; i < n; i++)); do
 		id=$(rc_plist "$info" AllDisksAndPartitions:0:Partitions:$i:DeviceIdentifier)

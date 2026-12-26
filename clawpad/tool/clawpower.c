@@ -174,8 +174,18 @@ static void fan_start(void) {
     io_service_t s = fan_svc(); if (!s) return;
     uint8_t raw[16];
     if (fan_num(s, "ClawFanStartedCustom") == 0 && fan_data(s, "ClawFanFactoryRaw", raw, 16) == 16) {
-        int fd = open(FAN_SAVED ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
-        if (fd >= 0) { if (write(fd, raw, 16) == 16) rename(FAN_SAVED ".tmp", FAN_SAVED); close(fd); }
+        // the first copy is kept: a later start in automatic can still hold our curve (another tool cleared the flag
+        // and left the tables), so a different table is saved beside it and noted, never over it
+        uint8_t old[16]; int have = 0, fd = open(FAN_SAVED, O_RDONLY | O_NOFOLLOW); struct stat st;
+        if (fd >= 0) { have = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == 0 && st.st_size == 16 && read(fd, old, 16) == 16; close(fd); }
+        const char *dst = !have ? FAN_SAVED : memcmp(old, raw, 16) ? FAN_SAVED ".differs" : NULL;
+        if (dst) {
+            char tmp[64]; snprintf(tmp, sizeof tmp, "%s.tmp", dst);
+            fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+            if (fd >= 0) { if (write(fd, raw, 16) == 16) rename(tmp, dst); close(fd); }
+            if (have) fprintf(stderr, "clawpower: the fan tables at this start differ from the first saved copy (kept; this one in %s)\n", dst);
+        }
+        if (have && memcmp(old, raw, 16)) { CFDataRef d = CFDataCreate(NULL, old, 16); fan_set(s, "ClawFanFactoryRaw", d); CFRelease(d); }
     } else if (fan_num(s, "ClawFanFactoryKnown") == 0) {
         int fd = open(FAN_SAVED, O_RDONLY | O_NOFOLLOW); struct stat st;
         if (fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == 0 && st.st_size == 16 && read(fd, raw, 16) == 16) {
@@ -194,6 +204,7 @@ static void fan_status(FILE *o) {
             char key[32]; uint8_t b[6]; snprintf(key, sizeof key, "ClawFan%d%s", f, k[j]);
             if (fan_data(s, key, b, 6) == 6) fprintf(o, "fan%d_%s=%d,%d,%d,%d,%d,%d\n", f, n[j], b[0], b[1], b[2], b[3], b[4], b[5]);
         }
+    if (!access(FAN_SAVED ".differs", F_OK)) fprintf(o, "fan_saved_differs=1\n");
     fprintf(o, "fan_custom=%d fan_known=%d fan1_rpm=%d fan2_rpm=%d cpu_temp=%d\n", fan_num(s, "ClawFanCustom"), fan_num(s, "ClawFanFactoryKnown"),
             fan_num(s, "ClawFan1RPM"), fan_num(s, "ClawFan2RPM"), fan_num(s, "ClawCPUTemp"));
     CFTypeRef note = IORegistryEntryCreateCFProperty(s, CFSTR("ClawFanNote"), kCFAllocatorDefault, 0);

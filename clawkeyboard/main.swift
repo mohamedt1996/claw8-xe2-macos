@@ -665,9 +665,9 @@ final class ControlsWindow: NSObject {
         v.addArrangedSubview(label("Battery"))
         battText = NSTextField(wrappingLabelWithString: ""); battText.font = .systemFont(ofSize: 15)
         v.addArrangedSubview(battText)
-        for (title, key, def) in [("Separate power settings on battery (what you pick is kept for plugged in or battery)", "batteryProfiles", true),
+        for (title, key, def) in [("Switch by itself: Battery mode unplugged, Automatic plugged in (what you pick is kept for each)", "batteryProfiles", true),
                                   ("60 Hz on battery, full rate plugged in (test)", "refreshOnBattery", false),
-                                  ("Battery saver at 20 %: Battery mode, 12 W, dimmer screen", "batterySaver", false),
+                                  ("Battery saver at 20 %: Battery mode, 12 W, dimmer screen", "batterySaver", true),
                                   ("Shut down safely at 4 %, with a minute to cancel", "safeShutdown", true)] {
             let b = NSButton(checkboxWithTitle: title, target: self, action: #selector(battFlag(_:)))
             b.font = .systemFont(ofSize: 15); b.identifier = NSUserInterfaceItemIdentifier(key)
@@ -1664,8 +1664,8 @@ final class App: NSObject, NSApplicationDelegate {
         let b = m.addItem(withTitle: "Speed mode", action: nil, keyEquivalent: ""); m.setSubmenu(mode, for: b)
         markPower()
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.readPowerStatus() }
-        startBattery()
         readPowerStatus()
+        startBattery()
     }
     func markPower() {
         for it in tdpItems { it.state = (it.representedObject as? String) == tdpChoice ? .on : .off }
@@ -1702,21 +1702,24 @@ final class App: NSObject, NSApplicationDelegate {
             let first = lastOnAC == nil
             lastOnAC = battery.onAC
             clawLog("battery: \(battery.onAC ? "plugged in" : "on battery"), \(battery.percent) %")
-            if !first && flag("batteryProfiles", true) {     // the settings he picked for this power source, if any
-                if let t = UserDefaults.standard.string(forKey: profileKey("pl1")), t != tdpChoice { tdpChoice = t; sendPower("pl1=\(t)", user: false) }
-                if let m = UserDefaults.standard.string(forKey: profileKey("mode")), m != modeChoice { modeChoice = m; sendPower("mode=\(m)", user: false) }
+            if flag("batteryProfiles", true) {     // the settings he picked for this power source, if any
+                // the power limit only on a change of source: after a restart the firmware's limit stays until he picks
+                if !first, let t = UserDefaults.standard.string(forKey: profileKey("pl1")), t != tdpChoice { tdpChoice = t; sendPower("pl1=\(t)", user: false) }
+                // without a pick of his own for this source: Battery mode when unplugged, Automatic when plugged in
+                let m = UserDefaults.standard.string(forKey: profileKey("mode")) ?? (battery.onAC ? "auto" : "battery")
+                if m != modeChoice { modeChoice = m; sendPower("mode=\(m)", user: false) }
             }
             if flag("refreshOnBattery", false) { clawLog("refresh: " + Refresh.set(low: !battery.onAC)) }
             if battery.onAC { countdown?.cancel(reason: "plugged in"); shutdownArmed = true; lowReadings = 0 }
         }
         // battery saver: Battery mode, at most 12 W, the screen at most 40 %; back as it was when plugged in or at 25 %
-        if flag("batterySaver", false) && !battery.onAC && battery.percent >= 0 && battery.percent <= 20 && !saverActive {
+        if flag("batterySaver", true) && !battery.onAC && battery.percent >= 0 && battery.percent <= 20 && !saverActive {
             saverActive = true; saverPrior = (tdpChoice, modeChoice, screenBrightness.level)
             clawLog("battery saver: on at \(battery.percent) %")
             sendPower("mode=battery", user: false)
             if tdpChoice == "default" || (Int(tdpChoice) ?? 99) > 12 { sendPower("pl1=12", user: false) }
             if screenBrightness.level > 0.4 { screenBrightness.set(0.4) }
-        } else if saverActive && (battery.onAC || battery.percent >= 25 || !flag("batterySaver", false)) {
+        } else if saverActive && (battery.onAC || battery.percent >= 25 || !flag("batterySaver", true)) {
             saverActive = false
             if let p = saverPrior { sendPower("pl1=\(p.0)", user: false); sendPower("mode=\(p.1)", user: false); if screenBrightness.level < p.2 { screenBrightness.set(p.2) } }
             clawLog("battery saver: off")

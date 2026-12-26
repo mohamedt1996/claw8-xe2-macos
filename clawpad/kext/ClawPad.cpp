@@ -988,7 +988,10 @@ IOReturn ClawCharge::setProperties(OSObject *properties)
 	if (OSArray *c = OSDynamicCast(OSArray, d->getObject("ClawFanCurve")))
 		return fanCurve(c);
 	if (OSData *fr = OSDynamicCast(OSData, d->getObject("ClawFanFactoryRaw"))) {   // clawpower's saved copy, after a start with a curve on
-		if (fFactoryValid || fr->getLength() != sizeof fFactoryRaw) return kIOReturnNotPermitted;
+		if (fr->getLength() != sizeof fFactoryRaw) return kIOReturnBadArgument;
+		if (fFactoryValid && !memcmp(fFactoryRaw, fr->getBytesNoCopy(), sizeof fFactoryRaw)) return kIOReturnSuccess;
+		// a copy that differs from what this start read: clawpower's first saved copy wins (this start may have read a
+		// curve of ours that another tool left in the tables with the flag cleared)
 		uint8_t raw[2][8], sp[6];
 		memcpy(raw, fr->getBytesNoCopy(), sizeof raw);
 		for (int f = 0; f < 2; f++) { speedsOf(raw[f], sp); if (!claw_fan_sane(fTemps[f], sp)) return kIOReturnBadArgument; }
