@@ -123,16 +123,31 @@ jobs:
           set -euo pipefail
           git init -q wujie; git -C wujie fetch -q --depth 1 "$WUJIE_URL" "$WUJIE_COMMIT"; git -C wujie checkout -q FETCH_HEAD
           mkdir -p ibtfw
-          for f in iml.sfi usb.sfi usb.ddc; do
-            curl -sfL --retry 3 -o "ibtfw/ibt-0190-0291-$f" \
-              "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/intel/ibt-0190-0291-$f"
-          done
-          curl -sfL --retry 3 -o ibtfw/LICENCE.ibt_firmware "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/LICENCE.ibt_firmware"
+          lfw() {   # linux-firmware's upstream (GitLab), then kernel.org
+            curl -sfL --retry 3 -o "$2" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/$1" ||
+              curl -sfL --retry 3 -o "$2" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$1"
+          }
+          for f in iml.sfi usb.sfi usb.ddc; do lfw "intel/ibt-0190-0291-$f" "ibtfw/ibt-0190-0291-$f"; done
+          lfw LICENCE.ibt_firmware ibtfw/LICENCE.ibt_firmware
           shasum -a 256 ibtfw/* | tee ibtfw/SHA256.txt
-          rc=0; python3 tools/patch-ibt-blazari.py wujie/EFI/OC/Kexts/IntelBluetoothFirmware.kext ibtfw ibt-patched/IntelBluetoothFirmware.kext || rc=$?
-          if [ $rc = 0 ]; then strings ibt-patched/IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware > ibt-strings.txt; grep -c 'ibt-0190-0291' ibt-strings.txt
-          elif [ $rc = 3 ]; then echo "::warning::BlazarI firmware does not fit: the Wujie kext stays"; rm -rf ibt-patched
-          else exit $rc; fi
+          python3 -m pip install -q zopfli 2>/dev/null || python3 -m pip install -q --break-system-packages zopfli || python3 -m pip install -q --user zopfli
+          python3 tools/patch-ibt-blazari.py wujie/EFI/OC/Kexts/IntelBluetoothFirmware.kext ibtfw ibt-patched/IntelBluetoothFirmware.kext
+          strings ibt-patched/IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware | grep -c 'ibt-0190-0291'
+          # nothing but the firmware table and the data may differ: symbols, relocations, code
+          O=wujie/EFI/OC/Kexts/IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware
+          P=ibt-patched/IntelBluetoothFirmware.kext/Contents/MacOS/IntelBluetoothFirmware
+          for v in "nm -m" "otool -rv" "otool -tV" "otool -Iv"; do
+            diff <(xcrun $v "$O" | tail -n +2) <(xcrun $v "$P" | tail -n +2) >/dev/null || { echo "::error::$v differs after the firmware swap"; exit 1; }
+          done
+          otool -l "$P" | grep -A5 -E 'segname __(DATA|LINKEDIT)$' | head -14
+          # the kernel's own linker on the Wujie's and on ours (an auxiliary kernel collection, built to a file only)
+          for k in wujie/EFI/OC/Kexts/IntelBluetoothFirmware.kext ibt-patched/IntelBluetoothFirmware.kext; do
+            rm -rf kc && mkdir kc && cp -R "$k" kc/
+            echo "== link test: $k"
+            sudo kmutil create -a x86_64 -n aux --no-system-collection --aux-path "$PWD/kc/aux.kc" -r "$PWD/kc" \
+              -b "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$k/Contents/Info.plist")" 2>&1 | tail -5 || true
+            ls -l kc/aux.kc 2>/dev/null || echo "(no collection)"
+          done
       - name: Package
         run: |
           set -eu
