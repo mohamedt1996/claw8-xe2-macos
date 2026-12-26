@@ -925,7 +925,7 @@ final class BackButtons {
             let me = Unmanaged<BackButtons>.fromOpaque(ctx!).takeUnretainedValue()
             DispatchQueue.main.async { me.pressed(k) }
         }, Unmanaged.passUnretained(self).toOpaque())
-        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
         clawLog(String(format: "back buttons: watching (HID open 0x%08x), M1 %@, M2 %@", r, m1?.text ?? "not set", m2?.text ?? "not set"))
         manager = m
