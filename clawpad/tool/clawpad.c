@@ -14,7 +14,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/hid/IOHIDManager.h>
 #include <IOKit/hid/IOHIDKeys.h>
-#include <IOKit/hid/IOHIDLib.h>      // IOHIDCheckAccess / IOHIDRequestAccess (Input Monitoring)
+#include <IOKit/hidsystem/IOHIDLib.h>   // IOHIDCheckAccess / IOHIDRequestAccess (Input Monitoring)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
