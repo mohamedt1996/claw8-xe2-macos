@@ -34,7 +34,7 @@ CMD=${1:-status}; shift || true
 MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
-POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
 
@@ -733,6 +733,35 @@ airdrop() {   # on|off|status
 	echo "Restart the Claw to use it. With AirDrop on, Wi-Fi stays connected but can slow down during a transfer; if it drops, turn Wi-Fi off and on. 'airdrop off' (Claw Update) takes it out."
 	efi_unmount
 }
+# microSD reader (test): RealtekCardReader.kext (0xFireWolf, beta) for the RTS525A, on the EFI switched off; this
+# turns its ClawModes.txt line on for display and accel (never safe, so Safe mode in ClawMacSetup is the way back).
+sdcard() {   # on|off|status
+	local m st bk f="" want=$1 cur
+	efi_mount
+	f="$MNT/EFI/$OCN/ClawModes.txt"
+	grep -q '^kext.RealtekCardReader.kext=' "$f" || { efi_unmount; die "this drive has no microSD driver yet: update it first"; }
+	cur=$(modes_get kext.RealtekCardReader.kext)
+	case $want in
+	status) [ -n "$cur" ] && ok "microSD reader on ($cur)" || ok "microSD reader off"
+		ioreg -r -c IOPCIDevice -l 2>/dev/null | grep -q '"device-id" = <5a520000>' && ok "card reader 10ec:525a on the PCI bus"
+		kextstat 2>/dev/null | grep -q RealtekCardReader && ok "RealtekCardReader loaded" || ok "RealtekCardReader not loaded"
+		efi_unmount; return 0;;
+	on|off) ;;
+	*) efi_unmount; die "sdcard on|off|status";;
+	esac
+	st=$(modes_get ladder); case $st in running*) efi_unmount; die "an Accel test is running ($st): let it finish first";; esac
+	m=$(mode_of); case $m in safe|display|accel) ;; *) efi_unmount; die "boot-args were edited by hand ($m): not changed";; esac
+	if { [ $want = on ] && [ -n "$cur" ]; } || { [ $want = off ] && [ -z "$cur" ]; }; then ok "microSD reader already $want"; efi_unmount; return 0; fi
+	bk="$CLAWMAC_ROOT/efi-backups/$(date +%Y%m%d-%H%M%S)-before-sdcard-$want"
+	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" || { efi_unmount; die "could not back up the EFI: nothing changed"; }
+	ok "EFI backed up to ${bk#$CLAWMAC_ROOT/}"
+	if [ $want = on ]; then perl -pi -e 's/^(kext\.RealtekCardReader\.kext=)[^\r\n]*/${1}display,accel/' "$f"
+	else perl -pi -e 's/^(kext\.RealtekCardReader\.kext=)[^\r\n]*/$1/' "$f"; fi
+	set_mode "$m" >/dev/null
+	ok "microSD reader $want (mode $m kept). Restart the Claw to use it."
+	[ $want = on ] && echo "If macOS doesn't start: in Windows, ClawMacSetup > Safe > Apply, then turn this off again; the EFI backup is in ${bk#$CLAWMAC_ROOT/}."
+	efi_unmount
+}
 # Fingerprint (test): NativeTouchID (lzhoang2801, BSD-3) built without its lock-screen keybag cache, so nothing made
 # from the Mac password is kept; Touch ID for sudo (separate switch), saved passwords and passkeys. The kext goes on the
 # EFI after Lilu (backup first), the daemon to the same places as upstream. "off" takes out all of it: kext, Kernel >
@@ -827,7 +856,7 @@ fingerprint() {   # on|off|sudo-on|sudo-off|status
 efi_restore() {   # [backup folder]: the newest efi-backups entry back onto the EFI
 	local bk=${1:-}
 	# Undo means the last update: the backups taken before an AirDrop switch are left out (that switch undoes itself)
-	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-\|-before-fingerprint-' | sort | tail -1)
+	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-\|-before-fingerprint-\|-before-sdcard-' | sort | tail -1)
 	[ -d "$bk/EFI/OC" ] || die "no EFI backup in $CLAWMAC_ROOT/efi-backups"
 	efi_mount
 	rm -rf "$MNT/EFI/OC.restoring" "$MNT/EFI/OC.old" && ditto "$bk/EFI/OC" "$MNT/EFI/OC.restoring" && diff -rq "$bk/EFI/OC" "$MNT/EFI/OC.restoring" >/dev/null ||
@@ -871,6 +900,7 @@ ladder) need_root; case ${MODE_ARG:-start} in
 apply-update) need_root; apply_update "${POS:?update folder}";;
 airdrop) [ "${POS:-status}" = status ] || need_root; airdrop "${POS:-status}";;
 fingerprint) [ "${POS:-status}" = status ] || need_root; fingerprint "${POS:-status}";;
+sdcard) [ "${POS:-status}" = status ] || need_root; sdcard "${POS:-status}";;
 efi-restore) need_root; efi_restore "$POS";;
 gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist

@@ -353,6 +353,7 @@ def build_efi(a):
 
     mark_tethering(kexts, notes)
     add_usbmap(cfg, kexts, notes)
+    add_cardreader(cfg, kexts, a.extra_kexts, notes)
     vi = os.path.join(kexts, "VoodooI2C.kext", "Contents", "Info.plist")
     vp = load_plist(vi)
     pers = vp["IOKitPersonalities"].get("VoodooI2CPCILunarLakeController")
@@ -419,6 +420,8 @@ def build_efi(a):
     cfg["Misc"]["Boot"].update({"Timeout": 10, "HideAuxiliary": False})
     with open(os.path.join(oc, "ClawModes.txt"), "w", newline="\n") as f:
         f.write(modes_text())
+        if any(e["BundlePath"] == "RealtekCardReader.kext" for e in cfg["Kernel"]["Add"]):
+            f.write("kext.RealtekCardReader.kext=\n")   # microSD reader: off (Claw Update's switch)
     apply_mode(cfg, parse_modes(modes_text()), a.mode)
     save_plist(cfg, os.path.join(oc, "config.plist"))
 
@@ -542,6 +545,25 @@ def build_gfx(a):
                 if "/MacOS/" in "/" + rel or rel.endswith(".dylib"):
                     f.write(f"{sha256(p)}  {rel}\n")
     print("gfx payload:", out)
+
+
+def add_cardreader(cfg, kexts, extra, notes):
+    """RealtekCardReader.kext (0xFireWolf, BSD-3, beta) for the Claw's microSD reader (Realtek RTS525A, 10ec:525a);
+    added switched off: Claw Update's "microSD reader (test)" switch, or kext.RealtekCardReader.kext in ClawModes.txt."""
+    src = os.path.join(extra, "RealtekCardReader.kext") if extra else ""
+    if not src or not os.path.isdir(src):
+        return
+    shutil.rmtree(os.path.join(kexts, "RealtekCardReader.kext"), ignore_errors=True)
+    shutil.copytree(src, os.path.join(kexts, "RealtekCardReader.kext"))
+    add = cfg["Kernel"]["Add"]
+    if any(e["BundlePath"] == "RealtekCardReader.kext" for e in add):
+        notes.append("microSD: RealtekCardReader.kext refreshed")
+        return
+    add.append({"Arch": "x86_64", "BundlePath": "RealtekCardReader.kext", "Enabled": False,
+                "ExecutablePath": "Contents/MacOS/RealtekCardReader", "MaxKernel": "", "MinKernel": "",
+                "PlistPath": "Contents/Info.plist",
+                "Comment": "[claw] microSD reader (RTS525A), beta driver; off unless Claw Update's switch turns it on"})
+    notes.append("microSD: RealtekCardReader.kext added, switched off")
 
 
 def add_usbmap(cfg, kexts, notes):
@@ -740,6 +762,7 @@ def update_drive(a):
     add_ibt(kexts, a.extra_kexts, ["0037"], notes, warns)   # the Claw 8 AI+'s Bluetooth (BlazarI) firmware and USB ID
     mark_tethering(kexts, notes)
     add_usbmap(cfg, kexts, notes)
+    add_cardreader(cfg, kexts, a.extra_kexts, notes)
     # the shutdown fixes need the Claw's own DSDT methods: checked against its dump when Windows passes one
     dsdt = open(a.dsdt, "rb").read() if getattr(a, "dsdt", None) and os.path.isfile(a.dsdt) else None
     skipped = []
@@ -751,6 +774,8 @@ def update_drive(a):
         text = open(mp, newline="").read()
         if "kext.ClawUSBMap.kext=" not in text:
             text += ("" if text.endswith("\n") else "\n") + "kext.ClawUSBMap.kext=\n"
+        if "kext.RealtekCardReader.kext=" not in text and any(e["BundlePath"] == "RealtekCardReader.kext" for e in cfg["Kernel"]["Add"]):
+            text += ("" if text.endswith("\n") else "\n") + "kext.RealtekCardReader.kext=\n"
         lines = text.split("\n")                    # accel without the second framebuffer (see GFX_COMMON)
         for i, ln in enumerate(lines):
             if ln.startswith("accel=") and "-intelxefb_pipeb" in ln.split():

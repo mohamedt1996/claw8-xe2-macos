@@ -174,10 +174,27 @@ jobs:
               -b "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$k/Contents/Info.plist")" 2>&1 | tail -5 || true
             ls -l kc/aux.kc 2>/dev/null || echo "(no collection)"
           done
+      - name: microSD driver (RealtekCardReader, pinned release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          eval "$(grep -E '^RCR_[A-Z]+=' wujie-lnl/UPSTREAM | tr -d '\r')"
+          url=$(gh api "repos/$RCR_REPO/releases/tags/$RCR_TAG" --jq '.assets[] | select(.name | test("RELEASE.zip$")) | .browser_download_url' | head -1)
+          echo "RealtekCardReader: $url"; test -n "$url"
+          curl -fsSL -o rcr.zip "$url"; shasum -a 256 rcr.zip | tee rcr.sha
+          mkdir -p rcr && unzip -q rcr.zip -d rcr
+          k=$(find rcr -maxdepth 3 -type d -name RealtekCardReader.kext | head -1); test -n "$k"
+          mkdir -p rcr-out && cp -R "$k" rcr-out/
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' rcr-out/RealtekCardReader.kext/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :IOKitPersonalities' rcr-out/RealtekCardReader.kext/Contents/Info.plist | grep -i -m3 '525a\|0x525A' || echo "(no 525A in the personalities: check)"
+          curl -fsSL -o rcr-out/RealtekCardReader-LICENSE.txt "https://raw.githubusercontent.com/$RCR_REPO/$RCR_TAG/LICENSE"
+          echo "RealtekCardReader.kext: https://github.com/$RCR_REPO $RCR_TAG ($url, sha256 $(cut -d' ' -f1 rcr.sha))" > rcr-out/RealtekCardReader.txt
       - name: Package
         run: |
           set -eu
           mkdir -p out/x
+          cp -R rcr-out/* out/x/
           cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
             clawkeyboard/build/ClawKeyboard.app clawupdate/build/ClawUpdate.app clawpad/build/clawbright clawpad/build/clawpower out/x/
           if [ -d ibt-patched/IntelBluetoothFirmware.kext ]; then
@@ -588,6 +605,16 @@ jobs:
           b=$(ls -d "$D"/efi-backups/*/ | grep -v -- -before-airdrop- | tail -1); chk test -n "$b"
           echo | "$A" --cli-airdrop on > /dev/null; CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$D/Claw Update undo.command" | tee "$T/ad5.log"
           chk grep -q "$(basename "$b")" "$T/ad5.log"; echo | "$A" --cli-airdrop off > /dev/null
+          # microSD switch: the driver's ClawModes line and Kernel > Add entry on in accel, off gives back the same EFI
+          ditto "$D/EFI" "$T/sd0"
+          echo | "$A" --cli-sdcard on | tee "$T/sd1.log"; chk grep -q 'microSD reader on (mode accel kept)' "$T/sd1.log"
+          chk grep -q '^kext.RealtekCardReader.kext=display,accel' "$M"
+          i=$(python3 -c 'import plistlib,sys; a=plistlib.load(open(sys.argv[1],"rb"))["Kernel"]["Add"]; print([n for n,e in enumerate(a) if e["BundlePath"]=="RealtekCardReader.kext"][0])' "$D/EFI/OC/config.plist")
+          chk test "$(plutil -extract Kernel.Add.$i.Enabled raw "$D/EFI/OC/config.plist")" = true
+          chk test -f "$D/EFI/OC/Kexts/RealtekCardReader.kext/Contents/MacOS/RealtekCardReader"
+          chk test "$(ba "$D")" = "$ba0"
+          echo | "$A" --cli-sdcard off | tee "$T/sd2.log"
+          python3 tools/drive-diff.py "$D/EFI" "$T/sd0" 'OC/config.plist.bak-*'
           # the tools step the app runs after the drive update (left out above): apps swapped into /Applications,
           # brightness helper and report job installed; a second run finds them up to date; force swaps over them
           sudo env CLAW_CLAWMAC="$D" bash "$D/claw-gfx/claw-wujie-gfx.sh" tools | tee "$T/t1.log"
