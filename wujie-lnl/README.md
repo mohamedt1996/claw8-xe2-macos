@@ -5,7 +5,7 @@ boots macOS Tahoe 26.7.3 on a Lunar Lake laptop (Core Ultra 7 256V) with **Metal
 as the Claw. Its graphics stack is the NullMoth / IntelXe 0.1.7 line that `intelxe-lnl/` ports by hand, already running
 on Lunar Lake. This folder turns that EFI into one for the Claw (Core Ultra 7 258V) and adds a USB test kit.
 
-**Status on a real Claw: see the [top-level README](../README.md).** The adapter is also checked in CI against a synthetic Claw ACPI dump and `ocvalidate`.
+**Status on a real Claw (Metal 3 works in `accel` mode): see the [top-level README](../README.md).** The adapter is also checked in CI against a synthetic Claw ACPI dump and `ocvalidate`.
 
 Nothing from the Wujie or H3C repositories is committed here. `windows\Make-ClawMacUSB.bat -Variant wujie` downloads
 them at the commits pinned in [`UPSTREAM`](UPSTREAM) on your PC and builds the EFI from **your Claw's own ACPI tables**.
@@ -23,8 +23,8 @@ them at the commits pinned in [`UPSTREAM`](UPSTREAM) on your PC and builds the E
 | Graphics | IntelXe (EFI) + IntelXeFB BL3 / NMXAccel / NMXAGDC (`/Library`) | IntelXe kept (identical binary in the H3C EFI); `/Library` part from the **H3C MegaBook** build: rotation support, no Wujie backlight patch (BL3 forces a 16-bit right-aligned AUX level that the Wujie notes may misbehave on other panels) |
 | Display args | `intelxefb_hidpi=1`, `intelxefb_psr=2` for its 2880×1800 panel | dropped; the driver adopts the GOP mode of the 1920×1200 panel |
 | Audio | ALC235, layout 33 (its speaker pins) | AppleALC (LNL 0xA828 controller patch) + SimpleHDA kept; **layout-id removed** unless the Claw reports ALC235. Codec: see `inventory.txt` |
-| Wi-Fi | AX211 CNVi on Lunar Lake (8086:a840), Eric-AirportItlwm FIX build | **[Eric-AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm) after its BE201 bring-up** (Killer BE1750 = BE201 on the same 8086:a840, `bz-b0-fm-c0` firmware c107/c106/92). No release has it yet, so this repository's CI builds it at a pinned commit (Tahoe 26.4+). Firmware 92 (`itlbzcore=92`) is on by default: on a real Claw (Dec 24, 2026) the driver didn't come up in the macOS 26.6.2 installer without it and worked with it (his report; whether it joined a network and how fast and steady it is aren't confirmed yet). ClawMacSetup's "Wi-Fi firmware 92" box turns it off, "Log the Wi-Fi driver" adds `itlwm_log=1`; `wifi-report.command` on CLAWMAC saves the driver's state. Android tethering (`HoRNDIS`) is marked to load in the installer, untested |
-| Bluetooth | 8087:0033 | kexts kept; the Claw's Intel Bluetooth USB ID from `inventory.txt` is added to IntelBluetoothFirmware if it isn't listed (untested on BE201) |
+| Wi-Fi | AX211 CNVi on Lunar Lake (8086:a840), Eric-AirportItlwm FIX build | **[Eric-AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm) after its BE201 bring-up** (Killer BE1750 = BE201 on the same 8086:a840), built by this repository's CI at a pinned commit. Firmware 92 (`itlbzcore=92`) is on by default; Wi-Fi works on the Claw with it. ClawMacSetup's "Wi-Fi firmware 92" box turns it off, "Log the Wi-Fi driver" adds `itlwm_log=1`. Tethering didn't connect |
+| Bluetooth | 8087:0033 | the Claw's BlazarI (8087:0037): IntelBluetoothFirmware with the BlazarI firmware patched in (`tools/patch-ibt-blazari.py`, checked by `tools/ibt_fwcheck.py`); works on the Claw |
 | Input | PS/2 keyboard, I²C touchpad on I2C1 (8086:a879) | `VoodooPS2Keyboard` kept for the volume buttons (Linux has an i8042 quirk for "Claw 8 AI+ A2VM"); VoodooI2C now matches all six LNL I²C controllers for the touchscreen (polling, as the Wujie) |
 | Gamepad | none | **[ClawPad.kext](../clawpad/README.md)**: the controller stays in XInput mode as on Windows and appears as an Xbox 360 controller (SDL, Steam, emulators; rumble). `clawpad desktop` / `clawpad xinput` switch to mouse-and-keyboard mode and back |
 | USB | Wujie port map (`UTBMap.kext`) | removed: Lunar Lake has fewer than 15 ports per controller, so no map is needed to boot. `USBToolBox` stays for a Claw map later |
@@ -41,8 +41,8 @@ them at the commits pinned in [`UPSTREAM`](UPSTREAM) on your PC and builds the E
 | Mode | IntelXe.kext | boot-args added | Use |
 |---|---|---|---|
 | `safe` | off | `-intelxefb_off` | the installer; rescue. GOP framebuffer, no driver, no ClawPad |
-| `display` | on | `-intelxe_allow_lnl -intelxe_noaccel -intelxe_nometal …` | first driver boot: IntelXeFB on the panel, no Metal; ClawPad on |
-| `accel` | on | the Wujie graphics args (`-nmxkeepmetal nmxgamma=1 intelxe_surfvram=2 intelxe_sys_flat_ccs=2 …`) | Metal 3; ClawPad on |
+| `display` | on | `-intelxe_allow_lnl -intelxe_noaccel -intelxe_nometal …` | panel only, no Metal; fallback |
+| `accel` | on | the Wujie graphics args (`-nmxkeepmetal nmxgamma=1 intelxe_surfvram=2 intelxe_sys_flat_ccs=2 …`) | Metal 3 (works on the Claw); ClawPad on. The Accel test picks the settings |
 
 Always on: `-v keepsyms=1 debug=0x100 idlehalt=0 tlbto_us=0 -xcpm_ipi hpmd3npu=1 hpmd3ish=1 -vi2c-force-polling -btlfxallowanyaddr -s0ixd3`.
 
@@ -75,7 +75,10 @@ Always on: `-v keepsyms=1 debug=0x100 idlehalt=0 tlbto_us=0 -xcpm_ipi hpmd3npu=1
    audio, graphics). If the panel works: `sudo bash /Volumes/CLAWMAC/claw-gfx/claw-wujie-gfx.sh mode accel`.
    The controller works as an Xbox 360 controller from `display` mode on; `clawpad desktop` turns the sticks into
    mouse and keyboard, `clawpad xinput` back. ClawKeyboard (menu bar ⌨) opens in focused text fields.
-6. **Black screen**: Windows → `ClawMacSetup.exe` → **2** (safe mode). Or pick macOS with `-x` (safe boot skips
+6. **Later builds**: the **Claw Update** app in macOS (`/Applications`) downloads, checks and applies them and keeps
+   the mode, Accel result and serials; Undo puts the last EFI back. ClawMacSetup's **Apply** also works, but Apply
+   with Display turns Metal off.
+7. **Black screen**: Windows → `ClawMacSetup.exe` → **2** (safe mode). Or pick macOS with `-x` (safe boot skips
    `/Library/Extensions`), or *Reset NVRAM* in the picker.
 
 ## Logs to send back
@@ -87,16 +90,10 @@ a verbose boot stops.
 
 ## Unverified
 
-- The Claw's real MADT and DSDT: the adapter refuses to run without them and reports what it found.
-- Audio codec (HDA or SoundWire), the touchscreen with VoodooI2C's polling mode on Lunar Lake, Bluetooth USB ID, panel orientation and backlight type
-  (IntelXeFB drives eDP AUX backlight only; a PWM backlight means no brightness control). `inventory.txt` answers
-  most of these.
-- `libLLVM.dylib` comes from the upstream 0.1.4 release (LLVM 21.1.8, the version the H3C translator loads); the
-  H3C/Wujie builds were made with the same runtime, but the pairing is not tested.
-- Wi-Fi: on a real Claw's BE201 the driver started with firmware 92 in the macOS 26.6.2 installer (user report,
-  Dec 24, 2026); not yet confirmed: joining a network, speed, sleep/wake, and the installed macOS. ClawPad has not
-  run on a Claw.
+- Real sleep (S0ix/S3), one-finger touch scrolling (fix in testing), screen off during display sleep and the power
+  button on a Claw.
 - Long-term stability: the Wujie itself lists WindowServer crashes and Wi-Fi drops as open.
+- `libLLVM.dylib` comes from the upstream 0.1.4 release (LLVM 21.1.8, the version the H3C translator loads).
 
 ## Files
 
@@ -104,13 +101,14 @@ a verbose boot stops.
 |---|---|
 | `adapt_wujie_efi.py` | `efi`: Wujie EFI + Claw ACPI dump → Claw EFI; `gfx`: the `/Library` payload; `mode`: switch modes |
 | `claw_acpi.py` | MADT x2APIC → Local APIC, hidden-processor renames, DSDT presence checks (`report <dump>`) |
-| `claw-wujie-gfx.sh` | macOS: install/uninstall the graphics part, switch EFI modes |
+| `claw-wujie-gfx.sh` | macOS: install/uninstall the graphics part, switch EFI modes, apply updates (used by Claw Update) |
 | `acpi/SSDT-USBX.dsl` | USBX without a fake EC |
 | `test/run.sh` | CI self-test (`.github/workflows/wujie-lnl.yml`) |
 | `../windows/Dump-ClawAcpi.ps1` | Windows: ACPI tables + inventory |
 | `Claw Setup.command` | macOS: double-click installer and driver check (runs `claw-wujie-gfx.sh`) |
 | `../clawpad/` | ClawPad.kext and the `clawpad` mode tool |
-| `../clawkeyboard/` | ClawKeyboard.app: on-screen keyboard that opens in focused text fields |
+| `../clawkeyboard/` | ClawKeyboard.app: on-screen keyboard, controller mouse, brightness, lights, touch scrolling |
+| `../clawupdate/` | Claw Update.app: updates the drive from macOS, with Undo |
 | `../windows/launcher/` | ClawMacSetup.exe (built by CI with the scripts, `wujie-lnl/` and Python inside) |
 | `../windows/ClawMacGui.ps1` | ClawMacSetup.exe's window: drive list, make the drive, switch modes, hardware report |
 
