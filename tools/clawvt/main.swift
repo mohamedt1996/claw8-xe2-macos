@@ -62,7 +62,13 @@ func directDecode(_ file: URL, softwareOnly: Bool) -> String {
     guard let track = asset.tracks(withMediaType: .video).first, let reader = try? AVAssetReader(asset: asset) else { return "cannot open" }
     let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
     reader.add(out)
-    guard reader.startReading(), let first = out.copyNextSampleBuffer(), let fd = CMSampleBufferGetFormatDescription(first) else { return "no samples" }
+    out.alwaysCopiesSampleData = false
+    guard reader.startReading() else { return "cannot read: \(reader.error.map { "\($0)" } ?? "status \(reader.status.rawValue)")" }
+    var firstBuf: CMSampleBuffer?
+    for _ in 0..<5 { guard let b = out.copyNextSampleBuffer() else { break }; if CMSampleBufferGetNumSamples(b) > 0 { firstBuf = b; break } }
+    guard let first = firstBuf, let fd = CMSampleBufferGetFormatDescription(first) else {
+        return "no samples (reader status \(reader.status.rawValue)\(reader.error.map { ", \($0.localizedDescription) \(($0 as NSError).code)" } ?? ""))"
+    }
     var spec: [String: Any] = [:]
     if softwareOnly { spec[kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String] = false }
     var session: VTDecompressionSession?
