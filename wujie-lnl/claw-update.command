@@ -38,7 +38,7 @@ if [ -f "$P/SHA256SUMS" ]; then
 fi
 echo "macOS asks for your Mac password."
 sudo xattr -cr "$P" 2>/dev/null      # a download is quarantined: its own Python would not start
-if ! sudo env CLAW_CLAWMAC="$C" ${CLAW_EFI_DIR:+CLAW_EFI_DIR="$CLAW_EFI_DIR"} ${CLAW_DSDT:+CLAW_DSDT="$CLAW_DSDT"} bash "$P/wujie-lnl/claw-wujie-gfx.sh" apply-update "$P"; then
+if ! sudo env CLAW_CLAWMAC="$C" ${CLAW_EFI_DIR:+CLAW_EFI_DIR="$CLAW_EFI_DIR"} ${CLAW_DSDT:+CLAW_DSDT="$CLAW_DSDT"} ${CLAW_EFI_FREE_KB:+CLAW_EFI_FREE_KB="$CLAW_EFI_FREE_KB"} bash "$P/wujie-lnl/claw-wujie-gfx.sh" apply-update "$P"; then
 	echo; echo "Not updated (the reason is above). Nothing on the drive changed, or the EFI backup is back in place."
 	done_key; exit 1
 fi
