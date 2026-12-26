@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds ClawTrial.efi with gnu-efi (Debian/Ubuntu: apt install gnu-efi); "test" also builds the QEMU stand-ins.
 set -euo pipefail
-cd "$(dirname "$0")"; O=${1:-out}; mkdir -p "$O"
+O=${1:-out}; mkdir -p "$O"; O=$(cd "$O" && pwd); cd "$(dirname "$0")"
 INC=/usr/include/efi; LIB=/usr/lib; [ -f $LIB/crt0-efi-x86_64.o ] || LIB=/usr/lib/x86_64-linux-gnu
 LDS=$LIB/elf_x86_64_efi.lds; [ -f "$LDS" ] || LDS=$(ls /usr/lib/*/elf_x86_64_efi.lds /usr/lib/elf_x86_64_efi.lds 2>/dev/null | head -1)
 CF="-I$INC -I$INC/x86_64 -fpic -fshort-wchar -ffreestanding -fno-builtin -fno-stack-protector -fno-strict-aliasing -mno-red-zone -maccumulate-outgoing-args -DEFI_FUNCTION_WRAPPER -DGNU_EFI_USE_MS_ABI -Wall -Werror -O2"
