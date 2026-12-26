@@ -25,6 +25,8 @@ else
 fi
 echo
 state=$(sudo bash "$G" ladder state 2>/dev/null | sed -n 's/^ladder: //p')
+# a test start that never finished (the drive went back to Display from Windows): offer the test again
+case $state in running*) sysctl -n kern.bootargs | grep -q 'clawladder=' || state="";; esac
 if [ -d /Library/Extensions/IntelXeFB.kext ] && [ -z "$state" ]; then
 	echo "Accel test (Metal): the Claw tries several Accel settings by itself. It restarts a few times, about"
 	echo "4 minutes each, and ends on a setting that works or back in Display mode. Leave it alone until it stops"

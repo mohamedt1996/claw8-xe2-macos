@@ -379,13 +379,10 @@ uninstall_lib() {
 # start counts as a failure here. ClawMacSetup in Windows (Display, Apply to drive) ends it at any time.
 LADDER=(
 	""
-	"nmxgamma=0 -intelxefb_noscale -intelxefb_norates"
-	"nmxgamma=0 -intelxefb_noscale -intelxefb_norates -intelxefb_novrr -intelxefb_nohwcursor"
-	"nmxgamma=0 -intelxefb_noscale -intelxefb_norates -intelxefb_novrr -intelxefb_nohwcursor nmxasync=0"
-	"-intelxefb_noscale -intelxefb_norates"
-	"-intelxefb_noscale -intelxefb_norates nmxflip=0"
-	"intelxefb_hidpi=1"
-	"intelxefb_hidpi=1 nmxgamma=0 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr"
+	"nmxgamma=0 -intelxefb_novrr"
+	"nmxgamma=0 -intelxefb_novrr -intelxefb_nohwcursor -intelxefb_noscale -intelxefb_norates nmxasync=0 nmxflip=0"
+	"-intelxefb_novrr"
+	"intelxefb_hidpi=1 nmxgamma=0 -intelxefb_novrr"
 )
 LADDER_TOKENS=" nmxgamma=0 -intelxefb_noscale -intelxefb_norates nmxflip=0 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr intelxefb_hidpi=1 -nvaccelverbose "
 LADDER_LOG=${CLAW_LADDER_LOG:-/var/tmp/claw-reports/accel-ladder.txt}   # never create /Volumes/CLAWMAC as a folder
@@ -483,7 +480,7 @@ reports) need_root; install_reports;;
 tools) need_root; install_tools;;
 ladder) need_root; case ${MODE_ARG:-start} in
 	start) efi_mount; [ -n "$(modes_get accel)" ] || die "no accel line in ClawModes.txt"; ladder_step 1; efi_unmount
-	       echo "Accel test set up: the Claw restarts by itself a few times (each start takes about 4 minutes, up to 7 settings) and ends on a working setting or back in display mode.";;
+	       echo "Accel test set up: the Claw restarts by itself a few times (each start takes about 4 minutes, up to 4 settings) and ends on a working setting or back in display mode.";;
 	check) ladder_check;;
 	state) efi_mount; echo "ladder: $(modes_get ladder)"; efi_unmount;;
 	*) die "ladder start|check|state";; esac;;

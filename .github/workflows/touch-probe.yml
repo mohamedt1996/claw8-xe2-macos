@@ -224,11 +224,11 @@ jobs:
           lad() { sed -n 's/^ladder=//p' "$d/EFI/OC/ClawModes.txt" | tail -1; }
           base=$(acc)
           $E bash $G ladder start
-          [ "$(lad)" = running:1 ]; ba | grep -q 'clawladder=1'; ba | grep -q -- '-intelxefb_noscale'; ba | grep -q -- '-nmxkeepmetal'; ba | grep -q 'nmxgamma=0'
+          [ "$(lad)" = running:1 ]; ba | grep -q 'clawladder=1'; ba | grep -q -- '-intelxefb_novrr'; ba | grep -q -- '-nmxkeepmetal'; ba | grep -q 'nmxgamma=0'
           if ba | grep -q 'debug=0x100'; then echo "test start keeps debug=0x100 (a panic would stop the test)"; exit 1; fi
           if ba | grep -q 'nmxgamma=1'; then echo "nmxgamma=1 left beside nmxgamma=0 (the first one wins)"; exit 1; fi
           $E CLAW_LADDER_STEP=1 CLAW_LADDER_HEALTH=failed bash $G ladder check
-          [ "$(lad)" = running:2 ]; ba | grep -q 'clawladder=2'; ba | grep -q -- '-intelxefb_novrr'
+          [ "$(lad)" = running:2 ]; ba | grep -q 'clawladder=2'; ba | grep -q -- '-intelxefb_nohwcursor'
           $E CLAW_LADDER_STEP=2 CLAW_LADDER_HEALTH=healthy bash $G ladder check
           [ "$(lad)" = done:2 ]; acc | grep -q -- '-intelxefb_novrr'; ba | grep -q 'nmxgamma=0'; if acc | grep -q 'nmxgamma=1'; then exit 1; fi
           ba | grep -q 'debug=0x100'   # back once the test is over
@@ -239,9 +239,14 @@ jobs:
           # all steps fail: back to display, accel line restored
           printf 'ladder=\n' >> "$d/EFI/OC/ClawModes.txt"
           $E bash $G ladder start
-          for n in 1 2 3 4 5 6 7; do $E CLAW_LADDER_STEP=$n CLAW_LADDER_HEALTH=failed bash $G ladder check >/dev/null; done
+          for n in 1 2 3 4; do $E CLAW_LADDER_STEP=$n CLAW_LADDER_HEALTH=failed bash $G ladder check >/dev/null; done
           [ "$(lad)" = failed ]; [ "$(acc)" = "$base" ]; ba | grep -q -- '-intelxe_noaccel'
           if ba | grep -q clawladder; then echo "ladder marker left in boot-args"; exit 1; fi
+          # a drive left in a test (running:1, step settings in the accel line): mode from Windows restores the accel line
+          printf 'ladder=\n' >> "$d/EFI/OC/ClawModes.txt"; $E bash $G ladder start; [ "$(lad)" = running:1 ]
+          python3 wujie-lnl/adapt_wujie_efi.py mode --config "$d/EFI/OC/config.plist" display | tee "$t/m"
+          grep -q 'Accel test left running' "$t/m"; [ "$(acc)" = "$base" ]; [ -z "$(lad)" ]; ba | grep -q -- '-intelxe_noaccel'
+          if grep -q -e '^accelbase=' -e '^ladder=' "$d/EFI/OC/ClawModes.txt"; then echo "test state left"; exit 1; fi
           cat "$t/ladder.txt"
           echo "RESULT: ladder step 1 -> 2 on failure, kept step 2 when healthy, ignored a stale step, all-fail ends in display with the accel line restored"
       - name: Graphics report runs (no driver here, so empty sections)
@@ -263,6 +268,7 @@ jobs:
           sed -n '/== WindowServer crash reports/,/== WindowServer \/ Metal/p' "$r/graphics-report.txt"
           grep -q 'IOPresentment test note' "$r/graphics-report.txt" && grep -q 'EXC_BAD_ACCESS' "$r/graphics-report.txt" && grep -q 'test_crash_frame' "$r/graphics-report.txt"
           grep -q '== this boot, first driver lines' "$r/graphics-report.txt"
+          [ -f "$r/crash/WindowServer-2026-12-25-000000.ips" ]; grep -q '== WindowServer log, 4 s before the crash at 2026-12-25 00:00:00' "$r/graphics-report.txt"
           sudo rm /Library/Logs/DiagnosticReports/WindowServer-2026-12-25-000000.ips
           # tools: installs once (report job included), then "up to date"; gfx-current false with no stamp
           printf '#!/bin/sh\n' > "$t/claw-gfx/clawpad"

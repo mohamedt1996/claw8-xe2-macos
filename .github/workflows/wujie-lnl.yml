@@ -289,6 +289,14 @@ jobs:
           }
           if ($bad -or $n -lt 5) { throw "Mac scripts on the drive: $bad bad of $n" }
           Write-Host "$n Mac scripts on the drive: LF only, syntax ok"
+          # a drive left in the Accel test (state running:1, a step in the accel line): a mode switch from Windows ends it
+          $ldFile = "${c}:\EFI\OC\ClawModes.txt"; $ldAcc = @((Get-Content $ldFile) -match '^accel=')[-1]
+          Add-Content $ldFile "accelbase=$($ldAcc.Substring(6))", "$ldAcc nmxgamma=0 -intelxefb_novrr -nvaccelverbose clawladder=1", 'ladder=running:1'
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\windows\Make-ClawMacUSB.ps1" -SetMode display -Drive "${c}:" | Out-Host
+          $ldLines = Get-Content $ldFile
+          if ($ldLines -match '^(ladder|accelbase)=' -or $ldLines -match 'clawladder') { throw 'Accel test state left after a mode switch' }
+          if (@($ldLines -match '^accel=')[-1] -ne $ldAcc) { throw "accel line not restored: $(@($ldLines -match '^accel=')[-1])" }
+          Write-Host 'leftover Accel test state ended by the mode switch'
           Write-Host 'window test ok: drive made, mode switched to display, report saved, Wi-Fi test applied, offline installer added, Apply again left it alone, new serial set'
           "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content "$env:RUNNER_TEMP\dp2.txt"; diskpart /s "$env:RUNNER_TEMP\dp2.txt" | Out-Null
       - name: Screenshots into the log (base64, for reviewers without artifact access)

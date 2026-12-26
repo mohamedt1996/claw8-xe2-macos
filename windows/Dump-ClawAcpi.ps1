@@ -159,6 +159,9 @@ if ($cm) {
            @(Get-Item "$($cm.DriveLetter):\smbios-old.txt", "$($cm.DriveLetter):\EFI\OC\ClawModes.txt" -ErrorAction SilentlyContinue)
     $src += @(Get-Item "$($cm.DriveLetter):\claw-build.txt" -ErrorAction SilentlyContinue)
     foreach ($f in $src) { Copy-Item $f.FullName (Join-Path $mo $f.Name) -Force }
+    $crash = Join-Path $mo 'crash'                 # whole WindowServer crash reports the macOS report job copied
+    if (Test-Path "$($cm.DriveLetter):\reports\crash") { New-Item -ItemType Directory -Force -Path $crash | Out-Null
+        Get-ChildItem "$($cm.DriveLetter):\reports\crash" -File -Filter '*.ips' -ErrorAction SilentlyContinue | Copy-Item -Destination $crash -Force }
     # names, sizes and dates of the drive's own files (which build's scripts are on it); no file contents
     Get-ChildItem "$($cm.DriveLetter):\", "$($cm.DriveLetter):\claw-gfx" -File -ErrorAction SilentlyContinue |
         ForEach-Object { '{0,-44} {1,12} {2:yyyy-MM-dd HH:mm}' -f $_.FullName.Substring(3), $_.Length, $_.LastWriteTime } |

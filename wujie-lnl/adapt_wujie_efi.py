@@ -647,6 +647,31 @@ def add_wifi(cfg, kexts, extra, notes, warns):
         warns.append("Wi-Fi: no AirportItlwm.kext with BE201 support given (--extra-kexts); Wi-Fi stays off")
 
 
+# Accel test (claw-wujie-gfx.sh ladder) settings: a drive left in a test ("ladder=running:N") gets its plain accel line
+# back on any Apply/mode from Windows, so the next build's Claw Setup offers the test again.
+LADDER_TOKENS = {"nmxgamma=0", "-intelxefb_noscale", "-intelxefb_norates", "nmxflip=0", "nmxasync=0", "-intelxefb_nohwcursor",
+                 "-intelxefb_novrr", "-intelxefb_nopsr", "intelxefb_hidpi=1", "-nvaccelverbose"}
+
+
+def end_ladder(oc, notes):
+    mp = os.path.join(oc, "ClawModes.txt")
+    if not os.path.isfile(mp):
+        return
+    lines = open(mp, newline="").read().replace("\r", "").split("\n")
+    state = [ln[7:] for ln in lines if ln.startswith("ladder=")]
+    if not state or not state[-1].startswith("running"):
+        return
+    base = [ln[10:] for ln in lines if ln.startswith("accelbase=")] or [ln[6:] for ln in lines if ln.startswith("accel=")]
+    words = [w for w in base[-1].split() if w not in LADDER_TOKENS and not w.startswith("clawladder=")]
+    out = [ln for ln in lines if not ln.startswith(("accel=", "accelbase=", "ladder="))]
+    while out and out[-1] == "":
+        out.pop()
+    out.append("accel=" + " ".join(words))
+    with open(mp, "w", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+    notes.append("Accel test left running (" + state[-1] + "): ended, accel line restored")
+
+
 def update_drive(a):
     """A made drive: newest Wi-Fi builds from CI and tethering in the installer; keeps SMBIOS, mode and boot-args."""
     oc = os.path.abspath(a.oc)
@@ -678,6 +703,7 @@ def update_drive(a):
         if "\n".join(lines) != open(mp, newline="").read():
             with open(mp, "w", newline="\n") as f:
                 f.write("\n".join(lines))
+    end_ladder(oc, notes)
     shutil.copy2(cp, cp + ".bak-update")
     save_plist(cfg, cp)
     for n in notes:
@@ -690,6 +716,10 @@ def update_drive(a):
 
 def set_mode(a):
     oc = os.path.dirname(os.path.abspath(a.config))
+    n = []
+    end_ladder(oc, n)
+    for x in n:
+        print("  [OK]", x)
     with open(os.path.join(oc, "ClawModes.txt")) as f:
         modes = parse_modes(f.read())
     cfg = load_plist(a.config)

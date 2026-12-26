@@ -163,6 +163,19 @@ function Set-WujieMode([string]$config, [string]$mode, [string]$extraArgs) {
         $k, $v = $l -split '=', 2
         if ($k -like 'kext.*') { $kexts[$k.Substring(5)] = @($v -split ',') } else { $modes[$k] = $v.Trim() }
     }
+    # a drive left in the Accel test (claw-wujie-gfx.sh ladder): plain accel line back, so Claw Setup offers the test again
+    $ladderState = @($lines | Where-Object { $_ -like 'ladder=*' }) | Select-Object -Last 1
+    if ($ladderState -and $ladderState -like 'ladder=running*') {
+        $accelBase = @($lines | Where-Object { $_ -like 'accelbase=*' } | ForEach-Object { $_.Substring(10) }) | Select-Object -Last 1
+        if (-not $accelBase) { $accelBase = $modes['accel'] }
+        $ladderTokens = @('nmxgamma=0', '-intelxefb_noscale', '-intelxefb_norates', 'nmxflip=0', 'nmxasync=0', '-intelxefb_nohwcursor',
+                          '-intelxefb_novrr', '-intelxefb_nopsr', 'intelxefb_hidpi=1', '-nvaccelverbose')
+        $plainAccel = @("$accelBase" -split '\s+' | Where-Object { $_ -and $_ -notin $ladderTokens -and $_ -notlike 'clawladder=*' }) -join ' '
+        $lines = @($lines | Where-Object { $_ -notmatch '^(accel|accelbase|ladder)=' }) + "accel=$plainAccel"
+        $modes['accel'] = $plainAccel
+        Set-Content -Path $file -Value $lines -Encoding ASCII
+        Ok "Accel test left running ($($ladderState.Substring(7))): ended, accel line restored"
+    }
     $doc  = Read-Plist $config
     $root = $doc.SelectSingleNode('/plist/dict')
     $nv = Get-DictValue (Get-DictValue (Get-DictValue $root 'NVRAM') 'Add') $AppleGuid

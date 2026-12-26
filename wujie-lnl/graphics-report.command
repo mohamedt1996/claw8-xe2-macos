@@ -26,6 +26,20 @@ O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/nu
     echo "$j" | grep -o '"faultingThread" *: *[0-9]*' | head -1
     echo "$j" | grep -o '"symbol" *: *"[^"]*"' | head -40 | sed 's/"symbol" *: *//' | tr '\n' ' '; echo
   done
+  # whole crash reports beside the report (the crash note can be longer than a line), and WindowServer's own log
+  # lines for the 3 seconds before the newest crashes: CoreDisplay's assert text and what it read just before
+  C="$(dirname "$O")/crash"; mkdir -p "$C" 2>/dev/null && for f in $(ls -t /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips 2>/dev/null | head -4); do cp -f "$f" "$C/" 2>/dev/null; done
+  for f in $(ls -t /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips 2>/dev/null | head -2); do
+    ts=$(basename "$f" | sed -n 's/.*-\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\)-\([0-9][0-9]\)\([0-9][0-9]\)\([0-9][0-9]\).*/\1 \2:\3:\4/p')
+    [ -n "$ts" ] || continue
+    e=$(date -j -f '%Y-%m-%d %H:%M:%S' "$ts" +%s 2>/dev/null) || continue
+    echo "== WindowServer log, 4 s before the crash at $ts"
+    log show --start "$(date -r $((e - 4)) '+%Y-%m-%d %H:%M:%S')" --end "$(date -r $((e + 1)) '+%Y-%m-%d %H:%M:%S')" --style compact \
+      --predicate 'process == "WindowServer" OR process == "ReportCrash" OR subsystem == "com.apple.CoreDisplay" OR subsystem == "com.apple.iopresentment"' 2>/dev/null \
+      | grep -v -e BackBoard -e bluetooth -e BoardServices | head -250
+  done
+  echo "== WindowServer asserts and faults, last 24 h"
+  log show --last 24h --style compact --predicate 'process == "WindowServer" AND (eventMessage CONTAINS[c] "assert" OR messageType == fault)' 2>/dev/null | grep -v BSCompoundAssertion | tail -60
   echo "== Accel test (ladder)"; cat "$(dirname "$O")/accel-ladder.txt" 2>/dev/null | tail -40
   echo "== accelerator (IOAccelerator, NMXAccel)"; ioreg -lw0 -r -c IOAccelerator 2>/dev/null | grep -i -e '"IOClass"' -e nmx -e NVAccel -e '"PerformanceStatistics"' -e Metal | cut -c1-400 | head -60
   echo "== display pipe and framebuffer state"; ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null | grep -e IntelXeFB -e IOFBCurrentPixel -e IOFBScalerInfo | cut -c1-300 | head -40
