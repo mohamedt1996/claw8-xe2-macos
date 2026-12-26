@@ -690,17 +690,29 @@ LADDER_TOKENS = {"nmxgamma=0", "-intelxefb_noscale", "-intelxefb_norates", "nmxf
                  "-intelxefb_novrr", "-intelxefb_nopsr", "intelxefb_hidpi=1", "-nvaccelverbose"}
 
 
+LADDER_GEN = "2"   # claw-wujie-gfx.sh LADDER_GEN: a "failed" from other graphics fixes is cleared, so the test is offered again
+
+
 def end_ladder(oc, notes):
     mp = os.path.join(oc, "ClawModes.txt")
     if not os.path.isfile(mp):
         return
     lines = open(mp, newline="").read().replace("\r", "").split("\n")
     state = [ln[7:] for ln in lines if ln.startswith("ladder=")]
+    gen = [ln[10:] for ln in lines if ln.startswith("laddergen=")]
+    if state and state[-1] == "failed" and (gen[-1:] or [""])[0] != LADDER_GEN:
+        out = [ln for ln in lines if not ln.startswith(("ladder=", "laddergen="))]
+        while out and out[-1] == "":
+            out.pop()
+        with open(mp, "w", newline="\n") as f:
+            f.write("\n".join(out) + "\n")
+        notes.append("Accel test result 'failed' from an earlier build cleared: Claw Setup offers the test again")
+        return
     if not state or not state[-1].startswith("running"):
         return
     base = [ln[10:] for ln in lines if ln.startswith("accelbase=")] or [ln[6:] for ln in lines if ln.startswith("accel=")]
     words = [w for w in base[-1].split() if w not in LADDER_TOKENS and not w.startswith("clawladder=")]
-    out = [ln for ln in lines if not ln.startswith(("accel=", "accelbase=", "ladder="))]
+    out = [ln for ln in lines if not ln.startswith(("accel=", "accelbase=", "ladder=", "laddergen="))]
     while out and out[-1] == "":
         out.pop()
     out.append("accel=" + " ".join(words))

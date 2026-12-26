@@ -250,6 +250,49 @@ jobs:
           if grep -q -e '^accelbase=' -e '^ladder=' "$d/EFI/OC/ClawModes.txt"; then echo "test state left"; exit 1; fi
           cat "$t/ladder.txt"
           echo "RESULT: ladder step 1 -> 2 on failure, kept step 2 when healthy, ignored a stale step, all-fail ends in display with the accel line restored"
+      - name: His drive after build c8719ac (Accel test result failed, from an earlier build) gets the test offered and started by Claw Setup
+        run: |
+          set -eu
+          t=$(mktemp -d); d=$t/efi; mkdir -p "$d/EFI/OC"
+          # the state his 0520 report shows: accelbase and accel the plain accel line, ladder=failed, no laddergen
+          python3 - "$d/EFI/OC" <<'PY'
+          import sys, plistlib, os
+          sys.path.insert(0, "wujie-lnl"); import adapt_wujie_efi as a
+          oc = sys.argv[1]; s = a.modes_text()
+          acc = [l for l in s.splitlines() if l.startswith("accel=")][-1][6:]
+          open(os.path.join(oc, "ClawModes.txt"), "w").write(s.rstrip("\n") + "\naccelbase=" + acc + "\naccel=" + acc + "\nladder=failed\n")
+          cfg = {"NVRAM": {"Add": {a.APPLE: {"boot-args": "x"}}}, "Kernel": {"Add": [
+              {"BundlePath": "IntelXe.kext", "Enabled": False}, {"BundlePath": "ClawUSBMap.kext", "Enabled": False}]}}
+          plistlib.dump(cfg, open(os.path.join(oc, "config.plist"), "wb"))
+          PY
+          cp "$d/EFI/OC/ClawModes.txt" "$t/his.txt"
+          lad() { sed -n 's/^ladder=//p' "$d/EFI/OC/ClawModes.txt" | tail -1; }
+          G=wujie-lnl/claw-wujie-gfx.sh
+          sudo env CLAW_EFI_DIR=$d bash $G ladder state | tee "$t/s"; grep -qx 'ladder: ' "$t/s"; grep -q 'earlier build' "$t/s"
+          # Claw Setup itself, as he runs it: a CLAWMAC folder from this build, an older install on the Mac (old gfx.sha,
+          # old report job, owner-only Metal driver), his answer to the test prompt is Enter
+          echo 'Defaults env_keep += "CLAW_EFI_DIR CLAW_NO_REBOOT"' | sudo tee /etc/sudoers.d/claw-test >/dev/null; sudo chmod 440 /etc/sudoers.d/claw-test
+          M=$t/CLAWMAC; mkdir -p "$M/claw-gfx"; cp "wujie-lnl/Claw Setup.command" wujie-lnl/graphics-report.command wujie-lnl/usb-report.command "$M/"
+          cp $G "$M/claw-gfx/"; printf '#!/bin/sh\nexit 0\n' > "$M/claw-gfx/clawpad"; echo "test" > "$M/claw-build.txt"
+          sudo mkdir -p /Library/Extensions/IntelXeFB.kext /usr/local/share/claw; echo old | sudo tee /usr/local/share/claw/gfx.sha >/dev/null
+          B=/Library/GPUBundles/NVMTLDriverLib.bundle; sudo mkdir -p $B/Contents/MacOS; sudo cp /bin/echo $B/Contents/MacOS/NVMTLDriver; sudo chmod -R go-rwx $B
+          printf '<plist/>\n' | sudo tee /Library/LaunchDaemons/com.claw.reports.plist >/dev/null
+          printf '\nx' | sudo env CLAW_EFI_DIR=$d CLAW_NO_REBOOT=1 bash "$M/Claw Setup.command" > "$t/out" 2>&1 || true
+          cat "$t/out"
+          grep -q 'Accel test (Metal)' "$t/out"; grep -q 'Accel test set up' "$t/out"; grep -q 'restart skipped' "$t/out"
+          [ "$(lad)" = running:1 ]; grep -qx 'laddergen=2' "$d/EFI/OC/ClawModes.txt"
+          grep -q 'clawladder=1' <(/usr/libexec/PlistBuddy -c "Print :NVRAM:Add:7C436110-AB2A-4BBB-A880-FE41995C9F82:boot-args" "$d/EFI/OC/config.plist")
+          # a failed result of this build's fixes: shown, not started again
+          cp "$t/his.txt" "$d/EFI/OC/ClawModes.txt"; echo laddergen=2 >> "$d/EFI/OC/ClawModes.txt"
+          printf '\nx' | sudo env CLAW_EFI_DIR=$d CLAW_NO_REBOOT=1 bash "$M/Claw Setup.command" > "$t/out2" 2>&1 || true
+          grep -q 'no setting worked yet' "$t/out2"; if grep -q 'Accel test set up' "$t/out2"; then echo "test started again on this build's failed result"; exit 1; fi
+          [ "$(lad)" = failed ]
+          # Apply from Windows' Python path (update, mode) clears the earlier build's result too
+          cp "$t/his.txt" "$d/EFI/OC/ClawModes.txt"
+          python3 wujie-lnl/adapt_wujie_efi.py mode --config "$d/EFI/OC/config.plist" display | tee "$t/m"; grep -q 'earlier build cleared' "$t/m"; [ -z "$(lad)" ]
+          sudo launchctl bootout system/com.claw.reports 2>/dev/null || true
+          sudo rm -rf /Library/Extensions/IntelXeFB.kext $B /etc/sudoers.d/claw-test /usr/local/share/claw /Library/LaunchDaemons/com.claw.reports.plist /usr/local/bin/clawpad
+          echo "RESULT: his drive's state (ladder=failed from c8719ac, older install on the Mac): Claw Setup offered the Accel test and started it (running:1, clawladder=1); a failed result of this build is kept; Apply clears an earlier one"
       - name: Graphics report runs (no driver here, so empty sections)
         run: sh wujie-lnl/graphics-report.command | tail -20 && plutil -lint "wujie-lnl/Graphics report.terminal"
       - name: Reports job installs (LaunchDaemon) and its reports run into a folder

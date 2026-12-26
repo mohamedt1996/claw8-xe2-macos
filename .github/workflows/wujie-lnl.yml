@@ -49,6 +49,10 @@ jobs:
           set -eu
           bash -n wujie-lnl/claw-wujie-gfx.sh
           bash -n "wujie-lnl/Claw Setup.command"
+          # the Accel test's result generation is the same in the Mac script, the Python adapter and the Windows script
+          g1=$(sed -n 's/^LADDER_GEN=//p' wujie-lnl/claw-wujie-gfx.sh); g2=$(sed -n 's/^LADDER_GEN = "\([^"]*\)".*/\1/p' wujie-lnl/adapt_wujie_efi.py)
+          g3=$(sed -n "s/^\$LadderGen = '\([^']*\)'.*/\1/p" windows/Make-ClawMacUSB.ps1)
+          [ -n "$g1" ] && [ "$g1" = "$g2" ] && [ "$g1" = "$g3" ] || { echo "::error::LADDER_GEN differs: '$g1' '$g2' '$g3'"; exit 1; }
           sh -n wujie-lnl/install-macos.command; sh -n wujie-lnl/wifi-report.command   # recovery has sh, run as sh <file>
           # PowerShell names ignore case ($Model/$model, $Make/$make broke ClawMacSetup twice): one spelling per variable
           pwsh -NoProfile -Command '& ./tools/ps-case-check.ps1 -Files (Get-ChildItem windows/*.ps1).FullName; exit $LASTEXITCODE'
@@ -337,6 +341,18 @@ jobs:
           if ($ldLines -match '^(ladder|accelbase)=' -or $ldLines -match 'clawladder') { throw 'Accel test state left after a mode switch' }
           if (@($ldLines -match '^accel=')[-1] -ne $ldAcc) { throw "accel line not restored: $(@($ldLines -match '^accel=')[-1])" }
           Write-Host 'leftover Accel test state ended by the mode switch'
+          # his drive after build c8719ac's test: all settings failed (ladder=failed, accelbase kept, no laddergen):
+          # Apply clears the result so Claw Setup offers the test again; a failed result of this build's fixes stays
+          Add-Content $ldFile "accelbase=$($ldAcc.Substring(6))", 'ladder=failed'
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\windows\Make-ClawMacUSB.ps1" -SetMode display -Drive "${c}:" | Tee-Object -Variable ldOut | Out-Host
+          if (-not ("$ldOut" -match 'from an earlier build cleared')) { throw 'no note that the earlier failed result was cleared' }
+          if ((Get-Content $ldFile) -match '^ladder') { throw "Accel test result from an earlier build left: $((Get-Content $ldFile) -match '^ladder')" }
+          if (@((Get-Content $ldFile) -match '^accel=')[-1] -ne $ldAcc) { throw 'accel line changed' }
+          Add-Content $ldFile 'ladder=failed', 'laddergen=2'
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\windows\Make-ClawMacUSB.ps1" -SetMode display -Drive "${c}:" | Out-Host
+          if (-not ((Get-Content $ldFile) -contains 'ladder=failed')) { throw "a failed result of this build's fixes was cleared" }
+          $ldLines = @(Get-Content $ldFile | Where-Object { $_ -notmatch '^(ladder|laddergen|accelbase)=' }); Set-Content $ldFile $ldLines -Encoding ASCII
+          Write-Host 'earlier build failed result cleared by Apply; this build failed result kept'
           Write-Host 'window test ok: drive made, mode switched to display, report saved, Wi-Fi test applied, offline installer added, Apply again left it alone, new serial set'
           "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content "$env:RUNNER_TEMP\dp2.txt"; diskpart /s "$env:RUNNER_TEMP\dp2.txt" | Out-Null
       - name: Screenshots into the log (base64, for reviewers without artifact access)

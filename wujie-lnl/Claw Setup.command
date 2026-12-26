@@ -25,8 +25,7 @@ else
 fi
 echo
 state=$(sudo bash "$G" ladder state 2>/dev/null | sed -n 's/^ladder: //p')
-# a test start that never finished (the drive went back to Display from Windows): offer the test again
-case $state in running*) sysctl -n kern.bootargs | grep -q 'clawladder=' || state="";; esac
+# empty also for a "failed" from an earlier build's fixes and for a test start that never finished (ladder state)
 if [ -d /Library/Extensions/IntelXeFB.kext ] && [ -z "$state" ]; then
 	echo "Accel test (Metal): the Claw tries several Accel settings by itself. It restarts a few times, about"
 	echo "4 minutes each, and ends on a setting that works or back in Display mode. Leave it alone until it stops"
@@ -34,7 +33,10 @@ if [ -d /Library/Extensions/IntelXeFB.kext ] && [ -z "$state" ]; then
 	if read -r -t 30 -p "Press Enter to start it now, or type n and Enter to skip (starts by itself in 30 s): " a; then :; else echo; a=""; fi
 	case $a in [nN]*) echo "Accel test not started.";;
 	*) sudo bash "$G" reports >/dev/null   # the start job that runs the test must be this build's
-	   if sudo env CLAW_LADDER_LOG="$PWD/reports/accel-ladder.txt" bash "$G" ladder start; then echo "Restarting now..."; sleep 3; sudo shutdown -r now; exit 0; fi;; esac
+	   if sudo env CLAW_LADDER_LOG="$PWD/reports/accel-ladder.txt" bash "$G" ladder start; then
+		echo "Restarting now..."; sleep 3; [ -n "${CLAW_NO_REBOOT:-}" ] && { echo "(restart skipped: CLAW_NO_REBOOT)"; exit 0; }
+		sudo shutdown -r now; exit 0
+	   fi;; esac
 elif [ "${state%%:*}" = done ]; then echo "Accel test: done, Accel works with setting ${state#done:}."
 elif [ "$state" = failed ]; then echo "Accel test: no setting worked yet; the drive is in Display mode. Send graphics-report.txt from CLAWMAC/reports."
 elif [ "${state%%:*}" = running ]; then echo "Accel test: running (setting ${state#running:})."

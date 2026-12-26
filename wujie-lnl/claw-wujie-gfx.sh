@@ -424,6 +424,10 @@ LADDER=(
 	"nmxgamma=0 -intelxefb_novrr -intelxefb_nohwcursor -intelxefb_noscale -intelxefb_norates nmxasync=0 nmxflip=0"
 	"intelxefb_hidpi=1 nmxgamma=0 -intelxefb_novrr"
 )
+# LADDER_GEN: the graphics fixes the test's result belongs to. A "failed" saved under another generation (or none, as
+# from builds before Dec 26) counts as no result, so Claw Setup offers the test again; Apply from Windows clears it too.
+# Raise it (here, in adapt_wujie_efi.py and in Make-ClawMacUSB.ps1: CI checks they agree) when the graphics fix changes.
+LADDER_GEN=2
 LADDER_TOKENS=" nmxgamma=0 -intelxefb_noscale -intelxefb_norates nmxflip=0 nmxasync=0 -intelxefb_nohwcursor -intelxefb_novrr -intelxefb_nopsr intelxefb_hidpi=1 -nvaccelverbose "
 LADDER_LOG=${CLAW_LADDER_LOG:-/var/tmp/claw-reports/accel-ladder.txt}   # never create /Volumes/CLAWMAC as a folder
 [ -z "${CLAW_LADDER_LOG:-}" ] && [ -d /Volumes/CLAWMAC/claw-gfx ] && LADDER_LOG=/Volumes/CLAWMAC/reports/accel-ladder.txt
@@ -450,6 +454,7 @@ ladder_step() {   # n: the EFI to accel with step n
 	modes_set accelbase "$base"
 	modes_set accel "$(ladder_line "$base" "${LADDER[$n]}") -nvaccelverbose clawladder=$n"
 	modes_set ladder "running:$n"
+	modes_set laddergen "$LADDER_GEN"
 	set_mode accel >/dev/null
 	ladder_guard_reset
 	ladder_note "step $n of $((${#LADDER[@]} - 1)): ${LADDER[$n]}"
@@ -486,6 +491,15 @@ ladder_health() {   # prints "healthy|failed|unsure <details>"; nothing here rea
 	if [ -n "$held" ] || [ "$crashes" -ge 1 ] || [ -z "$pid2" ]; then echo "failed $d"
 	elif [ $steady = yes ] && [ $metal = yes ]; then echo "healthy $d"
 	else echo "unsure $d"; fi
+}
+ladder_state() {   # "ladder: <state>": empty when there is no result for this build's graphics fixes, so the test is offered
+	local s g; s=$(modes_get ladder); g=$(modes_get laddergen)
+	case $s in
+	failed) [ "$g" = "$LADDER_GEN" ] || { echo "ladder: "; echo "note: 'failed' from an earlier build (fixes ${g:-before 2}): the test is offered again"; return 0; };;
+	running*) [ -n "${CLAW_LADDER_STEP:-}" ] || sysctl -n kern.bootargs 2>/dev/null | grep -q 'clawladder=' ||
+		{ echo "ladder: "; echo "note: '$s' but this start is not a test start (the drive went back from Windows): the test is offered again"; return 0; };;
+	esac
+	echo "ladder: $s"
 }
 ladder_check() {   # at every start (report job); nothing unless this start is a ladder step
 	local n h last=$((${#LADDER[@]} - 1))
@@ -535,7 +549,7 @@ ladder) need_root; case ${MODE_ARG:-start} in
 	start) efi_mount; [ -n "$(modes_get accel)" ] || die "no accel line in ClawModes.txt"; ladder_step 1; efi_unmount
 	       echo "Accel test set up: the Claw restarts by itself a few times (each start takes about 4 minutes, up to 4 settings) and ends on a working setting or back in display mode.";;
 	check) ladder_check;;
-	state) efi_mount; echo "ladder: $(modes_get ladder)"; efi_unmount;;
+	state) efi_mount; ladder_state; efi_unmount;;
 	health) ladder_health;;
 	*) die "ladder start|check|state|health";; esac;;
 gfx-current) [ -f /usr/local/share/claw/gfx.sha ] && [ "$(cat /usr/local/share/claw/gfx.sha)" = "$(gfx_sum)" ];;

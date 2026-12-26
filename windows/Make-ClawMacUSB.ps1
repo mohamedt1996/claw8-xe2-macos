@@ -78,6 +78,7 @@ $EfiUrl   = "https://github.com/$Repo/releases/download/efi-latest/ClawMac-EFI.z
 $IxEfiUrl = "https://github.com/$Repo/releases/download/intelxe-latest/ClawMac-IntelXe-EFI.zip"
 $IxPkgUrl = "https://github.com/$Repo/releases/download/intelxe-latest/IntelXe-LNL-macOS.zip"
 $AppleGuid = '7C436110-AB2A-4BBB-A880-FE41995C9F82'
+$LadderGen = '2'   # claw-wujie-gfx.sh LADDER_GEN: a 'failed' Accel test result from other graphics fixes is cleared on Apply
 $Amfi      = 'amfi_get_out_of_my_way=0x1'
 if ($Variant -eq 'intelxe' -and -not $SetMode) { $EfiUrl = $IxEfiUrl }
 $WujieDir  = Join-Path (Split-Path $PSScriptRoot -Parent) 'wujie-lnl'
@@ -171,10 +172,17 @@ function Set-WujieMode([string]$config, [string]$mode, [string]$extraArgs) {
         $ladderTokens = @('nmxgamma=0', '-intelxefb_noscale', '-intelxefb_norates', 'nmxflip=0', 'nmxasync=0', '-intelxefb_nohwcursor',
                           '-intelxefb_novrr', '-intelxefb_nopsr', 'intelxefb_hidpi=1', '-nvaccelverbose')
         $plainAccel = @("$accelBase" -split '\s+' | Where-Object { $_ -and $_ -notin $ladderTokens -and $_ -notlike 'clawladder=*' }) -join ' '
-        $lines = @($lines | Where-Object { $_ -notmatch '^(accel|accelbase|ladder)=' }) + "accel=$plainAccel"
+        $lines = @($lines | Where-Object { $_ -notmatch '^(accel|accelbase|ladder|laddergen)=' }) + "accel=$plainAccel"
         $modes['accel'] = $plainAccel
         Set-Content -Path $file -Value $lines -Encoding ASCII
         Ok "Accel test left running ($($ladderState.Substring(7))): ended, accel line restored"
+    }
+    # a "failed" from an earlier build's graphics fixes (claw-wujie-gfx.sh LADDER_GEN): cleared, so Claw Setup offers the test again
+    $savedGen = @($lines | Where-Object { $_ -like 'laddergen=*' } | ForEach-Object { $_.Substring(10) }) | Select-Object -Last 1
+    if ($ladderState -eq 'ladder=failed' -and "$savedGen" -ne $LadderGen) {
+        $lines = @($lines | Where-Object { $_ -notmatch '^(ladder|laddergen)=' })
+        Set-Content -Path $file -Value $lines -Encoding ASCII
+        Ok "Accel test result 'failed' from an earlier build cleared: Claw Setup offers the test again"
     }
     $doc  = Read-Plist $config
     $root = $doc.SelectSingleNode('/plist/dict')
