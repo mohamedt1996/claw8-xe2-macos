@@ -129,3 +129,168 @@ r = r.replace(old, '''    if (cmd == "clear") {
 ''', 1)
 open(rp, "w").write(r)
 print("patched clear check", rp)
+
+# A touch the Touch ID box ignored (his Claw, Dec 27): after an accepted match the daemon cancels the operation and
+# cancelOperation() aborted whatever USB transfer was running, which by then is the power-button shield's write; the
+# reader's unread replies stayed in the pipe, the next match read a stale ACK, set needsReinit, and every reinit sent
+# the session-only settings, which this reader answers with nothing for the full 5 s. This build:
+#  - clears the operation before reporting a match, so the cancel that follows aborts nothing;
+#  - aborts transfers on a cancel only while the worker waits for a finger (the cancelable wait);
+#  - drains stale replies before each match and, on an unexpected ACK, drains and sends the command once more;
+#  - remembers for the life of ntidd that the settings were stored (session-only refused) and doesn't send them again;
+#  - logs every reinit (reason, time taken) and the capture's first three bytes for every touch.
+h = open(hp).read()
+old = "    std::atomic<bool> needsReinit_ {false};\n"
+assert h.count(old) == 1, "goodix needsReinit_ not found: upstream changed, check the patch"
+h = h.replace(old, old + "    std::atomic<bool> clawInWait_ {false};   // Claw build: the worker waits for a finger (a cancel may abort)\n"
+                         "    int clawDrain();                          // Claw build: stale replies read and dropped\n", 1)
+open(hp, "w").write(h)
+t = open(g).read()
+old = ('''    if (!usb_.bulkWrite(pkg.data(), pkg.size(), kCmdTimeoutMs, errorOut))
+        return false;
+
+    uint8_t ackCmd0 = 0;
+    uint8_t ackCmd1 = 0;
+    std::vector<uint8_t> ackBody;
+    if (!readPacket(kAckTimeoutMs, ackCmd0, ackCmd1, ackBody, nullptr, errorOut))
+        return false;
+''')
+assert t.count(old) == 1, "goodix sendCommand write/ack not found: upstream changed, check the patch"
+t = t.replace(old, '''    uint8_t ackCmd0 = 0;
+    uint8_t ackCmd1 = 0;
+    std::vector<uint8_t> ackBody;
+    for (int clawTry = 0;; clawTry++) {   // Claw build: a stale reply before the ACK is drained and the command sent again once
+        if (!usb_.bulkWrite(pkg.data(), pkg.size(), kCmdTimeoutMs, errorOut))
+            return false;
+        if (!readPacket(kAckTimeoutMs, ackCmd0, ackCmd1, ackBody, nullptr, errorOut))
+            return false;
+        if (clawTry == 0 && (ackCmd0 != kCmdRespAck || ackBody.size() < 2U || ackBody[1] != cmd0)) {
+            const int drained = clawDrain();
+            logMsg("Claw build: stale reply 0x%02x before command 0x%02x, %d more drained: sent again", ackCmd0, cmd0, drained);
+            pkg.clear();
+            if (!buildPacket(cmd0, cmd1, seq_++, payload, payloadLen, pkg))
+                return false;
+            continue;
+        }
+        break;
+    }
+''', 1)
+old = "    for (;;) {\n        uint8_t dataCmd0 = 0;\n"
+assert t.count(old) == 1, "goodix data loop not found: upstream changed, check the patch"
+t = t.replace(old, '''    struct ClawWait { std::atomic<bool> &f; ClawWait(std::atomic<bool> &x, bool on) : f(x) { if (on) f.store(true); } ~ClawWait() { f.store(false); } }
+        clawWait(clawInWait_, waitCancelable);
+''' + old, 1)
+old = ('''void NTIDGoodixMocSensor::cancelOperation(uint64_t opId) {
+    if (opId == 0 || activeOpId_.load() == opId) {
+        activeOpId_.store(0);
+        activeMode_.store(OpMode::Idle);
+        usb_.abortTransfers();
+''')
+assert t.count(old) == 1, "goodix cancelOperation not found: upstream changed, check the patch"
+t = t.replace(old, '''int NTIDGoodixMocSensor::clawDrain() {
+    int n = 0;
+    uint8_t c0 = 0, c1 = 0;
+    std::vector<uint8_t> b;
+    while (n < 8) {
+        bool to = false;
+        if (!readPacket(30U, c0, c1, b, &to, nullptr))
+            break;
+        n++;
+    }
+    return n;
+}
+
+void NTIDGoodixMocSensor::cancelOperation(uint64_t opId) {
+    if (opId == 0 || activeOpId_.load() == opId) {
+        activeOpId_.store(0);
+        activeMode_.store(OpMode::Idle);
+        if (clawInWait_.load())   // Claw build: only the wait for a finger is aborted, never a command in flight
+            usb_.abortTransfers();
+''', 1)
+old = ('''void NTIDGoodixMocSensor::runMatch(uint64_t opId) {
+    std::lock_guard<std::mutex> lock(usbMutex_);
+''')
+assert t.count(old) == 1, "goodix runMatch not found: upstream changed, check the patch"
+t = t.replace(old, old + '''    if (const int drained = clawDrain())
+        logMsg("Claw build: %d stale replies drained before the match", drained);
+''', 1)
+old = ('''    if (capBody.size() < 3U || capBody[0] >= kGxFailed) {
+        disarmShield();
+        if (callbacks_.onCaptureFeedback)
+            callbacks_.onCaptureFeedback(opId, NTIDCaptureFeedback::PoorQuality);
+        return;
+    }
+''')
+assert t.count(old) >= 1, "goodix capture check not found: upstream changed, check the patch"
+i = t.index('void NTIDGoodixMocSensor::runMatch(uint64_t opId) {')
+j = t.index(old, i)
+t = t[:j] + '''    logMsg("Claw build: match capture %02x %02x %02x (%zu bytes)", capBody.size() > 0 ? capBody[0] : 0xFFU,
+           capBody.size() > 1 ? capBody[1] : 0xFFU, capBody.size() > 2 ? capBody[2] : 0xFFU, capBody.size());
+''' + t[j:]
+old = ('''                if (inGallery) {
+                    matched = true;
+                    if (callbacks_.onMatchResult)
+                        callbacks_.onMatchResult(opId, matchedUid, matchedUuid, nullptr);
+                }''')
+assert t.count(old) == 1, "goodix match result not found: upstream changed, check the patch"
+t = t.replace(old, '''                logMsg("Claw build: identify uid %u %s the gallery (%zu entries)", matchedUid, inGallery ? "in" : "not in", matchGallery_.size());
+                if (inGallery) {
+                    matched = true;
+                    // Claw build: the operation ends here, so the cancel that follows the match aborts nothing
+                    activeOpId_.store(0);
+                    activeMode_.store(OpMode::Idle);
+                    if (callbacks_.onMatchResult)
+                        callbacks_.onMatchResult(opId, matchedUid, matchedUuid, nullptr);
+                }''', 1)
+old = ('''        if (needsReinit_.load() || !usb_.isOpen()) {
+            std::string err;
+            bool ok = false;
+            {
+                std::lock_guard<std::mutex> lock(usbMutex_);
+                shutdownHardware();
+                ok = initHardware(&err);
+            }
+            if (ok) {
+                needsReinit_.store(false);''')
+assert t.count(old) == 1, "goodix reinit not found: upstream changed, check the patch"
+t = t.replace(old, '''        if (needsReinit_.load() || !usb_.isOpen()) {
+            std::string err;
+            bool ok = false;
+            const bool clawWanted = needsReinit_.load();
+            const auto clawT0 = std::chrono::steady_clock::now();
+            {
+                std::lock_guard<std::mutex> lock(usbMutex_);
+                shutdownHardware();
+                ok = initHardware(&err);
+            }
+            logMsg("Claw build: reader reinit (%s) %s in %lld ms", clawWanted ? "after an error" : "reader closed", ok ? "done" : "failed",
+                   (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - clawT0).count());
+            if (ok) {
+                needsReinit_.store(false);''', 1)
+old = ('''    // Claw build: the settings for this session only first (not stored on the reader); stored only if refused
+    if (sendCommand(kCmdUpdateConfig, 0x00U, sensorCfg_, sizeof(sensorCfg_), cfgBody, false, 0, &cfgErr) &&''')
+assert t.count(old) == 1, "Claw settings step not found"
+t = t.replace(old, '''    // Claw build: the settings for this session only first (not stored on the reader); stored only if refused, and once
+    // stored in this run of ntidd, not sent again at a reinit (the reader keeps them; a refused session-only step costs 5 s)
+    static int clawCfgStored = 0;
+    if (clawCfgStored) {
+        logMsg("Claw build: sensor settings stored on the reader earlier in this run: not sent again");
+    } else if (sendCommand(kCmdUpdateConfig, 0x00U, sensorCfg_, sizeof(sensorCfg_), cfgBody, false, 0, &cfgErr) &&''', 1)
+old = ('''        if (!sendCommand(
+                kCmdUpdateConfig, kSubWriteConfigFlash, sensorCfg_, sizeof(sensorCfg_), cfgBody, false, 0, errorOut)) {
+            usb_.close();
+            return false;
+        }
+    }
+''')
+assert t.count(old) == 1, "Claw flash fallback not found"
+t = t.replace(old, '''        if (!sendCommand(
+                kCmdUpdateConfig, kSubWriteConfigFlash, sensorCfg_, sizeof(sensorCfg_), cfgBody, false, 0, errorOut)) {
+            usb_.close();
+            return false;
+        }
+        clawCfgStored = 1;
+    }
+''', 1)
+open(g, "w").write(t)
+print("patched match, cancel, drain, reinit and settings", g)
