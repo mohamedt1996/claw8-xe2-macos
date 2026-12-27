@@ -73,7 +73,7 @@ func clawLog(_ line: String) {
 // MARK: sign-in boxes (the fingerprint box of sudo and others)
 // The processes that show macOS's own password and fingerprint boxes. ClawKeyboard never sets Accessibility
 // attributes or observers on them, and logs each touch press and lift while one of their windows is on screen, with
-// the front app, so a box that stops listening can be lined up with ntidd's match log (times to the millisecond).
+// the front app (no position or key: the report leaves the Claw), so a box that stops listening can be lined up with ntidd's match log (times to the millisecond).
 let signInBoxOwners: Set<String> = ["coreautha", "SecurityAgent", "LocalAuthenticationRemoteService",
                                     "LocalAuthenticationUIAgent", "AuthenticationServicesAgent", "authorizationhost"]
 func signInBoxOwner() -> String? {
@@ -1907,7 +1907,7 @@ final class TouchScroll {
         // the first events of each sender and kind, with the decision (the stick can't use up a touch's lines)
         if touch && (ev == .leftDown || ev == .leftUp) && boxLogged < 200, let owner = signInBoxOwner() {
             boxLogged += 1
-            clawLog("touch while a sign-in box (\(owner)) is up: \(ev == .leftDown ? "press" : "lift") at \(Int(p.x)),\(Int(p.y)), front app \(frontAppName()) -> \(did.isEmpty ? "passed" : did.joined(separator: ", "))")
+            clawLog("touch while a sign-in box (\(owner)) is up: \(ev == .leftDown ? "press" : "lift"), front app \(frontAppName()) -> \(did.isEmpty ? "passed" : did.joined(separator: ", "))")
         }
         let key = "pid \(pid) subtype \(sub) \(touch ? "touch" : "not touch") \(type.rawValue)"
         let n = logged[key, default: 0]
