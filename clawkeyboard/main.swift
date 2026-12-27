@@ -784,14 +784,15 @@ final class ControlsWindow: NSObject {
         fanStatus.stringValue = t
         fanMode.setEnabled(f.ready || f.custom, forSegment: 1)
         if !fanEdit.isHidden || f.custom { fanMode.selectedSegment = 1 } else { fanMode.selectedSegment = 0 }
-        if f.ready && edited[0].count != 6 { edited = [f.speeds[0], f.speeds[1]] }   // start from what his Claw holds now
+        // start from what his Claw holds now, with 100 % at the top point (the rules ask for it; his firmware's is 75 %)
+        if f.ready && edited[0].count != 6 { edited = [fanCurveTop100(f.speeds[0]), fanCurveTop100(f.speeds[1])] }
         if f.ready && fanCurve.temps.isEmpty { loadCurve() }
     }
     private func loadCurve() {
         guard let a = app, a.fan.ready else { return }
         let i = max(0, fanPick.selectedSegment)
         fanCurve.temps = a.fan.temps[i]; fanCurve.floor = a.fan.floor[i]; fanCurve.factory = a.fan.factory[i]
-        fanCurve.speeds = edited[i].count == 6 ? edited[i] : a.fan.speeds[i]
+        fanCurve.speeds = edited[i].count == 6 ? edited[i] : fanCurveTop100(a.fan.speeds[i])
         fanCurve.needsDisplay = true
     }
     @objc func pickFanMode() {
@@ -810,11 +811,12 @@ final class ControlsWindow: NSObject {
         guard let a = app, a.fan.ready else { return }
         edited = [a.fan.factory[0], a.fan.factory[1]]
         // the firmware's top point may be under 100 %; the rules ask for 100 there
-        for i in 0..<2 where edited[i].count == 6 { edited[i][5] = 100 }
+        edited = edited.map(fanCurveTop100)
         loadCurve(); fanWhy.stringValue = "The firmware's curve (dashed). Apply to use it, or choose Automatic."
     }
     @objc func applyFans() {
         guard let a = app, edited.allSatisfy({ $0.count == 6 }) else { return }
+        edited = edited.map(fanCurveTop100); loadCurve()
         let spec = edited.map { $0.map(String.init).joined(separator: ",") }.joined(separator: "/")
         a.sendPower("fancurve=" + spec)
         fanWhy.stringValue = "Sent. If the Claw reads back something else, it goes back to Automatic and says so here."
@@ -1100,6 +1102,7 @@ func touchSelfTest() -> Int32 {
         $0 == ["pass"] }
     fails += touchHandleSelfTest()
     fails += gestureSelfTest()
+    fails += fanSelfTest()
     fails += buttonSelfTest()
     return fails == 0 ? 0 : 1
 }
@@ -1284,6 +1287,21 @@ func buttonSelfTest() -> Int {
     buttonMap.resetAll()
     if !buttonMap.keyboardReachable(mouse: false) || !buttonMap.keyboardReachable(mouse: true) { print("FAIL  buttons: defaults lost the keyboard"); fails += 1 } else { print("ok    buttons: back to defaults") }
     buttonMap.mouseMode = oldMode; buttonMap.run = oldRun
+    return fails
+}
+/// Advanced fans: the rules (ClawFanRules.h) ask for 100 % at the top point. The Claw's own curve ends at 75 %
+/// (0,40,49,58,67,75 in his report), so every curve the page edits or sends has 100 % there, for both fans.
+func fanCurveTop100(_ s: [Int]) -> [Int] { var c = s; if c.count == 6 { c[5] = 100 }; return c }
+func fanSelfTest() -> Int {
+    var fails = 0
+    func ok(_ c: Bool, _ name: String) { if !c { fails += 1 }; print((c ? "ok    " : "FAIL  ") + "fans: " + name) }
+    let his = [0, 40, 49, 58, 67, 75]
+    var e = [fanCurveTop100(his), fanCurveTop100(his)]   // as the page fills it from his Claw
+    ok(e[0] == [0, 40, 49, 58, 67, 100] && e[1] == e[0], "his curve opens with 100 % at the top point on both fans")
+    e[0][2] = 55                                          // one dot moved on fan 1, fan 2 untouched
+    let sent = e.map(fanCurveTop100)
+    ok(sent[0] == [0, 40, 55, 58, 67, 100] && sent[1] == [0, 40, 49, 58, 67, 100], "one dot moved: both fans sent with 100 % at the top point")
+    ok(fanCurveTop100([1, 2]) == [1, 2], "a curve of another size is left as it is")
     return fails
 }
 func gestureSelfTest() -> Int {

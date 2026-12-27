@@ -378,6 +378,8 @@ static int selftest(void) {
         CHECK(claw_fan_check(ct, cs, cmine, fl) == 0 && fl[0] == 0 && fl[1] == 0 && fl[2] == 0 && fl[3] == 33 && fl[4] == 66 && fl[5] == 75,
               "his tables: the firmware's speeds with 100 % at 88 C pass; floor 0, 0, 0, 33, 66, 75");
         CHECK(claw_fan_check(ct, cs, cquiet, fl) == 5, "his tables: under the floor at 80 C is refused");
+        const uint8_t cmoved[6] = { 0, 40, 55, 58, 67, 100 };   // Advanced: one dot moved, top point 100 as the page sends it
+        CHECK(claw_fan_check(ct, cs, cmoved, fl) == 0, "his tables: one dot moved in Advanced, sent with 100 % at the top, is accepted");
     }
     return fails ? 1 : 0;
 }
