@@ -418,6 +418,16 @@ for pass in 1 2; do
 	else [ -n "${CLAW_ONE_PASS:-}" ] && break; sleep 300; fi   # CLAW_*: tests
 	mount_clawmac
 	if [ -n "$C" ]; then R=$C/reports; mkdir -p "$R"; else R=/var/tmp/claw-reports; mkdir -p "$R"; fi
+	if [ $pass = 1 ]; then   # one line per start: was the sound chip found (a lost codec shows without a sound test)
+		codecs=$(ioreg -r -c IOHDACodecDevice 2>/dev/null | grep -c '^+-o')
+		engines=$(ioreg -r -c IOAudioEngine 2>/dev/null | grep -c '^+-o')
+		hda=$(ioreg -r -c AppleHDAController 2>/dev/null | grep -c '^+-o')
+		ba=$(sysctl -n kern.bootargs 2>/dev/null); sw=""
+		for k in -itlawdl -intelxefb_pipeb clawscreen2=1 -v; do case " $ba " in *" $k "*) sw="$sw $k";; esac; done
+		snd=found; [ "$codecs" -gt 0 ] || snd=MISSING
+		echo "$(date '+%Y-%m-%d %H:%M') start $(sysctl -n kern.bootsessionuuid 2>/dev/null | cut -c1-8) build $(cat "$C/claw-build.txt" 2>/dev/null || echo ?) sound chip $snd (controller $hda, codecs $codecs, engines $engines) switches:${sw:- none}" >> $D/starts.txt
+		tail -n 60 $D/starts.txt > $D/starts.tmp && mv -f $D/starts.tmp $D/starts.txt
+	fi
 	for f in usb graphics; do
 		[ -f "$R/$f-report.txt" ] && mv -f "$R/$f-report.txt" "$R/$f-report-previous.txt"
 		S="$C/$f-report.command"; [ -n "$C" ] && [ -f "$S" ] || S="$D/$f-report.command"   # the drive's is the newest

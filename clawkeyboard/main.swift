@@ -64,10 +64,26 @@ var lastTrustNag = Date.distantPast
 
 let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ClawKeyboard.log")
 func clawLog(_ line: String) {
-    let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"   // milliseconds: lines up with ntidd's log
     let text = "\(f.string(from: Date())) \(line)\n"
     if let h = try? FileHandle(forWritingTo: logURL) { h.seekToEndOfFile(); h.write(text.data(using: .utf8)!); try? h.close() }
     else { try? text.write(to: logURL, atomically: true, encoding: .utf8) }
+}
+
+// MARK: sign-in boxes (the fingerprint box of sudo and others)
+// The processes that show macOS's own password and fingerprint boxes. ClawKeyboard never sets Accessibility
+// attributes or observers on them, and logs each touch press and lift while one of their windows is on screen, with
+// the front app, so a box that stops listening can be lined up with ntidd's match log (times to the millisecond).
+let signInBoxOwners: Set<String> = ["coreautha", "SecurityAgent", "LocalAuthenticationRemoteService",
+                                    "LocalAuthenticationUIAgent", "AuthenticationServicesAgent", "authorizationhost"]
+func signInBoxOwner() -> String? {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+    for w in list { if let o = w[kCGWindowOwnerName as String] as? String, signInBoxOwners.contains(o) { return o } }
+    return nil
+}
+func frontAppName() -> String {
+    guard let a = NSWorkspace.shared.frontmostApplication else { return "none" }
+    return "\(a.bundleIdentifier ?? a.localizedName ?? "?") pid \(a.processIdentifier)"
 }
 
 // MARK: controller as mouse
@@ -1780,6 +1796,7 @@ final class TouchScroll {
     var ownPid = Int64(getpid())
     private(set) var tapOn = false
     private var logged: [String: Int] = [:]
+    private var boxLogged = 0
     private var logic = TouchLogic()
     private var heldDown: CGEvent?
     private var glideTimer: Timer?
@@ -1888,6 +1905,10 @@ final class TouchScroll {
             }
         }
         // the first events of each sender and kind, with the decision (the stick can't use up a touch's lines)
+        if touch && (ev == .leftDown || ev == .leftUp) && boxLogged < 200, let owner = signInBoxOwner() {
+            boxLogged += 1
+            clawLog("touch while a sign-in box (\(owner)) is up: \(ev == .leftDown ? "press" : "lift") at \(Int(p.x)),\(Int(p.y)), front app \(frontAppName()) -> \(did.isEmpty ? "passed" : did.joined(separator: ", "))")
+        }
         let key = "pid \(pid) subtype \(sub) \(touch ? "touch" : "not touch") \(type.rawValue)"
         let n = logged[key, default: 0]
         if n < 3 && logged.count < 60 {
@@ -2454,12 +2475,19 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func toggleAuto() { autoShow.toggle(); autoItem.state = autoShow ? .on : .off }
 
     @objc func appActivated(_ n: Notification) {
-        if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { watch(a) }
+        if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+            if frontLogged < 300 { frontLogged += 1; clawLog("front app: \(a.bundleIdentifier ?? a.localizedName ?? "?") pid \(a.processIdentifier)") }
+            watch(a)
+        }
     }
+    var frontLogged = 0
 
     func watch(_ app: NSRunningApplication) {
         let pid = app.processIdentifier
         guard pid != getpid(), pid != observedPid else { return }
+        if let n = app.executableURL?.lastPathComponent, signInBoxOwners.contains(n) {
+            clawLog("keyboard: \(n) (a sign-in box) is in front: not watched, nothing set on it"); return
+        }
         if let o = observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode) }
         observer = nil; observedPid = pid
         let el = AXUIElementCreateApplication(pid)

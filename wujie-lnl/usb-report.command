@@ -54,7 +54,15 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	[ -f /usr/local/share/claw/fingerprint-on ] && echo "fingerprint switch: on" || echo "fingerprint switch: off"
 	pgrep -l ntidd 2>/dev/null | head -2; [ -x /usr/local/bin/ntidctl ] && tmo 10 /usr/local/bin/ntidctl status 2>&1 | head -20
 	if [ -f /etc/pam.d/sudo_local ]; then echo "sudo_local: $(grep -c . /etc/pam.d/sudo_local) lines, ours: $([ -f /usr/local/share/claw/fingerprint-sudo-local ] && echo yes || echo no)"; grep -v '^#' /etc/pam.d/sudo_local | grep pam_; else echo "sudo_local: none (Touch ID for sudo off)"; fi
-	for l in /var/log/ntidd.log /var/log/ntidd.err; do [ -f "$l" ] && { echo "-- $l"; tail -40 "$l" | sed -E 's/(name|label|user)[=:] *[^ ,]+/\1=<left out>/Ig'; }; done
+	for l in /var/log/ntidd.log /var/log/ntidd.err; do [ -f "$l" ] && { echo "-- $l"; tail -150 "$l" | sed -E 's/(name|label|user)[=:] *[^ ,]+/\1=<left out>/Ig'; }; done
+	echo "-- fingerprint timeline: every line of ntidd, coreauthd, coreautha and biometrickitd from 1 s before to 3 s after each match start, cancel, end, arming or grant (last 3 hours)"
+	tmo 120 log show --last 3h --style compact --predicate 'process == "ntidd" OR process == "coreauthd" OR process == "coreautha" OR process == "biometrickitd"' 2>/dev/null > /tmp/claw-fp-log.txt
+	awk 'function sec(t,  a) { split(t, a, ":"); return a[1] * 3600 + a[2] * 60 + a[3] }
+	     NR == FNR { if ($0 ~ /ntidd/ && $0 ~ /match start|match end|cancel op|match armed|match accepted|stale replies|reader reinit/) n[++k] = sec($2); next }
+	     { if ($2 !~ /^[0-9][0-9]:/) next; s = sec($2); for (i = 1; i <= k; i++) if (s >= n[i] - 1 && s <= n[i] + 3) { print; break } }' /tmp/claw-fp-log.txt /tmp/claw-fp-log.txt | cut -c1-300 | sed -E 's/(name|label|user)[=:] *[^ ,]+/\1=<left out>/Ig' | tail -200
+	rm -f /tmp/claw-fp-log.txt
+	echo "-- front app and touches while a sign-in box was up (ClawKeyboard)"
+	for f in /Users/*/Library/Logs/ClawKeyboard.log; do [ -f "$f" ] && grep -E 'front app:|sign-in box' "$f" | tail -60; done
 	log show --last boot --style compact --predicate 'process == "ntidd" OR senderImagePath CONTAINS[c] "NativeTouchID" OR process == "biometrickitd" OR (process == "coreauthd" AND messageType IN {16, 17})' 2>/dev/null | grep -i -E 'match|grant|enrol|acm|keybag|gallery|template|cred|error|fail|session|stored|flash|timeout' | tail -40
 	echo "-- ClawKeyboard log (menu choices, clawpad answers, controller as mouse)"
 	for f in /Users/*/Library/Logs/ClawKeyboard.log; do [ -f "$f" ] && tail -40 "$f"; done
@@ -68,6 +76,8 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	kx 'AppleALC|SimpleHDA|AppleHDA|VoodooHDA'
 	ioreg -lw0 -r -n HDEF 2>/dev/null | grep -E '"layout-id"|"alc-layout-id"|"IOName"' | head -5
 	system_profiler SPAudioDataType 2>/dev/null | head -30
+	echo "-- Sound chip at each start (newest last; written about 3 minutes in)"
+	tail -n 15 /usr/local/share/claw/starts.txt 2>/dev/null || echo "(no starts logged yet)"
 	echo "-- HDA: controller, codecs found (a missing codec means no sound), audio engines"
 	ioreg -lw0 -r -c AppleHDAController 2>/dev/null | grep -E '^\+-o|"IOName"|CodecAddress|"IOHDACodec|"State' | head -12
 	ioreg -lw0 -r -c IOHDACodecDevice 2>/dev/null | grep -E '^\+-o|"IOHDACodecVendorID"|"IOHDACodecAddress"|"IOHDACodecRevisionID"' | head -12 || true

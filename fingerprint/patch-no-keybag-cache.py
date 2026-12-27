@@ -179,6 +179,9 @@ old = "    for (;;) {\n        uint8_t dataCmd0 = 0;\n"
 assert t.count(old) == 1, "goodix data loop not found: upstream changed, check the patch"
 t = t.replace(old, '''    struct ClawWait { std::atomic<bool> &f; ClawWait(std::atomic<bool> &x, bool on) : f(x) { if (on) f.store(true); } ~ClawWait() { f.store(false); } }
         clawWait(clawInWait_, waitCancelable);
+    // Claw build: a cancel that came just before the flag was set aborted nothing, so look once more now
+    if (waitCancelable && opId != 0 && activeOpId_.load() != opId)
+        return false;
 ''' + old, 1)
 old = ('''void NTIDGoodixMocSensor::cancelOperation(uint64_t opId) {
     if (opId == 0 || activeOpId_.load() == opId) {
@@ -236,9 +239,11 @@ assert t.count(old) == 1, "goodix match result not found: upstream changed, chec
 t = t.replace(old, '''                logMsg("Claw build: identify uid %u %s the gallery (%zu entries)", matchedUid, inGallery ? "in" : "not in", matchGallery_.size());
                 if (inGallery) {
                     matched = true;
-                    // Claw build: the operation ends here, so the cancel that follows the match aborts nothing
-                    activeOpId_.store(0);
-                    activeMode_.store(OpMode::Idle);
+                    // Claw build: the operation ends here, so the cancel that follows the match aborts nothing;
+                    // only this operation's id is cleared, never one that started just now
+                    uint64_t clawOp = opId;
+                    if (activeOpId_.compare_exchange_strong(clawOp, 0))
+                        activeMode_.store(OpMode::Idle);
                     if (callbacks_.onMatchResult)
                         callbacks_.onMatchResult(opId, matchedUid, matchedUuid, nullptr);
                 }''', 1)
@@ -294,3 +299,161 @@ t = t.replace(old, '''        if (!sendCommand(
 ''', 1)
 open(g, "w").write(t)
 print("patched match, cancel, drain, reinit and settings", g)
+
+# Claw build: a timeline of each match. Every log line (ours and upstream's verbose ones: match armed with its flags
+# and acmLen, match accepted with the grant's result) gets a time, and also goes to the unified log, where it sits
+# between coreauthd's, coreautha's and biometrickitd's lines in one "log show". The sensor logs each match's start,
+# every cancel (whether it aborted the wait for a finger) and each match's end with its reason and length.
+EMIT = '''
+#include <os/log.h>
+#include <sys/time.h>
+#include <time.h>
+// Claw build: a time on every line, and the same line in the unified log
+static void clawEmit(const char *line) {
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    struct tm tmv;
+    localtime_r(&tv.tv_sec, &tmv);
+    char ts[32];
+    strftime(ts, sizeof(ts), "%H:%M:%S", &tmv);
+    fprintf(stderr, "%s.%03d %s\\n", ts, (int)(tv.tv_usec / 1000), line);
+    os_log(OS_LOG_DEFAULT, "%{public}s", line);
+}
+'''
+dm = os.path.join(sys.argv[1], "NativeTouchID", "daemon", "core", "ntid_daemon_main.cpp")
+t = open(dm).read()
+old = '#include "bm_wire.h"\n'
+assert t.count(old) == 1, "daemon main includes not found: upstream changed, check the patch"
+t = t.replace(old, old + EMIT, 1)
+old = ('''            if (verbose)
+                fprintf(stderr, "%s\\n", msg.c_str());''')
+assert t.count(old) == 1, "daemon onLog not found: upstream changed, check the patch"
+t = t.replace(old, '''            if (verbose)
+                clawEmit(msg.c_str());''', 1)
+open(dm, "w").write(t)
+print("patched log times", dm)
+
+br = os.path.join(sys.argv[1], "NativeTouchID", "daemon", "core", "ntid_bridge_responder.cpp")
+t = open(br).read()
+i = t.index('#include "ntid_bridge_responder.hpp"\n')
+t = t[:i] + t[i:].replace('#include "ntid_bridge_responder.hpp"\n', '#include "ntid_bridge_responder.hpp"\n' + EMIT, 1)
+for tag in ("ntid", "ntid:error"):
+    old = '    fprintf(stderr, "[%s] %%s\\n", buf);\n' % tag
+    assert t.count(old) == 1, "responder log line not found: upstream changed, check the patch"
+    t = t.replace(old, '''    {
+        char clawLine[540];
+        snprintf(clawLine, sizeof(clawLine), "[%s] %%s", buf);
+        clawEmit(clawLine);
+    }
+''' % tag, 1)
+open(br, "w").write(t)
+print("patched log times", br)
+
+t = open(g).read()
+old = ('''void NTIDGoodixMocSensor::cancelOperation(uint64_t opId) {
+    if (opId == 0 || activeOpId_.load() == opId) {
+        activeOpId_.store(0);
+        activeMode_.store(OpMode::Idle);
+        if (clawInWait_.load())   // Claw build: only the wait for a finger is aborted, never a command in flight
+            usb_.abortTransfers();
+''')
+assert t.count(old) == 1, "Claw cancelOperation not found"
+t = t.replace(old, '''void NTIDGoodixMocSensor::cancelOperation(uint64_t opId) {
+    const uint64_t clawActive = activeOpId_.load();
+    const bool clawWaiting = clawInWait_.load();
+    logMsg("Claw build: cancel op %llu (active op %llu, waiting for a finger %d)%s", (unsigned long long)opId,
+           (unsigned long long)clawActive, clawWaiting ? 1 : 0,
+           (opId == 0 || clawActive == opId) ? (clawWaiting ? ": wait aborted" : ": ends at the next check") : ": not active, nothing done");
+    if (opId == 0 || activeOpId_.load() == opId) {
+        activeOpId_.store(0);
+        activeMode_.store(OpMode::Idle);
+        if (clawInWait_.load())   // Claw build: only the wait for a finger is aborted, never a command in flight
+            usb_.abortTransfers();
+''', 1)
+old = '''        logMsg("Claw build: %d stale replies drained before the match", drained);
+'''
+assert t.count(old) == 1, "Claw drain line not found"
+t = t.replace(old, old + '''    const char *clawWhy = "no match";
+    struct ClawMatchEnd {
+        const NTIDGoodixMocSensor *s; uint64_t op; const char *const &why; std::chrono::steady_clock::time_point t0;
+        ~ClawMatchEnd() {
+            s->logMsg("Claw build: match end op %llu after %lld ms: %s", (unsigned long long)op,
+                      (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(), why);
+        }
+    } clawEnd {this, opId, clawWhy, std::chrono::steady_clock::now()};
+    logMsg("Claw build: match start op %llu (gallery %zu)", (unsigned long long)opId, matchGallery_.size());
+''', 1)
+i = t.index('void NTIDGoodixMocSensor::runMatch(uint64_t opId) {')
+k = t.index('\nvoid NTIDGoodixMocSensor::workerLoop() {', i)
+body = t[i:k]
+def sub(b, old, new):
+    assert b.count(old) == 1, "runMatch step not found: " + old[:60]
+    return b.replace(old, new, 1)
+body = sub(body, '''            logMsg("match capture error: %s", err.c_str());
+            needsReinit_.store(true);
+        }
+        return;''', '''            logMsg("match capture error: %s", err.c_str());
+            needsReinit_.store(true);
+            clawWhy = "capture error (reader restarts)";
+        } else
+            clawWhy = "cancelled or stopped while waiting for a finger";
+        return;''')
+body = sub(body, '''    if (activeOpId_.load() != opId) {
+        disarmShield();
+        return;
+    }
+    logMsg("Claw build: match capture''', '''    if (activeOpId_.load() != opId) {
+        disarmShield();
+        clawWhy = "cancelled after the capture";
+        return;
+    }
+    logMsg("Claw build: match capture''')
+body = sub(body, '''            callbacks_.onCaptureFeedback(opId, NTIDCaptureFeedback::PoorQuality);
+        return;
+    }''', '''            callbacks_.onCaptureFeedback(opId, NTIDCaptureFeedback::PoorQuality);
+        clawWhy = "capture failed (first byte)";
+        return;
+    }''')
+body = sub(body, '''        if (callbacks_.onFingerUp)
+            callbacks_.onFingerUp();
+        disarmShield();
+        return;
+    }
+
+    const uint8_t nonce''', '''        if (callbacks_.onFingerUp)
+            callbacks_.onFingerUp();
+        disarmShield();
+        clawWhy = capBody[1] == 0U ? "poor capture (second byte 0)" : "too little finger on the reader (third byte under 35)";
+        return;
+    }
+
+    const uint8_t nonce''')
+body = sub(body, '''            logMsg("identify error: %s", err.c_str());
+            needsReinit_.store(true);
+        }
+        return;''', '''            logMsg("identify error: %s", err.c_str());
+            needsReinit_.store(true);
+            clawWhy = "identify error (reader restarts)";
+        } else
+            clawWhy = "cancelled during identify";
+        return;''')
+body = sub(body, '''        disarmShield();
+        return;
+    }
+
+    bool matched = false;''', '''        disarmShield();
+        clawWhy = "cancelled after identify";
+        return;
+    }
+
+    bool matched = false;''')
+body = sub(body, '''                if (inGallery) {
+                    matched = true;''', '''                if (inGallery) {
+                    matched = true;
+                    clawWhy = "matched, result sent";''')
+body = sub(body, '''    if (!matched && callbacks_.onNoMatch)''', '''    if (!matched && idBody[0] != kGxSuccess)
+        clawWhy = "no match (reader found no enrolled finger)";
+    if (!matched && callbacks_.onNoMatch)''')
+t = t[:i] + body + t[k:]
+open(g, "w").write(t)
+print("patched match timeline", g)
