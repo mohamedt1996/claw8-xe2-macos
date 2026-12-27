@@ -743,15 +743,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let a = NSAlert()
         a.messageText = on ? "Turn on the fingerprint reader (test)?" : "Turn the fingerprint reader off?"
         a.informativeText = on
-            ? "After a restart, add a finger in System Settings > Touch ID & Password. It's for saved passwords, passkeys, apps and sudo; the lock screen still asks for your Mac password, and nothing made from your password is kept.\n\nThe reader is the one Windows Hello uses. Nothing here deletes Windows Hello's fingerprints, and they never match in macOS. The reader gets its settings for each session; if it refuses that, the settings are stored on it, and how that affects Windows Hello hasn't been tested on this Claw.\n\nThe EFI is backed up first. If macOS doesn't start: in Windows, ClawMacSetup > Safe > Apply starts without it; then turn this off here. Turning it off removes everything it added, including the fingers you add in macOS."
+            ? "After a restart, add a finger in System Settings > Touch ID & Password. It's for saved passwords, passkeys and apps; sudo in Terminal takes it only with the box below (or the Touch ID for sudo switch). The lock screen still asks for your Mac password, and nothing made from your password is kept.\n\nThe reader is the one Windows Hello uses. Nothing here deletes Windows Hello's fingerprints, and they never match in macOS. The reader gets its settings for each session; if it refuses that, the settings are stored on it, and how that affects Windows Hello hasn't been tested on this Claw.\n\nThe EFI is backed up first. If macOS doesn't start: in Windows, ClawMacSetup > Safe > Apply starts without it; then turn this off here. Turning it off removes everything it added, including the fingers you add in macOS."
             : "Removes the fingers added in macOS from the reader (only those), then the driver, its helper and Touch ID for sudo if it's on. Your password works as before. Restart afterwards."
         a.addButton(withTitle: on ? "Turn on" : "Turn off"); a.addButton(withTitle: "Cancel")
+        let sudoBox = NSButton(checkboxWithTitle: "Also use it for sudo in Terminal", target: nil, action: nil)
+        sudoBox.state = .off
+        if on && !fingerprintSudoOn() { a.accessoryView = sudoBox }
         guard a.runModal() == .alertFirstButtonReturn else { return }
+        let alsoSudo = on && a.accessoryView != nil && sudoBox.state == .on
         askPassword("Your Mac password, to install or remove the fingerprint driver") { pw in
             guard let pw = pw else { return }
             self.setBusy(true)
             DispatchQueue.global().async {
-                let rc = setFingerprint(on ? "on" : "off", password: pw, log: self.log)
+                var rc = setFingerprint(on ? "on" : "off", password: pw, log: self.log)
+                if rc == 0 && alsoSudo { rc = setFingerprint("sudo-on", password: pw, log: self.log); if rc == 0 { DispatchQueue.main.async { self.fpSudoWanted = true } } }
                 if rc == 0 { DispatchQueue.main.async { self.fpWanted = on; if !on { self.fpSudoWanted = false }; self.restartRow.isHidden = false } }
                 self.setStatus(rc == 0 ? (on ? "Restart, then add a finger in System Settings > Touch ID & Password." : "Off. Restart to unload the driver.") : "Not changed (the reason is below).",
                                rc == 0 ? .systemGreen : .systemRed)
@@ -765,7 +770,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let a = NSAlert()
         a.messageText = on ? "Use your fingerprint for sudo in Terminal?" : "Stop using the fingerprint for sudo?"
         a.informativeText = on
-            ? "sudo then accepts a finger, and your password still works. Only a sudo_local file this app made is touched; if you already have your own, nothing is changed."
+            ? "sudo then accepts a finger, and your password still works. Only a sudo_local file this app made is touched; if you already have your own, nothing is changed. While it's on, macOS may also show its fingerprint box during this app's own steps (not yet tried on the Claw)."
             : "sudo asks for your password only, as before."
         a.addButton(withTitle: on ? "Turn on" : "Turn off"); a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { return }

@@ -927,6 +927,9 @@ struct TouchLogic {
     var vx = 0.0, vy = 0.0
     var mode = Mode.idle
     var pressFirst = false   // the press came before any move: the driver pressed when the finger landed
+    var firstMove: Double?   // when the finger first moved past the slop from where it landed
+    var swipe = false        // it moved early: a scroll, whenever the driver's press comes
+    var earlyMove: Bool { firstMove.map { $0 - touchDown < TouchLogic.scrollWithin } ?? false }
     static let scrollWithin = 0.30, slop = 4.0, menuMove = 12.0, stale = 10.0
 
     mutating func feed(_ ev: TouchEv, touch: Bool, at p: CGPoint, t: Double, overOwn: Bool = false) -> [TouchAct] {
@@ -939,14 +942,16 @@ struct TouchLogic {
             if mode == .menu && (t - lastTouch > 2.0 || hypot(p.x - lastMove.x, p.y - lastMove.y) > 80) { fingerDown = false; mode = .idle }
             lastMove = p
             if !fingerDown {
-                fingerDown = true; start = p; touchDown = t; mode = .idle
+                fingerDown = true; start = p; touchDown = t; mode = .idle; firstMove = nil; swipe = false
                 return [.stopGlide, .pass]
             }
+            if firstMove == nil && hypot(p.x - start.x, p.y - start.y) > TouchLogic.slop { firstMove = t }
             if mode == .menu && hypot(p.x - start.x, p.y - start.y) > TouchLogic.menuMove {
                 mode = .menuDrag
                 return [.escape, .left(0, start), .left(1, p), .swallow, .log("touch: drag after the right click, from where the finger landed")]
             }
             if mode == .menuDrag { return [.left(1, p), .swallow] }
+            if mode == .idle && earlyMove { return [.swallow] }   // a swipe before the driver's press: the pointer stays where the finger landed
             return [.pass]
         case .rightDown:
             if fingerDown && mode == .idle { mode = .menu }
@@ -958,13 +963,14 @@ struct TouchLogic {
             if overOwn { fingerDown = true; mode = .drag; return [.pass] }
             pressFirst = false
             if !fingerDown {   // a press with no move before it: the finger has just landed, the press is held back
-                fingerDown = true; start = p; touchDown = t; lastMove = p; pressFirst = true
+                fingerDown = true; start = p; touchDown = t; lastMove = p; pressFirst = true; firstMove = nil; swipe = false
                 mode = .pending; last = p; lastT = t; vx = 0; vy = 0
                 return [.stopGlide, .swallow]
             }
-            if t - touchDown < TouchLogic.scrollWithin {
-                mode = .pending; last = p; lastT = t; vx = 0; vy = 0
-                return [.swallow]
+            // moved early (past the slop within 0.3 s of landing) is a scroll, however late the driver's press comes
+            if t - touchDown < TouchLogic.scrollWithin || earlyMove {
+                mode = .pending; last = p; lastT = t; vx = 0; vy = 0; swipe = earlyMove
+                return [.swallow] + (swipe ? [.log(String(format: "touch: moved %.2f s after landing, press at %.2f s: scroll", firstMove! - touchDown, t - touchDown))] : [])
             }
             mode = .drag
             let d = hypot(p.x - start.x, p.y - start.y)
@@ -995,7 +1001,7 @@ struct TouchLogic {
             let m = mode
             fingerDown = false; mode = .idle
             switch m {
-            case .pending: return [.replayClick, .swallow]
+            case .pending: return swipe ? [.swallow] : [.replayClick, .swallow]   // a short swipe is no tap
             case .scroll:
                 var a: [TouchAct] = [.scroll(0, 0, 4), .swallow]
                 if t - lastT < 0.08 && hypot(vx, vy) > 150 { a.insert(.glide(vx, vy), at: 1) }
@@ -1040,6 +1046,13 @@ func touchSelfTest() -> Int32 {
         (.leftDown, 0.13, 100, 130), (.leftDragged, 0.15, 100, 160), (.leftDragged, 0.17, 100, 200), (.leftUp, 0.18, 100, 200)]) {
         $0.contains("scroll1") && $0.contains("scrollDown") && $0.contains("scroll4") && $0.contains("glide") && !$0.contains("click") }
     // silent hold: one event when the finger lands, nothing for 0.4 s, then it moves
+    // his slow swipe in Safari (Dec 27): moved 38 pt before the driver's press came 0.31 s after landing
+    check("slow swipe with a late press scrolls", [(.moved, 0, 100, 100), (.moved, 0.10, 100, 112), (.moved, 0.20, 100, 125), (.moved, 0.28, 100, 138),
+        (.leftDown, 0.31, 100, 138), (.leftDragged, 0.35, 100, 160), (.leftDragged, 0.40, 100, 190), (.leftUp, 0.5, 100, 190)]) {
+        $0.contains("scroll1") && $0.contains("scrollDown") && !$0.contains("passAt 100,100") && !$0.contains("click") && !$0.contains("press") }
+    check("short slow swipe, lifted at once after the press, doesn't click", [(.moved, 0, 100, 100), (.moved, 0.12, 100, 115), (.moved, 0.25, 100, 138),
+        (.leftDown, 0.31, 100, 138), (.leftUp, 0.33, 100, 138)]) { !$0.contains("click") && !$0.contains("passAt 100,100") }
+    check("a still finger lifted at once still clicks", [(.moved, 0, 100, 100), (.leftDown, 0.1, 100, 101), (.leftUp, 0.15, 100, 101)]) { $0.contains("click") }
     check("silent hold then move drags from where it landed", [(.moved, 0, 300, 300), (.moved, 0.40, 300, 320), (.moved, 0.42, 300, 340),
         (.leftDown, 0.47, 300, 340), (.leftDragged, 0.50, 300, 380), (.leftUp, 0.60, 300, 380)]) {
         $0.contains("passAt 300,300") && !$0.contains("scroll1") }
@@ -1370,9 +1383,10 @@ final class GuideButton {
 }
 let guideButton = GuideButton()
 
-/// M1 and M2, the back buttons. Nobody knows yet what (if anything) they send to macOS without a mapping written
-/// inside the controller, so this learns it: "Set up M1 and M2" waits for a press of each and keeps whatever HID input
-/// arrives from the controller (page and usage), and nothing is written to the controller. Then a double press of M1
+/// M1 and M2, the back buttons. They send nothing until the controller has a mapping for them, so "Set up M1 and M2"
+/// first (on his press, after saying so) writes one into the controller's working memory with clawpad (F23 and
+/// Insert, no SYNC_TO_ROM: a power-off restores MSI's), then waits for a press of each and keeps what arrives: a HID
+/// input, or a report on the controller's keyboard interface that ClawPad.kext passes on. Then a double press of M1
 /// switches between mouse and gamepad, and one press of M2 shows or hides the keyboard, in either controller mode.
 final class BackButtons {
     struct Key: Equatable { let page: UInt32; let usage: UInt32
@@ -1387,6 +1401,7 @@ final class BackButtons {
     private var logged = Set<String>()
     // the stick and trigger axes and the face buttons the pad already has never count as M1 or M2
     static func ordinary(_ k: Key) -> Bool {
+        if k.page == 0xFFA0 { return true }   // the configuration channel's answers (the lights, the mode): never a button
         if k.page == UInt32(kHIDPage_GenericDesktop) && (0x30...0x39).contains(Int(k.usage)) { return true }
         if k.page == UInt32(kHIDPage_Button) && k.usage <= 11 { return true }
         return false
@@ -1408,6 +1423,45 @@ final class BackButtons {
         let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
         clawLog(String(format: "back buttons: watching (HID open 0x%08x), M1 %@, M2 %@", r, m1?.text ?? "not set", m2?.text ?? "not set"))
         manager = m
+        watchAux()
+    }
+    // The controller's keyboard interface (where M1 and M2 arrive once mapped) is held by ClawPad.kext's ClawPadAux,
+    // which publishes each new report as ClawPadAuxReport: a report with a key in it is a press, an empty one a release.
+    private var auxPort: IONotificationPortRef?
+    private var auxIter: io_iterator_t = 0
+    private var auxNotes: [io_object_t] = []
+    private var auxDown: Key?
+    private func watchAux() {
+        guard auxPort == nil, let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
+        IONotificationPortSetDispatchQueue(port, DispatchQueue.main)
+        auxPort = port
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, IOServiceMatching("ClawPadAux"), { ctx, it in
+            Unmanaged<BackButtons>.fromOpaque(ctx!).takeUnretainedValue().attachAux(it)
+        }, me, &auxIter)
+        attachAux(auxIter)
+    }
+    private func attachAux(_ it: io_iterator_t) {
+        while case let s = IOIteratorNext(it), s != 0 {
+            var n: io_object_t = 0
+            IOServiceAddInterestNotification(auxPort, s, kIOGeneralInterest, { ctx, svc, _, _ in
+                Unmanaged<BackButtons>.fromOpaque(ctx!).takeUnretainedValue().auxReport(svc)
+            }, Unmanaged.passUnretained(self).toOpaque(), &n)
+            if n != 0 { auxNotes.append(n) }
+            clawLog("back buttons: listening to the controller's keyboard interface")
+            IOObjectRelease(s)
+        }
+    }
+    private func auxReport(_ svc: io_service_t) {
+        guard let d = IORegistryEntryCreateCFProperty(svc, "ClawPadAuxReport" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Data else { return }
+        let b = [UInt8](d)
+        // a report with only zeros after its first byte (an ID or modifiers) holds no key: a release
+        let pressed = b.dropFirst().contains { $0 != 0 }
+        if !pressed { if let k = auxDown { auxDown = nil; edge(k, false) }; return }
+        var h: UInt32 = 2166136261; for x in b { h = (h ^ UInt32(x)) &* 16777619 }   // the report's own pattern names the key
+        let k = Key(page: 0xC1A0, usage: h & 0xFFFFFF)
+        if let p = auxDown, p != k { edge(p, false) }
+        if auxDown != k { auxDown = k; if logged.count < 40, logged.insert("aux " + b.map { String(format: "%02x", $0) }.joined()).inserted { clawLog("back buttons: keyboard interface report " + b.map { String(format: "%02x", $0) }.joined()) }; edge(k, true) }
     }
     func edge(_ k: Key, _ down: Bool) {
         if down, logged.count < 40, logged.insert(k.text).inserted { clawLog("back buttons: input \(k.text)") }   // for the USB report
@@ -1521,7 +1575,7 @@ let gameOverlay = GameOverlay()
 // MARK: front and back buttons
 /// The buttons that can be given actions: View and the MSI button (left), Menu and the quick-settings button (right),
 /// M1 and M2 (back). Each has a press, a double press and a hold, set apart for mouse mode and gamepad mode. Nothing is
-/// written to the controller; the actions run here, and in gamepad mode games still see View, Menu and the MSI button
+/// written to the controller here (only "Set up M1 and M2" does, in its working memory); the actions run here, and in gamepad mode games still see View, Menu and the MSI button
 /// as their own buttons (this app only listens, it can't take a press away from a game).
 enum ClawButton: String, CaseIterable { case view, msi, menu, qs, m1, m2
     var title: String {
@@ -1768,8 +1822,15 @@ final class TouchScroll {
         guard NSApp != nil else { return false }
         let h = NSScreen.screens.first?.frame.height ?? 0
         let q = NSPoint(x: p.x, y: h - p.y)
-        return NSApp.windows.contains { $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(q) }
+        // only a window of ours that can be seen and pressed: not the menu bar item's, not a faded or click-through one
+        let w = NSApp.windows.first { $0.isVisible && !$0.ignoresMouseEvents && $0.alphaValue > 0.05 && $0.frame.contains(q)
+            && !String(describing: type(of: $0)).contains("StatusBar") && $0.frame.width > 2 && $0.frame.height > 2 }
+        if let w = w, ownLogged.insert(String(describing: type(of: w)) + w.title).inserted {
+            clawLog("touch scroll: press over our own window \(type(of: w)) \"\(w.title)\" \(Int(w.frame.width))x\(Int(w.frame.height)): passed as it is")
+        }
+        return w != nil
     }
+    private var ownLogged = Set<String>()
 
     func handle(_ type: CGEventType, _ e: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -1947,8 +2008,15 @@ final class App: NSObject, NSApplicationDelegate {
     var gestItem: NSMenuItem!
     @objc func toggleGestures() { touchGestures.enabled.toggle(); gestItem.state = touchGestures.enabled ? .on : .off; clawLog("touch gestures: \(touchGestures.enabled ? "on" : "off")") }
     @objc func learnBackButtons() {
+        let q = NSAlert(); q.messageText = "Set up M1 and M2?"
+        q.informativeText = "M1 and M2 send nothing until the controller has a setting for them. Setting them up writes that setting into the controller's working memory, as MSI Center and Linux do: M1 becomes F23 and M2 Insert, which only this app receives. Nothing is saved on the controller: a full power-off (hold the power button 10 seconds) gives MSI's own setting back. Then press M1 and M2 when asked."
+        q.addButton(withTitle: "Set up"); q.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard q.runModal() == .alertFirstButtonReturn else { return }
+        let r = runClawpad(["mkeys", "set"])
+        if !r.ok { alert("M1 and M2", "The controller didn't take the setting (\(r.message)). Nothing else was changed."); return }
         let a = NSAlert(); a.messageText = "Press M1 (left back button) now"
-        a.informativeText = "Waiting 10 seconds. Nothing is written to the controller."
+        a.informativeText = "Waiting 10 seconds."
         a.addButton(withTitle: "Cancel")
         var got: [BackButtons.Key] = []
         func finish(_ text: String) { NSApp.abortModal(); a.window.orderOut(nil); alert("M1 and M2", text) }
@@ -1967,7 +2035,7 @@ final class App: NSObject, NSApplicationDelegate {
                 guard got.count < (name == "M1" ? 1 : 2), backButtons.learning != nil else { return }
                 backButtons.learning = nil
                 clawLog("back buttons: nothing from \(name) in 10 s")
-                finish("macOS received nothing from \(name). It probably needs a mapping set inside the controller first, which isn't done without your OK. Nothing was changed.")
+                finish("Nothing arrived from \(name) after the controller got its setting. The setting stays in its working memory until the next full power-off; the report says more.")
             }
         }
         waitFor("M1")

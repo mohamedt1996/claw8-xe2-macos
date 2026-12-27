@@ -409,7 +409,7 @@ mount_clawmac() {
 	fi
 	[ -n "$mp" ] && is_mnt "$mp" && C=$mp
 }
-limit() { "$@" & local p=$!; ( sleep "${CLAW_LIMIT:-240}"; kill $p 2>/dev/null ) & local k=$!; wait $p; kill $k 2>/dev/null; }   # no step may hang the job
+limit() { "$@" & local p=$!; ( sleep "${CLAW_LIMIT:-420}"; kill $p 2>/dev/null ) & local k=$!; wait $p; kill $k 2>/dev/null; }   # no step may hang the job
 i=0; until mount_clawmac || [ $i -ge 36 ]; do sleep 5; i=$((i + 1)); done
 for pass in 1 2; do
 	if [ $pass = 1 ]; then
@@ -424,6 +424,7 @@ for pass in 1 2; do
 		tr -d '\r' < "$S" > "/tmp/claw-$f-report.sh" && limit env CLAW_REPORT_DIR="$R" sh "/tmp/claw-$f-report.sh" > /dev/null 2>&1
 	done
 	date > "$R/saved-at.txt"
+	L=/var/log/ntidd.log; if [ -f $L ] && [ "$(stat -f %z $L 2>/dev/null || echo 0)" -gt 1048576 ]; then tail -c 262144 $L > $L.tmp && cat $L.tmp > $L; rm -f $L.tmp; fi
 	if [ $pass = 1 ] && { [ -n "${CLAW_LADDER_STEP:-}" ] || sysctl -n kern.bootargs | grep -q 'clawladder='; }; then
 		G="$C/claw-gfx/claw-wujie-gfx.sh"; [ -n "$C" ] && [ -f "$G" ] || G=$D/claw-wujie-gfx.sh
 		tr -d '\r' < "$G" > /tmp/claw-ladder.sh
@@ -722,6 +723,15 @@ apply_update() {   # <ClawMac-update folder>
 	[ -d "$P/x/ClawKeyboard.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawKeyboard.app"; cp -R "$P/x/ClawKeyboard.app" "$CLAWMAC_ROOT/claw-gfx/"; }
 	[ -d "$P/x/ClawUpdate.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawUpdate.app"; cp -R "$P/x/ClawUpdate.app" "$CLAWMAC_ROOT/claw-gfx/"; }
 	[ -d "$P/x/fingerprint" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/fingerprint"; cp -R "$P/x/fingerprint" "$CLAWMAC_ROOT/claw-gfx/"; }
+	# with the fingerprint on: the new daemon settings (its log) and the new ntidd, ntidd restarted
+	if [ -z "${CLAW_EFI_DIR:-}" ] && [ -f "$FP_STAMP" ] && [ -f "$(FP_SRC)/$FP_LABEL.plist" ] && [ -f "$(FP_SRC)/ntidd" ]; then
+		launchctl bootout system/$FP_LABEL 2>/dev/null || true
+		install -o root -g wheel -m 0755 "$(FP_SRC)/ntidd" /usr/local/libexec/ntidd
+		install -o root -g wheel -m 0644 "$(FP_SRC)/$FP_LABEL.plist" /Library/LaunchDaemons/$FP_LABEL.plist
+		touch /var/log/ntidd.log; chmod 600 /var/log/ntidd.log
+		launchctl bootstrap system /Library/LaunchDaemons/$FP_LABEL.plist 2>/dev/null || true
+		ok "fingerprint daemon refreshed (it now keeps a log for the report)"
+	fi
 	while IFS='|' read -r src dst; do
 		[ -f "$L/$src" ] && cp "$L/$src" "$CLAWMAC_ROOT/$dst"
 	done <<<"$UPD_STARTERS"
@@ -873,8 +883,14 @@ screen2() {   # on|off|status|check
 	check)
 		sysctl -n kern.bootargs 2>/dev/null | grep -q 'clawscreen2=1' || [ -n "${CLAW_SCREEN2_CHECK:-}" ] || { efi_unmount; return 0; }
 		h=$(ladder_health)
+		# kept only with a second screen connected: with none it does nothing useful and has been on in starts without sound
+		local nd; nd=${CLAW_SCREEN2_DISPLAYS:-$(system_profiler SPDisplaysDataType 2>/dev/null | grep -c 'Resolution:')}
+		if [ "${h%% *}" = healthy ] && [ "${nd:-0}" -lt 2 ]; then
+			modes_set screen2 ""; set_mode accel >/dev/null; ladder_note "USB-C screen trial: $h, but no second screen connected ($nd screen); turned off from the next start"
+			efi_unmount; return 0
+		fi
 		if [ "${h%% *}" = healthy ]; then
-			modes_set screen2 on; set_mode accel >/dev/null; ladder_note "USB-C screen trial: $h; kept"
+			modes_set screen2 on; set_mode accel >/dev/null; ladder_note "USB-C screen trial: $h, $nd screens; kept"
 			efi_unmount; return 0
 		fi
 		modes_set screen2 ""; set_mode accel >/dev/null; ladder_note "USB-C screen trial: $h; turned off, restarting"
@@ -893,7 +909,7 @@ screen2() {   # on|off|status|check
 	else perl -ni -e 'print unless /^screen2=/' "$f"; fi
 	set_mode accel >/dev/null
 	ok "USB-C screen $want; boot-args now: $($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")"
-	[ $want = on ] && echo "Restart. About 3 minutes after the start the Claw checks the desktop: if it isn't steady, it turns this off and restarts by itself."
+	[ $want = on ] && echo "Connect the USB-C screen, then restart. About 3 minutes after the start the Claw checks the desktop: if it isn't steady, it turns this off and restarts by itself; with no second screen connected it turns this off from the next start."
 	efi_unmount
 }
 # Boot messages: "off" takes -v (the scrolling text at start) and itlwm_log=1 out of the boot-args, "on" puts -v back.
@@ -1126,12 +1142,14 @@ reports_zip() {   # <folder>: both reports made now, with the saved ones from CL
 	local dest=$1 W n u full host f sn uuid mlb rom z
 	[ -d "$dest" ] || die "no folder $dest"
 	W=$(mktemp -d /tmp/claw-report.XXXXXX); n=ClawMac-report-$(date +%Y%m%d-%H%M); mkdir -p "$W/$n"
+	echo "  making the USB and graphics reports together (up to 7 minutes)"
 	for f in usb graphics; do
 		[ -f "$HERE/../$f-report.command" ] || continue
 		tr -d '\r' < "$HERE/../$f-report.command" > "$W/$f.sh"
-		echo "  making the $f report (up to 4 minutes)"
-		CLAW_REPORT_DIR="$W/$n" tmo 240 sh "$W/$f.sh" > /dev/null 2>&1
+		( CLAW_REPORT_DIR="$W/$n" CLAW_CLAWMAC="$CLAWMAC_ROOT" tmo 420 sh "$W/$f.sh" > /dev/null 2>&1 ) &
 	done
+	wait
+	grep -q '^== report complete' "$W/$n/graphics-report.txt" 2>/dev/null || echo "== report cut short here (it ran out of time)" >> "$W/$n/graphics-report.txt"
 	for f in "$CLAWMAC_ROOT"/reports/*.txt; do [ -f "$f" ] && cp "$f" "$W/$n/saved-$(basename "$f")"; done
 	# what identifies him or this Claw: serial, UUIDs, MLB, ROM, his names, the Mac's name, addresses, device names
 	u=$(stat -f %Su /dev/console 2>/dev/null); full=$(id -F "$u" 2>/dev/null); host=$(scutil --get ComputerName 2>/dev/null)
@@ -1230,6 +1248,7 @@ fingerprint() {   # on|off|sudo-on|sudo-off|status
 		install -o root -g wheel -m 0755 "$(FP_SRC)/ntidd" /usr/local/libexec/ntidd
 		install -o root -g wheel -m 0755 "$(FP_SRC)/ntidctl" /usr/local/bin/ntidctl
 		install -o root -g wheel -m 0644 "$(FP_SRC)/$FP_LABEL.plist" /Library/LaunchDaemons/$FP_LABEL.plist
+		touch /var/log/ntidd.log; chmod 600 /var/log/ntidd.log
 		xattr -c /usr/local/libexec/ntidd /usr/local/bin/ntidctl /Library/LaunchDaemons/$FP_LABEL.plist 2>/dev/null || true
 		launchctl bootstrap system /Library/LaunchDaemons/$FP_LABEL.plist 2>/dev/null || true
 		mkdir -p "$(dirname $FP_STAMP)"; touch $FP_STAMP

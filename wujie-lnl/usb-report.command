@@ -23,7 +23,8 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	echo "-- driver state (IntelBluetoothFirmware writes IBT-* and FirmwareLoaded on the USB device 8087:0037)"
 	ioreg -lw0 2>/dev/null | grep -E '"IBT-|"FirmwareLoaded"|"CNV|"ImgType|"SbeType|IntelBluetoothFirmware[ <]' | cut -c1-200 | head -40
 	ioreg -lw0 -r -c IOBluetoothHostControllerUSBTransport 2>/dev/null | grep -E '^\+-o|"Controller|"VendorID|"ProductID|"FirmwareVersion|"HCI' | cut -c1-160 | head -20
-	system_profiler SPBluetoothDataType 2>/dev/null | head -25
+	# paired devices are listed by their names (often a person's name): the name lines go, their details stay
+	system_profiler SPBluetoothDataType 2>/dev/null | awk '/^ *(Connected|Not Connected|Paired|Devices[^:]*):$/ {d=1; print; next} d && /^ {10}[^ ].*:$/ {print "          <device>:"; next} {print}' | head -30
 	echo "-- bluetoothd crash reports"; ls -t /Library/Logs/DiagnosticReports/bluetoothd* /Library/Logs/DiagnosticReports/Retired/bluetoothd* 2>/dev/null | head -5
 	for f in $(ls -t /Library/Logs/DiagnosticReports/bluetoothd*.ips 2>/dev/null | head -2); do
 		j=$(tr -d '\n' < "$f"); echo "$j" | grep -o '"exception" *: *{[^}]*}' | head -1; echo "$j" | grep -o '"symbol" *: *"[^"]*"' | head -15 | sed 's/"symbol" *: *//' | tr '\n' ' '; echo; done
@@ -41,6 +42,7 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	echo "-- mode as the controller reports it (clawpad)"
 	if [ -x /usr/local/bin/clawpad ]; then /usr/local/bin/clawpad 2>&1 & p=$!; ( sleep 10; kill $p 2>/dev/null ) & k=$!; wait $p; echo "(exit $?)"; kill $k 2>/dev/null
 	else echo "clawpad not installed"; fi
+	echo "-- M keys (function and mapping)"; [ -x /usr/local/bin/clawpad ] && tmo 10 /usr/local/bin/clawpad mkeys 2>&1 | head -3
 	echo "-- controller driver (clawpad status: reads, input packets, last packet, pointer mode)"
 	[ -x /usr/local/bin/clawpad ] && /usr/local/bin/clawpad status 2>&1 | head -30
 	echo "-- interface 2 (ClawPadAux: its descriptors and packets)"
@@ -48,8 +50,12 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	echo "-- MSI WMI (ClawCharge: charge limit, the firmware's fan tables, temperatures and fan speeds; nothing here writes)"
 	ioreg -lw0 -r -c ClawCharge 2>/dev/null | grep -E '"Claw(Charge|Fan|CPU)' | cut -c1-400
 	[ -x /usr/local/bin/clawpower ] && /usr/local/bin/clawpower status 2>&1 | grep -E '^(fan|cpu_temp|charge)' | head -20
-	echo "-- fingerprint (test): reader settings for the session or stored on it, last lines"
-	[ -f /var/log/ntidd.log ] && grep -E "Claw build|goodixmoc" /var/log/ntidd.log | tail -8
+	echo "-- fingerprint (test): switch, ntidd, Touch ID for sudo, the driver's last lines (names left out)"
+	[ -f /usr/local/share/claw/fingerprint-on ] && echo "fingerprint switch: on" || echo "fingerprint switch: off"
+	pgrep -l ntidd 2>/dev/null | head -2; [ -x /usr/local/bin/ntidctl ] && tmo 10 /usr/local/bin/ntidctl status 2>&1 | head -20
+	if [ -f /etc/pam.d/sudo_local ]; then echo "sudo_local: $(grep -c . /etc/pam.d/sudo_local) lines, ours: $([ -f /usr/local/share/claw/fingerprint-sudo-local ] && echo yes || echo no)"; grep -v '^#' /etc/pam.d/sudo_local | grep pam_; else echo "sudo_local: none (Touch ID for sudo off)"; fi
+	for l in /var/log/ntidd.log /var/log/ntidd.err; do [ -f "$l" ] && { echo "-- $l"; tail -40 "$l" | sed -E 's/(name|label|user)[=:] *[^ ,]+/\1=<left out>/Ig'; }; done
+	log show --last boot --style compact --predicate 'process == "ntidd" OR senderImagePath CONTAINS[c] "NativeTouchID" OR process == "biometrickitd" OR (process == "coreauthd" AND messageType IN {16, 17})' 2>/dev/null | grep -i -E 'match|grant|enrol|acm|keybag|gallery|template|cred|error|fail|session|stored|flash|timeout' | tail -40
 	echo "-- ClawKeyboard log (menu choices, clawpad answers, controller as mouse)"
 	for f in /Users/*/Library/Logs/ClawKeyboard.log; do [ -f "$f" ] && tail -40 "$f"; done
 	echo "-- kernel log this start (ClawPad, USB HID drivers)"
@@ -62,10 +68,18 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	kx 'AppleALC|SimpleHDA|AppleHDA|VoodooHDA'
 	ioreg -lw0 -r -n HDEF 2>/dev/null | grep -E '"layout-id"|"alc-layout-id"|"IOName"' | head -5
 	system_profiler SPAudioDataType 2>/dev/null | head -30
+	echo "-- HDA: controller, codecs found (a missing codec means no sound), audio engines"
+	ioreg -lw0 -r -c AppleHDAController 2>/dev/null | grep -E '^\+-o|"IOName"|CodecAddress|"IOHDACodec|"State' | head -12
+	ioreg -lw0 -r -c IOHDACodecDevice 2>/dev/null | grep -E '^\+-o|"IOHDACodecVendorID"|"IOHDACodecAddress"|"IOHDACodecRevisionID"' | head -12 || true
+	ioreg -lw0 -c IOAudioEngine 2>/dev/null | grep -E '^\+-o|"IOAudioEngineDescription"' | head -8
+	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "AppleHDA" OR senderImagePath CONTAINS[c] "AppleALC" OR senderImagePath CONTAINS[c] "SimpleHDA" OR eventMessage CONTAINS[c] "HDEF" OR eventMessage CONTAINS[c] "codec"' 2>/dev/null | tail -40
 	echo; echo "== Wi-Fi (no network names)"
 	kx 'itlwm|Airport'
 	system_profiler SPAirPortDataType -detailLevel mini 2>/dev/null | grep -E 'Card Type|Firmware Version|Status:|Supported PHY|Country Code|MAC Address' | sed 's/\(MAC Address: *\).*/\1(hidden)/' | head -10
 	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "Airport" AND messageType IN {16, 17}' 2>/dev/null | tail -20
+	echo "-- AirDrop: awdl0, the driver's AWDL lines, sharingd's errors"
+	ifconfig awdl0 2>/dev/null | grep -E 'flags|status|inet6' | sed -E 's/([0-9a-f]{2}:){5}[0-9a-f]{2}/<address>/g' | head -4; [ -z "$(ifconfig awdl0 2>/dev/null)" ] && echo "no awdl0 interface"
+	log show --last boot --style compact --predicate '(senderImagePath CONTAINS[c] "Airport" AND eventMessage CONTAINS[c] "awdl") OR (process == "sharingd" AND messageType IN {16, 17})' 2>/dev/null | tail -30
 	echo; echo "== touch (VoodooI2C)"
 	kx 'VoodooI2C|VoodooInput'
 	ioreg -lw0 -r -c VoodooI2CHIDDevice 2>/dev/null | grep -E '^\+-o|"IOName"|"VendorID"|"ProductID"' | head -10

@@ -183,6 +183,12 @@ jobs:
           [ "$(CLAWPAD_DRY=0230 clawpad/build/clawpad light rainbow | wc -l | tr -d ' ')" = 4 ]
           CLAWPAD_DRY=0230 clawpad/build/clawpad light breathe rings=00FF00 | cut -c1-28 | grep -q '^0f00003c2101026e240002' || { echo "::error::second breathe frame not at 0x026e"; exit 1; }
           [ "$(CLAWPAD_DRY=0211 clawpad/build/clawpad light off | cut -c13-16)" = 01fa ] || { echo "::error::old firmware address"; exit 1; }
+          # M keys: M1 = F23 at 0x00bb, M2 = Insert at 0x0164 on firmware 2.30 (hid-msi), and never SYNC_TO_ROM (0x22)
+          mk=$(CLAWPAD_DRY=0230 clawpad/build/clawpad mkeys set); echo "$mk"
+          [ "$(echo "$mk" | sed -n 1p | cut -c1-32)" = 0f00003c210100bb0704009cffffffff ] || { echo "::error::M1 mapping report"; exit 1; }
+          [ "$(echo "$mk" | sed -n 2p | cut -c1-32)" = 0f00003c210101640704007affffffff ] || { echo "::error::M2 mapping report"; exit 1; }
+          if echo "$mk" | grep -qE '^.{8}22'; then echo "::error::SYNC_TO_ROM sent"; exit 1; fi
+          [ "$(CLAWPAD_DRY=0150 clawpad/build/clawpad mkeys set | sed -n 1p | cut -c13-16)" = 007a ] || { echo "::error::old M1 address"; exit 1; }
           clawpad/build/clawpad status || true   # no controller on the runner: says ClawPad is not running
           nm clawpad/build/ClawPad.kext/Contents/MacOS/ClawPad | grep -q 'ClawPad11pointerTick' || { echo "::error::pointer mode missing"; exit 1; }
       - name: Probe Apple's images (recovery the tool downloads; full installers in Apple's catalog)
@@ -717,7 +723,12 @@ jobs:
             bash "$D/claw-gfx/claw-wujie-gfx.sh" screen2 check
           chk test -z "$(sed -n 's/^screen2=//p' "$M")"; chk test "$(ba "$D")" = "$ba0"
           echo | "$A" --cli-screen2 on > /dev/null
-          sudo env CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_SCREEN2_CHECK=1 CLAW_LADDER_HEALTH=healthy CLAW_NO_REBOOT=1 CLAW_LADDER_LOG="$T/s2.log" \
+          # healthy but no second screen connected: off from the next start
+          sudo env CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_SCREEN2_CHECK=1 CLAW_LADDER_HEALTH=healthy CLAW_SCREEN2_DISPLAYS=1 CLAW_NO_REBOOT=1 CLAW_LADDER_LOG="$T/s2.log" \
+            bash "$D/claw-gfx/claw-wujie-gfx.sh" screen2 check
+          chk test -z "$(sed -n 's/^screen2=//p' "$M")"; chk test "$(ba "$D")" = "$ba0"; chk grep -q "no second screen" "$T/s2.log"
+          echo | "$A" --cli-screen2 on > /dev/null
+          sudo env CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_SCREEN2_CHECK=1 CLAW_LADDER_HEALTH=healthy CLAW_SCREEN2_DISPLAYS=2 CLAW_NO_REBOOT=1 CLAW_LADDER_LOG="$T/s2.log" \
             bash "$D/claw-gfx/claw-wujie-gfx.sh" screen2 check
           chk test "$(sed -n 's/^screen2=//p' "$M" | tr -d '\r')" = on
           case " $(ba "$D") " in *" clawscreen2=1 "*) echo "::error::marker kept after a healthy trial"; exit 1;; esac

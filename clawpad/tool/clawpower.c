@@ -369,6 +369,15 @@ static int selftest(void) {
         CHECK(claw_fan_check(t, fac, fac, fl) == 0, "the firmware's own curve passes");
         const uint8_t badt[6] = { 45, 55, 55, 75, 85, 95 };
         CHECK(claw_fan_sane(t, fac) && !claw_fan_sane(badt, fac), "firmware tables checked before they are kept");
+        // the Claw 8 AI+'s own tables (his report, Dec 27): the first point at 0 C
+        const uint8_t ct[6] = { 0, 50, 60, 70, 80, 88 }, cs[6] = { 0, 40, 49, 58, 67, 75 }, low1[6] = { 0, 10, 60, 70, 80, 88 };
+        CHECK(claw_fan_sane(ct, cs), "the Claw's own tables (first point 0 C) are kept");
+        CHECK(!claw_fan_sane(low1, cs), "only the first point may be under 20 C");
+        CHECK(claw_fan_check(ct, cs, cs, fl) == 6, "the Claw's own curve needs 100 % at its top point (88 C) as a custom curve");
+        const uint8_t cmine[6] = { 0, 40, 49, 58, 67, 100 }, cquiet[6] = { 0, 20, 30, 40, 50, 100 };
+        CHECK(claw_fan_check(ct, cs, cmine, fl) == 0 && fl[0] == 0 && fl[1] == 0 && fl[2] == 0 && fl[3] == 33 && fl[4] == 66 && fl[5] == 75,
+              "his tables: the firmware's speeds with 100 % at 88 C pass; floor 0, 0, 0, 33, 66, 75");
+        CHECK(claw_fan_check(ct, cs, cquiet, fl) == 5, "his tables: under the floor at 80 C is refused");
     }
     return fails ? 1 : 0;
 }

@@ -296,6 +296,52 @@ static int light(int argc, char **argv, IOHIDDeviceRef d, int version)
 	return 0;
 }
 
+// M1 and M2 (the back buttons): in every mode they send nothing until the controller has a mapping for them. Like
+// Linux hid-msi (claw_mkey_store) and Handheld Daemon, this writes one, WRITE_PROFILE_DATA 0x21 of profile 1 at
+// hid-msi's button_mapping_addr (0x007a/0x011f, firmware 1.66+, 2.17+ and 3.x: 0x00bb/0x0164) with "07 04 00" and five
+// key codes, but never SYNC_TO_ROM: working memory only, so a full power-off gives MSI's own mapping back. M1 becomes
+// F23 and M2 Insert (hid-msi's codes 0x9c and 0x7a): keys macOS never gets: they come on the controller's keyboard interface,
+// which ClawPad.kext holds, so they reach ClawKeyboard only (the Buttons page) and never type anything in macOS.
+static void mkey_report(uint8_t out[64], uint16_t addr, const uint8_t codes[5])
+{
+	memset(out, 0, 64);
+	const uint8_t head[] = {0x0f, 0x00, 0x00, 0x3c, 0x21, 0x01, (uint8_t)(addr >> 8), (uint8_t)addr, 0x07, 0x04, 0x00};
+	memcpy(out, head, sizeof(head));
+	memcpy(out + sizeof(head), codes, 5);
+}
+
+static int mkeys(int argc, char **argv, IOHIDDeviceRef d, int version)
+{
+	int major = version >> 8, minor = version & 0xff;
+	int newer = (major == 1 && minor >= 0x66) || (major == 2 && minor >= 0x17) || major >= 3;
+	int older = major == 1 && minor < 0x66;
+	const char *fn = g_mkeys == 0 ? "macro" : g_mkeys == 1 ? "disabled" : g_mkeys == 2 ? "combination" : "unknown";
+	if (argc < 3 || strcmp(argv[2], "set")) {
+		printf("M keys: function %s (%d), mapping %s (firmware %x.%02x)\n", d ? fn : "not read", g_mkeys,
+		       newer || older ? "can be set" : "not known for this firmware", major, minor);
+		return 0;
+	}
+	if (!newer && !older) { fprintf(stderr, "clawpad: M-key mapping isn't known for firmware %x.%02x: nothing sent\n", major, minor); return 1; }
+	const uint16_t addr[2] = {newer ? 0x00bb : 0x007a, newer ? 0x0164 : 0x011f};
+	const uint8_t codes[2][5] = {{0x9c, 0xff, 0xff, 0xff, 0xff}, {0x7a, 0xff, 0xff, 0xff, 0xff}};
+	io_service_t svc = d || getenv("CLAWPAD_DRY") ? 0 : IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("ClawPad"));
+	if (!d && !svc && !getenv("CLAWPAD_DRY")) { fprintf(stderr, "clawpad: no way to reach the controller\n"); fputs(g_why, stderr); return 1; }
+	for (int k = 0; k < 2; k++) {
+		uint8_t out[64];
+		mkey_report(out, addr[k], codes[k]);
+		if (getenv("CLAWPAD_DRY")) { for (int i = 0; i < 64; i++) printf("%02x", out[i]); printf("\n"); continue; }
+		IOReturn r;
+		if (d) r = IOHIDDeviceSetReport(d, kIOHIDReportTypeOutput, 0x0f, out, sizeof(out));
+		else { CFDataRef data = CFDataCreate(NULL, out, sizeof(out)); r = IORegistryEntrySetCFProperty(svc, CFSTR("ClawPadLight"), data); CFRelease(data); }
+		if (r != kIOReturnSuccess) { fprintf(stderr, "clawpad: M%d mapping not sent (0x%08x)\n", k + 1, r); if (svc) IOObjectRelease(svc); return 1; }
+		CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.03, false);
+	}
+	if (svc) IOObjectRelease(svc);
+	printf("M keys: M1 = F23, M2 = Insert, in the controller's working memory (not saved; a power-off restores MSI's), address 0x%04x/0x%04x, function %s\n",
+	       addr[0], addr[1], d ? fn : "not read");
+	return 0;
+}
+
 // pointer mode in ClawPad.kext: the sticks move the pointer as a mouse (left stick, A click, B right click, X middle,
 // right stick scrolls); kept for the rest of the boot, also when the controller reconnects
 static int pointer(int on)
@@ -358,15 +404,18 @@ int main(int argc, char **argv)
 	else if (!strcmp(arg, "desktop")) want = MODE_DESKTOP;
 	else if (!strcmp(arg, "toggle")) want = 0;
 	else if (!strcmp(arg, "light")) want = -2;
+	else if (!strcmp(arg, "mkeys")) want = -3;
 	else if (!strcmp(arg, "pointer") && argc > 2 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) return pointer(!strcmp(argv[2], "on"));
 	else if (!strcmp(arg, "status")) return status();
 	else if (*arg) {
-		fprintf(stderr, "usage: clawpad [xinput|dinput|desktop|toggle] | clawpad light <effect> [...] | clawpad pointer on|off | clawpad status\n");
+		fprintf(stderr, "usage: clawpad [xinput|dinput|desktop|toggle] | clawpad light <effect> [...] | clawpad mkeys [set] | clawpad pointer on|off | clawpad status\n");
 		return 2;
 	}
 
 	if (want == -2 && getenv("CLAWPAD_DRY"))
 		return light(argc, argv, NULL, (int)strtol(getenv("CLAWPAD_DRY"), NULL, 16));
+	if (want == -3 && getenv("CLAWPAD_DRY"))
+		return mkeys(argc, argv, NULL, (int)strtol(getenv("CLAWPAD_DRY"), NULL, 16));
 	IOHIDManagerRef m = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
 	int vid = MSI_VID;
 	CFNumberRef v = CFNumberCreate(NULL, kCFNumberIntType, &vid);
@@ -378,7 +427,7 @@ int main(int argc, char **argv)
 	IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
 	IOHIDManagerOpen(m, kIOHIDOptionsTypeNone);   // per-device opens below say what failed
 	IOHIDDeviceRef d = find_config(m);
-	if (want == -2) {   // lights: the configuration channel, or a silent but writable one, or ClawPad.kext
+	if (want == -2 || want == -3) {   // lights and M keys: the configuration channel, or a silent but writable one, or ClawPad.kext
 		IOHIDDeviceRef ld = d ? d : g_silent;
 		int version = ld ? prop_int(ld, CFSTR(kIOHIDVersionNumberKey)) : 0;
 		if (!ld) {   // the kext's USB device knows the firmware version too
@@ -392,7 +441,7 @@ int main(int argc, char **argv)
 			}
 		}
 		if (!version) version = 0x0230;   // the Claw 8 AI+ firmware this was checked for
-		return light(argc, argv, ld, version);
+		return want == -3 ? mkeys(argc, argv, ld, version) : light(argc, argv, ld, version);
 	}
 	if (d) {
 		printf("mode: %s\n", mode_name(g_mode));

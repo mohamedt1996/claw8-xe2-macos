@@ -19,6 +19,14 @@ python3 "$HERE/patch-no-keybag-cache.py" ntid
 R=ntid/build/Release; O=$OUT/ClawMac-fingerprint; rm -rf "$O"; mkdir -p "$O"
 cp -R "$R/NativeTouchID/NativeTouchID.kext" "$O/"; cp "$R/ntidd/ntidd" "$R/ntidctl/ntidctl" "$O/"
 cp ntid/NativeTouchID/daemon/com.lzhoang2801.ntidd.plist "$O/"
+# ntidd logs to /var/log/ntidd.log (root's; the start job keeps it under 1 MB), with --verbose where ntidd has it
+P="$O/com.lzhoang2801.ntidd.plist"
+plutil -replace StandardOutPath -string /var/log/ntidd.log "$P"; plutil -replace StandardErrorPath -string /var/log/ntidd.log "$P"
+if strings "$R/ntidd/ntidd" > "$O/.v.str" && grep -q -- '--verbose' "$O/.v.str"; then
+	plutil -extract ProgramArguments json -o - "$P" | grep -q -- '--verbose' || plutil -insert ProgramArguments -string --verbose -append "$P"
+	echo "ntidd: --verbose on"
+else echo "ntidd: no --verbose option (log without it)"; fi
+rm -f "$O/.v.str"; plutil -lint "$P"; plutil -p "$P"
 cp ntid/LICENSE* "$O/" 2>/dev/null || true
 K="$O/NativeTouchID.kext/Contents/MacOS/NativeTouchID"
 file "$K" "$O/ntidd" "$O/ntidctl"

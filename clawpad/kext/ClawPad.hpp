@@ -146,6 +146,8 @@ class ClawPadAux : public IOService {
 	IOUSBHostCompletion fDone = {};
 	volatile bool fStopping = false;
 	uint32_t fPackets = 0, fErrors = 0;
+	uint8_t fLastRep[32] = {};
+	uint32_t fLastLen = 0;
 	static void readDone(void *owner, void *param, IOReturn status, uint32_t bytes);
 	void handleRead(IOReturn status, uint32_t bytes);
 	IOReturn queueRead();

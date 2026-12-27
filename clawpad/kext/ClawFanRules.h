@@ -13,10 +13,11 @@ static inline int claw_fan_floor(int temp, int factory) {
 	return factory < line ? factory : line;
 }
 
-// the firmware's own table looks like a fan table: temperatures rising within 20-110 C, speeds 0-100 and not falling
+// the firmware's own table looks like a fan table: temperatures rising within 20-110 C (the first point may be 0 C, as
+// on the Claw 8 AI+: 0,50,60,70,80,88 with 0,40,49,58,67,75 %), speeds 0-100 and not falling
 static inline int claw_fan_sane(const uint8_t temps[CLAW_FAN_POINTS], const uint8_t speeds[CLAW_FAN_POINTS]) {
 	for (int i = 0; i < CLAW_FAN_POINTS; i++) {
-		if (temps[i] < 20 || temps[i] > 110 || speeds[i] > 100) return 0;
+		if ((i ? temps[i] < 20 : 0) || temps[i] > 110 || speeds[i] > 100) return 0;
 		if (i && (temps[i] <= temps[i - 1] || speeds[i] < speeds[i - 1])) return 0;
 	}
 	return 1;

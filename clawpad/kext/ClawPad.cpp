@@ -331,7 +331,9 @@ IOReturn ClawPad::sendMode(uint8_t mode)
 
 // A light write from clawpad when the configuration interface is not reachable as a HID device: only
 // WRITE_PROFILE_DATA (0x21) of profile 1 into the light frames (8 frames of 0x24 bytes at 0x01fa, older firmware,
-// or 0x024a, Linux hid-msi's rgb_addr_old/new). Nothing else passes: no SYNC_TO_ROM, no M keys, no reset, no firmware.
+// or 0x024a, Linux hid-msi's rgb_addr_old/new), and the two M-key mappings (hid-msi's button_mapping_addr_old/new:
+// 0x007a/0x011f or 0x00bb/0x0164, "07 04 00" then five key codes). Nothing else passes: no SYNC_TO_ROM, no reset,
+// no firmware, so all of it is working memory only and a power-off gives MSI's own settings back.
 IOReturn ClawPad::sendLight(OSData *data)
 {
 	if (fStopping || !fIntf || !data || data->getLength() < 9 || data->getLength() > 64)
@@ -340,7 +342,8 @@ IOReturn ClawPad::sendLight(OSData *data)
 	memcpy(rep, data->getBytesNoCopy(), data->getLength());
 	uint16_t addr = (uint16_t)((rep[6] << 8) | rep[7]);
 	bool inOld = addr >= 0x01fa && addr < 0x01fa + 8 * 0x24, inNew = addr >= 0x024a && addr < 0x024a + 8 * 0x24;
-	if (rep[0] != 0x0f || rep[1] || rep[2] || rep[3] != 0x3c || rep[4] != 0x21 || rep[5] != 0x01 || !(inOld || inNew))
+	bool mkey = (addr == 0x007a || addr == 0x011f || addr == 0x00bb || addr == 0x0164) && rep[8] == 0x07 && rep[9] == 0x04 && rep[10] == 0x00;
+	if (rep[0] != 0x0f || rep[1] || rep[2] || rep[3] != 0x3c || rep[4] != 0x21 || rep[5] != 0x01 || !(inOld || inNew || mkey))
 		return kIOReturnNotPermitted;
 	StandardUSB::DeviceRequest req;
 	req.bmRequestType = 0x21;
@@ -717,6 +720,14 @@ void ClawPadAux::handleRead(IOReturn status, uint32_t bytes)
 	}
 	fErrors = 0;
 	const uint8_t *in = static_cast<const uint8_t *>(fBuf->getBytesNoCopy());
+	// the keyboard interface: keys the controller sends (the M keys once mapped) go to ClawKeyboard, which listens here,
+	// since this driver holds the interface and macOS sees none of it otherwise
+	uint32_t n = bytes < sizeof fLastRep ? bytes : (uint32_t)sizeof fLastRep;
+	if (n && (n != fLastLen || memcmp(in, fLastRep, n))) {
+		memcpy(fLastRep, in, n); fLastLen = n;
+		if (OSData *d = OSData::withBytes(in, n)) { setProperty("ClawPadAuxReport", d); d->release(); }
+		messageClients(kIOMessageServicePropertyChange);
+	}
 	if (++fPackets <= 8 || (fPackets & 255) == 0) {
 		setProperty("ClawPadPackets", fPackets, 32);
 		if (OSData *d = OSData::withBytes(in, bytes < 32 ? bytes : 32)) { setProperty("ClawPadLastPacket", d); d->release(); }
