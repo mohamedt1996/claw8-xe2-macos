@@ -827,6 +827,8 @@ void ClawCharge::publish()
 #include "ClawFanRules.h"
 static constexpr uint32_t kGetTemp = 0x0D, kGetFan = 0x11, kSetFan = 0x12, kGetAP = 0x19, kSetAP = 0x1A;
 static inline void speedsOf(const uint8_t raw[8], uint8_t sp[6]) { for (int i = 0; i < 6; i++) sp[i] = raw[1 + i]; }   // EC 0x72-0x77
+// byte 0 of a fan block is EC 0x71 / 0x89, the fan's live speed: never part of a table comparison
+static inline bool tablesSame(const uint8_t a[2][8], const uint8_t b[2][8]) { return !memcmp(a[0] + 1, b[0] + 1, 7) && !memcmp(a[1] + 1, b[1] + 1, 7); }
 
 IOReturn ClawCharge::wmamBuf(uint32_t method, const uint8_t in[32], uint8_t out[32])
 {
@@ -869,6 +871,10 @@ IOReturn ClawCharge::writeFan(int fan, const uint8_t raw[8])
 {
 	uint8_t in[32] = { (uint8_t)(fan + 1) }, out[32] = {};
 	memcpy(in + 1, raw, 8);
+	// the live speed byte as the fan has it now, never a stale one from a saved copy (Linux writes back what it read)
+	uint8_t cur[32] = { (uint8_t)(fan + 1) };
+	if (!wmamBuf(kGetFan, cur, out)) in[1] = out[1];
+	memset(out, 0, sizeof out);
 	return wmamBuf(kSetFan, in, out);
 }
 
@@ -888,7 +894,7 @@ IOReturn ClawCharge::fanAuto(const char *why)
 		for (int f = 0; f < 2; f++) if ((r2 = writeFan(f, fFactoryRaw[f]))) r = r2;
 	if ((r2 = setTablesMode(false))) r = r2;
 	readFans();
-	if (fFactoryValid && memcmp(fRaw, fFactoryRaw, sizeof fRaw)) r = r ? r : kIOReturnIOError;
+	if (fFactoryValid && !tablesSame(fRaw, fFactoryRaw)) r = r ? r : kIOReturnIOError;
 	if (fCustom) r = r ? r : kIOReturnIOError;
 	setProperty("ClawFanNote", why);
 	IOLog("ClawCharge: fans automatic (%s), 0x%x\n", why, r);
@@ -919,7 +925,7 @@ IOReturn ClawCharge::fanCurve(OSArray *curve)
 	for (int f = 0; f < 2 && !r; f++) r = writeFan(f, want[f]);
 	if (!r) r = setTablesMode(true);
 	if (!r) r = readFans();
-	if (r || memcmp(fRaw, want, sizeof want) || !fCustom) {
+	if (r || !tablesSame(fRaw, want) || !fCustom) {
 		fanAuto("the fan tables read back differently: back to automatic");
 		return kIOReturnIOError;
 	}
@@ -1000,7 +1006,7 @@ IOReturn ClawCharge::setProperties(OSObject *properties)
 		return fanCurve(c);
 	if (OSData *fr = OSDynamicCast(OSData, d->getObject("ClawFanFactoryRaw"))) {   // clawpower's saved copy, after a start with a curve on
 		if (fr->getLength() != sizeof fFactoryRaw) return kIOReturnBadArgument;
-		if (fFactoryValid && !memcmp(fFactoryRaw, fr->getBytesNoCopy(), sizeof fFactoryRaw)) return kIOReturnSuccess;
+		if (fFactoryValid && tablesSame(fFactoryRaw, (const uint8_t (*)[8])fr->getBytesNoCopy())) return kIOReturnSuccess;
 		// a copy that differs from what this start read: clawpower's first saved copy wins (this start may have read a
 		// curve of ours that another tool left in the tables with the flag cleared)
 		uint8_t raw[2][8], sp[6];

@@ -262,6 +262,7 @@ install_power() {   # clawpower follow: power limit and speed mode through Hybri
 <key>ProgramArguments</key><array><string>/usr/local/bin/clawpower</string><string>follow</string></array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>
 <key>ProcessType</key><string>Background</string>
+<key>StandardErrorPath</key><string>/var/log/clawpower.log</string>
 </dict></plist>
 PL
 	chown root:wheel "$PW_DAEMON"; chmod 644 "$PW_DAEMON"
@@ -439,6 +440,7 @@ for pass in 1 2; do
 	done
 	date > "$R/saved-at.txt"
 	L=/var/log/ntidd.log; if [ -f $L ] && [ "$(stat -f %z $L 2>/dev/null || echo 0)" -gt 1048576 ]; then tail -c 262144 $L > $L.tmp && cat $L.tmp > $L; rm -f $L.tmp; fi
+	L=/var/log/clawpower.log; if [ -f $L ] && [ "$(stat -f %z $L 2>/dev/null || echo 0)" -gt 262144 ]; then tail -c 65536 $L > $L.tmp && cat $L.tmp > $L; rm -f $L.tmp; fi
 	if [ $pass = 1 ] && { [ -n "${CLAW_LADDER_STEP:-}" ] || sysctl -n kern.bootargs | grep -q 'clawladder='; }; then
 		G="$C/claw-gfx/claw-wujie-gfx.sh"; [ -n "$C" ] && [ -f "$G" ] || G=$D/claw-wujie-gfx.sh
 		tr -d '\r' < "$G" > /tmp/claw-ladder.sh
@@ -1163,7 +1165,8 @@ reports_zip() {   # <folder>: both reports made now, with the saved ones from CL
 		( CLAW_REPORT_DIR="$W/$n" CLAW_CLAWMAC="$CLAWMAC_ROOT" tmo 420 sh "$W/$f.sh" > /dev/null 2>&1 ) &
 	done
 	wait
-	grep -q '^== report complete' "$W/$n/graphics-report.txt" 2>/dev/null || echo "== report cut short here (it ran out of time)" >> "$W/$n/graphics-report.txt"
+	if [ ! -s "$W/$n/graphics-report.txt" ]; then echo "== the graphics report printed nothing (it did not start: sh refused it, or it was stopped at once)" >> "$W/$n/graphics-report.txt"
+	elif ! grep -q '^== report complete' "$W/$n/graphics-report.txt"; then echo "== report cut short here (it ran out of time)" >> "$W/$n/graphics-report.txt"; fi
 	for f in "$CLAWMAC_ROOT"/reports/*.txt; do [ -f "$f" ] && cp "$f" "$W/$n/saved-$(basename "$f")"; done
 	# what identifies him or this Claw: serial, UUIDs, MLB, ROM, his names, the Mac's name, addresses, device names
 	u=$(stat -f %Su /dev/console 2>/dev/null); full=$(id -F "$u" 2>/dev/null); host=$(scutil --get ComputerName 2>/dev/null)

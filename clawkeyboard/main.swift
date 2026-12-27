@@ -609,6 +609,7 @@ final class ControlsWindow: NSObject {
     private var battText: NSTextField!, battChecks: [(NSButton, String, Bool)] = []
     private var edited: [[Int]] = [[], []]
     private var powerStatus: NSTextField!
+    private var btStatus: NSTextField!
 
     var effect: String { get { defaults.string(forKey: "lightEffect") ?? "solid" } set { defaults.set(newValue, forKey: "lightEffect") } }
     var ring: String { get { defaults.string(forKey: "lightRings") ?? "FFFFFF" } set { defaults.set(newValue, forKey: "lightRings") } }
@@ -691,6 +692,9 @@ final class ControlsWindow: NSObject {
             battChecks.append((b, key, def)); v.addArrangedSubview(b)
         }
         fanEdit.isHidden = true
+        v.addArrangedSubview(label("Bluetooth"))
+        btStatus = NSTextField(wrappingLabelWithString: ""); btStatus.font = .systemFont(ofSize: 14); btStatus.textColor = .secondaryLabelColor
+        v.addArrangedSubview(row([big("Restart Bluetooth", #selector(restartBluetooth))])); v.addArrangedSubview(btStatus)
         v.addArrangedSubview(label("Controller"))
         mouseButton = big("Mouse (left stick, A click, B right click)", #selector(mouseMode))
         padButton = big("Gamepad (games)", #selector(gamepadMode))
@@ -774,8 +778,16 @@ final class ControlsWindow: NSObject {
         if key == "refreshOnBattery" { clawLog("refresh: " + Refresh.set(low: b.state == .on && !a.battery.onAC)) }
         a.batteryTick()
     }
+    @objc func restartBluetooth() {
+        guard let a = app else { return }
+        a.sendPower("bt=retry")
+        btStatus.stringValue = "Starting Bluetooth over: up to three tries, about 2 minutes at most. The result shows in the power line above."
+    }
     func refreshFans() {
         guard let a = app else { return }
+        if !btStatus.stringValue.hasPrefix("Starting") || a.btState == "on" {
+            btStatus.stringValue = a.btState == "on" ? "Bluetooth is running." : a.btState == "failed" ? "Bluetooth's firmware didn't load at this start. Restart Bluetooth starts it over (nothing is written to the controller)." : a.btState == "missing" ? "No Intel Bluetooth device found on USB." : a.btState == "loading" ? "Bluetooth's firmware is loading." : ""
+        }
         let f = a.fan
         var t = f.cpu >= 0 ? "CPU \(f.cpu) °C" : "Temperature not read"
         if f.rpm[0] > 0 || f.rpm[1] > 0 { t += ", fan 1 \(f.rpm[0]) rpm, fan 2 \(f.rpm[1]) rpm" }
@@ -2197,6 +2209,7 @@ final class App: NSObject, NSApplicationDelegate {
         sendPower(line)
     }
     var powerQueue: [String] = [], powerQueueAt = Date.distantPast
+    var btState = ""
     func sendPower(_ line: String) {
         markPower()
         // lines sent close together go in one file (the helper reads the whole file once per change)
@@ -2229,6 +2242,7 @@ final class App: NSObject, NSApplicationDelegate {
         f.rpm = [Int(kv["fan1_rpm"] ?? "") ?? 0, Int(kv["fan2_rpm"] ?? "") ?? 0]; f.cpu = Int(kv["cpu_temp"] ?? "") ?? -1
         f.note = kv["fan_note"] ?? ""
         fan = f
+        btState = kv["bt"] ?? ""
         var t = "Power limit now: " + (kv["pl1_now"].map { "\($0) W" } ?? "?")
         if let b = kv["pl2_now"], b != kv["pl1_now"] { t += ", short bursts up to \(b) W" }
         if kv["msr_lock"] == "1" { t += " (locked by the firmware)" }

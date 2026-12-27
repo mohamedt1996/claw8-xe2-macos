@@ -457,3 +457,56 @@ body = sub(body, '''    if (!matched && callbacks_.onNoMatch)''', '''    if (!ma
 t = t[:i] + body + t[k:]
 open(g, "w").write(t)
 print("patched match timeline", g)
+
+# Claw build: macOS asks for every match with the "unlock" flag (flags 0x9 in his log, Dec 27), sudo too. Upstream
+# answers "unlocked" only after opening the keybag with a secret cached from the login password, which this build
+# leaves out, so each accepted match went back as "not unlocked" and the box asked again at once (7 matches in 7 s).
+# In an open, unlocked desktop session of that user the keybag is already open, so the match is reported as unlocked
+# there, with nothing cached or opened. At the login window, a locked screen, or with no session of that user, it is
+# still "not unlocked", so the lock screen keeps asking for the password.
+t = open(br).read()
+old = 'void NTIDBridgeResponder::completeMatchForUID(uint32_t uid, const uint8_t identityUUID[16]) {\n'
+assert t.count(old) == 1, "completeMatchForUID not found: upstream changed, check the patch"
+t = t.replace(old, '''#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+// Claw build: is there a desktop session of this user on the console, with the screen not locked?
+static bool clawSessionOpen(uint32_t uid) {
+    bool open = false;
+    io_registry_entry_t root = IORegistryGetRootEntry(kIOMainPortDefault);
+    CFTypeRef users = root ? IORegistryEntryCreateCFProperty(root, CFSTR("IOConsoleUsers"), kCFAllocatorDefault, 0) : nullptr;
+    if (users && CFGetTypeID(users) == CFArrayGetTypeID()) {
+        for (CFIndex i = 0; i < CFArrayGetCount((CFArrayRef)users); i++) {
+            CFDictionaryRef d = (CFDictionaryRef)CFArrayGetValueAtIndex((CFArrayRef)users, i);
+            if (!d || CFGetTypeID(d) != CFDictionaryGetTypeID()) continue;
+            CFNumberRef u = (CFNumberRef)CFDictionaryGetValue(d, CFSTR("kCGSSessionUserIDKey"));
+            int v = -1;
+            if (!u || CFGetTypeID(u) != CFNumberGetTypeID() || !CFNumberGetValue(u, kCFNumberIntType, &v) || v != (int)uid) continue;
+            CFBooleanRef on = (CFBooleanRef)CFDictionaryGetValue(d, CFSTR("kCGSSessionOnConsoleKey"));
+            CFBooleanRef locked = (CFBooleanRef)CFDictionaryGetValue(d, CFSTR("CGSSessionScreenIsLocked"));
+            CFBooleanRef login = (CFBooleanRef)CFDictionaryGetValue(d, CFSTR("kCGSessionLoginDoneKey"));
+            if (on && CFGetTypeID(on) == CFBooleanGetTypeID() && CFBooleanGetValue(on) &&
+                !(locked && CFGetTypeID(locked) == CFBooleanGetTypeID() && CFBooleanGetValue(locked)) &&
+                (!login || (CFGetTypeID(login) == CFBooleanGetTypeID() && CFBooleanGetValue(login))))
+                open = true;
+        }
+    }
+    if (users) CFRelease(users);
+    if (root) IOObjectRelease(root);
+    return open;
+}
+
+''' + old, 1)
+old = '''    BMMatchResultV1 res {};
+    res.userID = uid;
+    memcpy(res.identityUUID, identityUUID, 16);'''
+assert t.count(old) == 1, "match result not found: upstream changed, check the patch"
+t = t.replace(old, '''    if (forUnlock && !keybagUnlocked && credAdded) {
+        if (clawSessionOpen(uid)) {
+            keybagUnlocked = true;
+            logInfo("Claw build: unlock-flagged match in an open, unlocked session of uid %u: reported as unlocked (the keybag is already open; nothing cached or opened)", uid);
+        } else
+            logInfo("Claw build: unlock-flagged match with no open session of uid %u, or the screen locked: reported as not unlocked", uid);
+    }
+''' + old, 1)
+open(br, "w").write(t)
+print("patched unlock flag in an open session", br)

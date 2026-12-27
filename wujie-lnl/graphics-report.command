@@ -11,7 +11,9 @@ tmo() { s=$1; shift; "$@" & p=$!; ( sleep "$s"; kill $p 2>/dev/null ) & k=$!; wa
   echo "== switches (ClawModes.txt on the EFI is the source; boot-args above show what this start had)"
   BA=" $(nvram boot-args 2>/dev/null | cut -f2-) "
   case $BA in *" -itlawdl "*) echo "  AirDrop: on";; *) echo "  AirDrop: off";; esac
-  case $BA in *" -intelxefb_pipeb "*) echo "  USB-C screen: on$(case $BA in *" clawscreen2=1 "*) echo " (trial start)";; esac)";; *) echo "  USB-C screen: off";; esac
+  # no case inside $( ): macOS's sh (bash 3.2) can't parse it, and the whole report printed nothing (Dec 27 15:39)
+  TS=""; case $BA in *" clawscreen2=1 "*) TS=" (trial start)";; esac
+  case $BA in *" -intelxefb_pipeb "*) echo "  USB-C screen: on$TS";; *) echo "  USB-C screen: off";; esac
   case $BA in *" -v "*) echo "  Boot messages: on";; *) echo "  Boot messages: off";; esac
   kmutil showloaded 2>/dev/null | grep -q RealtekCardReader && echo "  microSD: on" || echo "  microSD: off"
   ls /Users/*/Library/LaunchAgents/com.claw.tvtest.plist >/dev/null 2>&1 && echo "  Apple TV test: on" || echo "  Apple TV test: off"

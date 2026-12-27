@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <unistd.h>
 #include <errno.h>
 #include <sys/stat.h>
@@ -21,6 +22,8 @@
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #include <IOKit/IOKitLib.h>
+#include <IOKit/IOCFPlugIn.h>
+#include <IOKit/usb/IOUSBLib.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/ps/IOPSKeys.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -81,6 +84,15 @@ static int pl2_for(int mw1, int fw2) {
     return v;
 }
 
+// Byte 0 of each fan's 8-byte block is EC 0x71 / 0x89, the fan's live speed (Linux's msi-wmi-platform reads the
+// curve from bytes 1-6 and leaves byte 0 alone): it changes from start to start, so tables are compared without it.
+static int fan_tables_same(const uint8_t a[16], const uint8_t b[16]) {
+    return !memcmp(a + 1, b + 1, 7) && !memcmp(a + 9, b + 9, 7);
+}
+// every curve this build sends has 100 % at its top point; the firmware's own tables don't (75 % on the Claw)
+static int fan_tables_could_be_ours(const uint8_t raw[16]) {
+    return raw[6] == 100 || raw[14] == 100;
+}
 #ifdef __APPLE__
 static int sget_str(const char *n, char *buf, size_t len) { size_t l = len - 1; if (sysctlbyname(n, buf, &l, NULL, 0)) return -1; buf[l] = 0; return 0; }
 static int sget_int(const char *n, int *v) { size_t l = sizeof *v; return sysctlbyname(n, v, &l, NULL, 0); }
@@ -170,22 +182,33 @@ static int fan_curve(const char *spec) {
 }
 // at the helper's start: keep the firmware's tables (from a start in automatic), give them back to a kext that started
 // with a curve on, and run automatic: a curve lasts until a restart, the helper stops, or Automatic is chosen
+// at the helper's start: keep the firmware's tables (from a start in automatic), give them back to a kext that started
+// with a curve on, and run automatic: a curve lasts until a restart, the helper stops, or Automatic is chosen
 static void fan_start(void) {
     io_service_t s = fan_svc(); if (!s) return;
     uint8_t raw[16];
     if (fan_num(s, "ClawFanStartedCustom") == 0 && fan_data(s, "ClawFanFactoryRaw", raw, 16) == 16) {
-        // the first copy is kept: a later start in automatic can still hold our curve (another tool cleared the flag
-        // and left the tables), so a different table is saved beside it and noted, never over it
+        // the first copy is kept. A later start in automatic that reads other tables gets the first copy back only if
+        // what it read can be a curve of ours (another tool cleared the flag and left our tables); tables that can't
+        // be ours are the firmware's own: nothing is written, they are noted beside the first copy
         uint8_t old[16]; int have = 0, fd = open(FAN_SAVED, O_RDONLY | O_NOFOLLOW); struct stat st;
         if (fd >= 0) { have = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == 0 && st.st_size == 16 && read(fd, old, 16) == 16; close(fd); }
-        const char *dst = !have ? FAN_SAVED : memcmp(old, raw, 16) ? FAN_SAVED ".differs" : NULL;
-        if (dst) {
-            char tmp[64]; snprintf(tmp, sizeof tmp, "%s.tmp", dst);
+        if (!have) {
+            char tmp[64]; snprintf(tmp, sizeof tmp, "%s.tmp", FAN_SAVED);
             fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
-            if (fd >= 0) { if (write(fd, raw, 16) == 16) rename(tmp, dst); close(fd); }
-            if (have) fprintf(stderr, "clawpower: the fan tables at this start differ from the first saved copy (kept; this one in %s)\n", dst);
+            if (fd >= 0) { if (write(fd, raw, 16) == 16) rename(tmp, FAN_SAVED); close(fd); }
+        } else if (fan_tables_same(old, raw)) {
+            unlink(FAN_SAVED ".differs");   // only the live fan speed byte differed (older builds noted it)
+        } else {
+            char tmp[64]; snprintf(tmp, sizeof tmp, "%s.tmp", FAN_SAVED ".differs");
+            fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+            if (fd >= 0) { if (write(fd, raw, 16) == 16) rename(tmp, FAN_SAVED ".differs"); close(fd); }
+            if (fan_tables_could_be_ours(raw)) {
+                fprintf(stderr, "clawpower: the fan tables at this start look like a curve of ours: the first saved copy is put back\n");
+                CFDataRef d = CFDataCreate(NULL, old, 16); fan_set(s, "ClawFanFactoryRaw", d); CFRelease(d);
+            } else
+                fprintf(stderr, "clawpower: the fan tables at this start differ from the first saved copy but are the firmware's own: left as they are (noted in %s)\n", FAN_SAVED ".differs");
         }
-        if (have && memcmp(old, raw, 16)) { CFDataRef d = CFDataCreate(NULL, old, 16); fan_set(s, "ClawFanFactoryRaw", d); CFRelease(d); }
     } else if (fan_num(s, "ClawFanFactoryKnown") == 0) {
         int fd = open(FAN_SAVED, O_RDONLY | O_NOFOLLOW); struct stat st;
         if (fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == 0 && st.st_size == 16 && read(fd, raw, 16) == 16) {
@@ -226,10 +249,64 @@ static void status(FILE *o) {
     fan_status(o);
 }
 static char chosen_pl1[16] = "default", chosen_mode[16] = "auto";
+// Bluetooth (Intel 8087:0037): IntelBluetoothFirmware loads its firmware in two steps at each start; when the second
+// fails (IBT-Error, no FirmwareLoaded: Dec 27, after a quick restart) the controller stays off until a restart. A retry
+// asks the USB device to enumerate again, so the driver starts over; nothing is written to the controller's flash.
+static io_service_t bt_device(void) {
+    CFMutableDictionaryRef m = IOServiceMatching("IOUSBHostDevice"); if (!m) return 0;
+    int v = 0x8087, p = 0x0037;
+    CFNumberRef nv = CFNumberCreate(NULL, kCFNumberIntType, &v), np = CFNumberCreate(NULL, kCFNumberIntType, &p);
+    CFDictionarySetValue(m, CFSTR("idVendor"), nv); CFDictionarySetValue(m, CFSTR("idProduct"), np); CFRelease(nv); CFRelease(np);
+    return IOServiceGetMatchingService(kIOMainPortDefault, m);
+}
+// 0 not found, 1 firmware loaded, 2 failed (the driver's IBT-Error), 3 loading or unknown
+static int bt_state(char *err, size_t el) {
+    if (err && el) *err = 0;
+    io_service_t d = bt_device(); if (!d) return 0;
+    int st = 3;
+    CFTypeRef l = IORegistryEntryCreateCFProperty(d, CFSTR("FirmwareLoaded"), NULL, 0);
+    if (l && CFGetTypeID(l) == CFBooleanGetTypeID() && CFBooleanGetValue(l)) st = 1;
+    if (l) CFRelease(l);
+    CFTypeRef e = IORegistryEntryCreateCFProperty(d, CFSTR("IBT-Error"), NULL, 0);
+    if (e && CFGetTypeID(e) == CFStringGetTypeID()) { if (st != 1) st = 2; if (err) CFStringGetCString(e, err, el, kCFStringEncodingUTF8); }
+    if (e) CFRelease(e);
+    IOObjectRelease(d);
+    return st;
+}
+static int bt_reenumerate(void) {
+    io_service_t d = bt_device(); if (!d) return -1;
+    IOCFPlugInInterface **pi = NULL; SInt32 score = 0; int r = -2;
+    if (IOCreatePlugInInterfaceForService(d, kIOUSBDeviceUserClientTypeID, kIOCFPlugInInterfaceID, &pi, &score) == kIOReturnSuccess && pi) {
+        IOUSBDeviceInterface **dev = NULL;
+        if ((*pi)->QueryInterface(pi, CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID), (LPVOID *)&dev) == S_OK && dev) {
+            r = (*dev)->USBDeviceReEnumerate(dev, 0) == kIOReturnSuccess ? 0 : -3;
+            (*dev)->Release(dev);
+        }
+        IODestroyPlugInInterface(pi);
+    }
+    IOObjectRelease(d);
+    return r;
+}
+// up to three tries, each given 30 s, with a pause between; returns the last state
+static int bt_retry(char *msg, size_t ml) {
+    char err[96]; int st = bt_state(err, sizeof err);
+    if (st == 0) { snprintf(msg, ml, "Bluetooth: no Intel Bluetooth device on USB"); return 0; }
+    if (st == 1) { snprintf(msg, ml, "Bluetooth: already running"); return 1; }
+    for (int t = 1; t <= 3; t++) {
+        int r = bt_reenumerate();
+        fprintf(stderr, "clawpower: Bluetooth retry %d (it had %s): re-enumerate %d\n", t, *err ? err : "no firmware yet", r);
+        for (int s2 = 0; s2 < 30; s2++) { sleep(1); if ((st = bt_state(err, sizeof err)) == 1) break; }
+        if (st == 1) { snprintf(msg, ml, "Bluetooth: running again after %d %s", t, t == 1 ? "try" : "tries"); return 1; }
+        sleep(5);
+    }
+    snprintf(msg, ml, "Bluetooth: still off after 3 tries (%s): a full power-off (hold power 10 s) brings it back", *err ? err : "no firmware");
+    return st;
+}
 static void write_status(const char *note) {
     FILE *f = fopen(STATUS ".tmp", "w"); if (!f) return;
     status(f); if (note && *note) fprintf(f, "note=%s\n", note);
     fprintf(f, "chosen_pl1=%s chosen_mode=%s\n", chosen_pl1, chosen_mode);
+    { char e[96]; int b = bt_state(e, sizeof e); fprintf(f, "bt=%s\n", b == 0 ? "missing" : b == 1 ? "on" : b == 2 ? "failed" : "loading"); }
     fclose(f); chmod(STATUS ".tmp", 0644); rename(STATUS ".tmp", STATUS);
 }
 // the request file: a regular file, not a link, small; read through one descriptor
@@ -292,6 +369,8 @@ static void apply(void) {
             if (info) CFRelease(info);
             if (!ac && !chg && pct >= 0 && pct <= 5) { fan_auto(); sync(); execl("/sbin/shutdown", "shutdown", "-h", "now", (char *)NULL); }
             snprintf(note, sizeof note, "safe shutdown refused: the battery reads %d %%%s", pct, ac ? ", plugged in" : "");
+        } else if (!strcmp(line, "bt=retry")) {
+            bt_retry(note, sizeof note);
         } else if (!strcmp(line, "fan=auto")) {
             if (fan_auto()) snprintf(note, sizeof note, "the fans did not go back to automatic: see ClawPad in the USB report");
         } else if (!strncmp(line, "fancurve=", 9)) {
@@ -326,13 +405,18 @@ static int follow(void) {
     fan_start();
     struct sigaction sa = { 0 }; sa.sa_handler = on_stop; sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
     write_status("");
-    struct stat st; long long last = 0; int tick = 0;
+    struct stat st; long long last = 0; int tick = 0, bt_checked = 0;
 #define STAMP(st) ((long long)(st).st_mtimespec.tv_sec * 1000000000LL + (st).st_mtimespec.tv_nsec + ((long long)(st).st_size << 40))
     if (!lstat(REQ, &st)) last = STAMP(st);   // a request from before a restart of the helper isn't applied again (a curve stays off)
     for (;;) {
         if (stop_now) { fan_auto(); return 0; }   // the helper stops (shutdown, unload, update): the firmware's curve
         if (!lstat(REQ, &st) && STAMP(st) != last) { last = STAMP(st); apply(); }
         else if (++tick % 3 == 0) { fan_refresh(); write_status(""); }   // temperature and fan speed for the quick panel
+        // once per start, 2 minutes in: Bluetooth's driver gave up on its firmware: start it over (a few tries)
+        if (!bt_checked && tick >= 120) {
+            bt_checked = 1; char m[200];
+            if (bt_state(NULL, 0) == 2) { bt_retry(m, sizeof m); fprintf(stderr, "clawpower: %s\n", m); write_status(m); }
+        }
         sleep(1);
     }
 }
@@ -378,6 +462,13 @@ static int selftest(void) {
         CHECK(claw_fan_check(ct, cs, cmine, fl) == 0 && fl[0] == 0 && fl[1] == 0 && fl[2] == 0 && fl[3] == 33 && fl[4] == 66 && fl[5] == 75,
               "his tables: the firmware's speeds with 100 % at 88 C pass; floor 0, 0, 0, 33, 66, 75");
         CHECK(claw_fan_check(ct, cs, cquiet, fl) == 5, "his tables: under the floor at 80 C is refused");
+        // his raw tables (Dec 27 15:39): byte 0 of each block is the fan's live speed, so these are the same tables
+        const uint8_t first[16] = { 0x28, 0, 40, 49, 58, 67, 75, 75, 0, 0, 40, 49, 58, 67, 75, 75 };
+        const uint8_t now[16] = { 0, 0, 40, 49, 58, 67, 75, 75, 0x1e, 0, 40, 49, 58, 67, 75, 75 };
+        uint8_t mine[16]; memcpy(mine, first, 16); mine[6] = 100; mine[14] = 100;
+        CHECK(fan_tables_same(first, now), "his tables: only the live fan speed byte differs, so nothing is put back");
+        CHECK(!fan_tables_same(first, mine) && fan_tables_could_be_ours(mine), "a curve of ours left in the tables is put back");
+        CHECK(!fan_tables_could_be_ours(now), "the firmware's own tables (75 % at the top) are never overwritten at a start");
         const uint8_t cmoved[6] = { 0, 40, 55, 58, 67, 100 };   // Advanced: one dot moved, top point 100 as the page sends it
         CHECK(claw_fan_check(ct, cs, cmoved, fl) == 0, "his tables: one dot moved in Advanced, sent with 100 % at the top, is accepted");
     }

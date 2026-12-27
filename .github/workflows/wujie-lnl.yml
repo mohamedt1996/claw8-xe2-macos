@@ -591,6 +591,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Scripts parse with macOS's own sh and bash (3.2), as the Claw runs them
+        run: |
+          # Linux's bash 5 parses things bash 3.2 does not (a case inside $( ) emptied the graphics report, Dec 27)
+          bad=0
+          for f in wujie-lnl/*.command; do /bin/sh -n "$f" || { echo "::error::$f does not parse with macOS sh"; bad=1; }; done
+          /bin/bash -n wujie-lnl/claw-wujie-gfx.sh || { echo "::error::claw-wujie-gfx.sh does not parse with bash 3.2"; bad=1; }
+          awk "/claw-reports.sh\" <<'JOB'/{f=1;next} /^JOB\$/{f=0} f" wujie-lnl/claw-wujie-gfx.sh > /tmp/job.sh
+          /bin/bash -n /tmp/job.sh || { echo "::error::the start job does not parse with bash 3.2"; bad=1; }
+          exit $bad
       - uses: actions/download-artifact@v4
         with:
           name: ClawMac-update

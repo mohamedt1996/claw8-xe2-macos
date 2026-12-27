@@ -34,6 +34,8 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	ioreg -r -c IOUSBHostDevice -l -w0 2>/dev/null | awk '/^\+-o/ {if (v && p) n++; v = p = 0} /"idVendor" = 32903$/ {v = 1} /"idProduct" = 55$/ {p = 1} END {if (v && p) n++; print "USB device 8087:0037: " n + 0}'
 	ioreg -lw0 2>/dev/null | grep -m1 '"FirmwareLoaded"' | sed 's/^[ |]*//'
 	system_profiler SPBluetoothDataType 2>/dev/null | grep -m2 -E '^ *(State|Firmware Version):' | sed 's/^ *//'
+	echo "-- clawpower's log: Bluetooth retries (2 minutes into a start where the firmware failed, or Restart Bluetooth) and fan tables"
+	tail -n 30 /var/log/clawpower.log 2>/dev/null || echo "(no log yet)"
 	echo "-- the shared chip: Wi-Fi driver resets and firmware errors this start (AirDrop uses the same chip as Bluetooth)"
 	ioreg -lw0 2>/dev/null | grep -E '"AirportItlwm-(PcieFlrCount|FirmwareErrorCount|FirmwareErrorFirst[A-Za-z]*|FirmwareErrorDriver|AWDLSetupStage|CmdFirstTimeout)"' | sed 's/^[ |]*//' | cut -c1-200 | head -14
 	echo "-- Wi-Fi resets and Bluetooth driver steps in one timeline (this start)"

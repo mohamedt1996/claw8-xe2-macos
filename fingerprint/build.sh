@@ -34,7 +34,7 @@ strings "$K" > "$O/.k.str"; strings "$O/ntidd" > "$O/.d.str"   # whole lists fir
 grep -q 'lock-screen keybag cache left out' "$O/.k.str" || { echo "::error::keybag patch not in the kext"; exit 1; }
 grep -q 'reset left out' "$O/.d.str" || { echo "::error::reader reset not refused in ntidd"; exit 1; }
 grep -q 'reader checked: none left' "$O/.d.str" || { echo "::error::clear check not in ntidd"; exit 1; }
-for k in 'match start op' 'match end op' 'cancel op' 'stale replies drained' 'not sent again'; do
+for k in 'match start op' 'match end op' 'cancel op' 'stale replies drained' 'not sent again' 'reported as unlocked'; do
 	grep -q "$k" "$O/.d.str" || { echo "::error::match log line '$k' not in ntidd"; exit 1; }; done
 rm -f "$O/.k.str" "$O/.d.str"
 printf '%s\n' "NativeTouchID $NTID_URL $NTID_COMMIT (BSD-3-Clause): lock-screen keybag cache and the reader's delete-all tool left out" \
