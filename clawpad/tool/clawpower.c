@@ -250,8 +250,8 @@ static void status(FILE *o) {
 }
 static char chosen_pl1[16] = "default", chosen_mode[16] = "auto";
 // Bluetooth (Intel 8087:0037): IntelBluetoothFirmware loads its firmware in two steps at each start; when the second
-// fails (IBT-Error, no FirmwareLoaded: Dec 27, after a quick restart) the controller stays off until a restart. A retry
-// asks the USB device to enumerate again, so the driver starts over; nothing is written to the controller's flash.
+// fails (IBT-Error, no FirmwareLoaded: Dec 27) the controller stays off. A retry sends Intel's reset to the bootloader, then
+// asks the USB device to enumerate again if it is still there, so the driver starts over; nothing is written to flash.
 static io_service_t bt_device(void) {
     CFMutableDictionaryRef m = IOServiceMatching("IOUSBHostDevice"); if (!m) return 0;
     int v = 0x8087, p = 0x0037;
@@ -273,6 +273,29 @@ static int bt_state(char *err, size_t el) {
     IOObjectRelease(d);
     return st;
 }
+// Intel's reset to the bootloader (HCI 0xFC01: reset type 1, patch enable 1, DDC reload 1, boot option 0, boot
+// parameter 0), what Linux's btintel sends after a failed download, so the driver starts again from the first step.
+// Sent as an HCI command on the control pipe; the controller restarts and drops off USB. RAM only, nothing stored.
+static int bt_reset_to_bootloader(void) {
+    io_service_t d = bt_device(); if (!d) return -1;
+    IOCFPlugInInterface **pi = NULL; SInt32 score = 0; int r = -2;
+    if (IOCreatePlugInInterfaceForService(d, kIOUSBDeviceUserClientTypeID, kIOCFPlugInInterfaceID, &pi, &score) == kIOReturnSuccess && pi) {
+        IOUSBDeviceInterface **dev = NULL;
+        if ((*pi)->QueryInterface(pi, CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID), (LPVOID *)&dev) == S_OK && dev) {
+            if ((*dev)->USBDeviceOpen(dev) == kIOReturnSuccess) {
+                uint8_t cmd[11] = { 0x01, 0xFC, 8, 0x01, 0x01, 0x01, 0x00, 0, 0, 0, 0 };
+                IOUSBDevRequest req = { .bmRequestType = 0x20, .bRequest = 0, .wValue = 0, .wIndex = 0, .wLength = sizeof cmd, .pData = cmd };
+                IOReturn k = (*dev)->DeviceRequest(dev, &req);
+                r = k == kIOReturnSuccess ? 0 : -4;   // the controller may restart before it answers
+                (*dev)->USBDeviceClose(dev);
+            } else r = -5;                            // the driver still holds it
+            (*dev)->Release(dev);
+        }
+        IODestroyPlugInInterface(pi);
+    }
+    IOObjectRelease(d);
+    return r;
+}
 static int bt_reenumerate(void) {
     io_service_t d = bt_device(); if (!d) return -1;
     IOCFPlugInInterface **pi = NULL; SInt32 score = 0; int r = -2;
@@ -293,13 +316,18 @@ static int bt_retry(char *msg, size_t ml) {
     if (st == 0) { snprintf(msg, ml, "Bluetooth: no Intel Bluetooth device on USB"); return 0; }
     if (st == 1) { snprintf(msg, ml, "Bluetooth: already running"); return 1; }
     for (int t = 1; t <= 3; t++) {
-        int r = bt_reenumerate();
-        fprintf(stderr, "clawpower: Bluetooth retry %d (it had %s): re-enumerate %d\n", t, *err ? err : "no firmware yet", r);
+        // first the controller's own reset to its bootloader (back to the first step); if it didn't drop off USB, the
+        // USB device is asked to enumerate again
+        int rr = bt_reset_to_bootloader(), r = 1;
+        sleep(3);
+        io_service_t still = bt_device(); char e2[96];
+        if (still) { IOObjectRelease(still); if (bt_state(e2, sizeof e2) == 2) r = bt_reenumerate(); }
+        fprintf(stderr, "clawpower: Bluetooth retry %d (it had %s): reset to bootloader %d, re-enumerate %d\n", t, *err ? err : "no firmware yet", rr, r);
         for (int s2 = 0; s2 < 30; s2++) { sleep(1); if ((st = bt_state(err, sizeof err)) == 1) break; }
         if (st == 1) { snprintf(msg, ml, "Bluetooth: running again after %d %s", t, t == 1 ? "try" : "tries"); return 1; }
         sleep(5);
     }
-    snprintf(msg, ml, "Bluetooth: still off after 3 tries (%s): a full power-off (hold power 10 s) brings it back", *err ? err : "no firmware");
+    snprintf(msg, ml, "Bluetooth: still off after 3 tries (%s): Save report shows each try", *err ? err : "no firmware");
     return st;
 }
 static void write_status(const char *note) {
