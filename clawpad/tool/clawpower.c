@@ -252,6 +252,18 @@ static char chosen_pl1[16] = "default", chosen_mode[16] = "auto";
 // Bluetooth (Intel 8087:0037): IntelBluetoothFirmware loads its firmware in two steps at each start; when the second
 // fails (IBT-Error, no FirmwareLoaded: Dec 27) the controller stays off. A retry sends Intel's reset to the bootloader, then
 // asks the USB device to enumerate again if it is still there, so the driver starts over; nothing is written to flash.
+static volatile sig_atomic_t stop_now = 0;
+static void on_stop(int sig) { (void)sig; stop_now = 1; }
+// a retry gives way at once to the helper stopping (unload, update, shutdown) and to any new request (a safe shutdown
+// among them), which the main loop then applies
+static long long bt_req_stamp(void) {
+    struct stat st; if (lstat(REQ, &st)) return 0;
+    return (long long)st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec + ((long long)st.st_size << 40);
+}
+static int bt_wait(int seconds, long long stamp) {   // 1 if the retry must stop
+    for (int i = 0; i < seconds; i++) { if (stop_now || bt_req_stamp() != stamp) return 1; sleep(1); }
+    return stop_now || bt_req_stamp() != stamp;
+}
 static io_service_t bt_device(void) {
     CFMutableDictionaryRef m = IOServiceMatching("IOUSBHostDevice"); if (!m) return 0;
     int v = 0x8087, p = 0x0037;
@@ -310,22 +322,29 @@ static int bt_reenumerate(void) {
     IOObjectRelease(d);
     return r;
 }
-// up to three tries, each given 30 s, with a pause between; returns the last state
+// up to three tries, each given 30 s, with a pause between; returns the last state. Acts only on a failed load, or
+// on one still loading after another 30 s (a load in progress is never reset)
 static int bt_retry(char *msg, size_t ml) {
+    long long stamp = bt_req_stamp();
     char err[96]; int st = bt_state(err, sizeof err);
+    if (st == 3) {
+        for (int i = 0; i < 30 && st == 3; i++) { if (bt_wait(1, stamp)) { snprintf(msg, ml, "Bluetooth: retry stopped (the helper stopped or a new request came)"); return st; } st = bt_state(err, sizeof err); }
+        if (st == 3) snprintf(err, sizeof err, "still loading after 30 s");
+    }
     if (st == 0) { snprintf(msg, ml, "Bluetooth: no Intel Bluetooth device on USB"); return 0; }
-    if (st == 1) { snprintf(msg, ml, "Bluetooth: already running"); return 1; }
+    if (st == 1) { snprintf(msg, ml, "Bluetooth: running"); return 1; }
     for (int t = 1; t <= 3; t++) {
         // first the controller's own reset to its bootloader (back to the first step); if it didn't drop off USB, the
         // USB device is asked to enumerate again
         int rr = bt_reset_to_bootloader(), r = 1;
-        sleep(3);
+        if (bt_wait(3, stamp)) { snprintf(msg, ml, "Bluetooth: retry stopped at try %d (the helper stopped or a new request came)", t); return bt_state(NULL, 0); }
         io_service_t still = bt_device(); char e2[96];
         if (still) { IOObjectRelease(still); if (bt_state(e2, sizeof e2) == 2) r = bt_reenumerate(); }
         fprintf(stderr, "clawpower: Bluetooth retry %d (it had %s): reset to bootloader %d, re-enumerate %d\n", t, *err ? err : "no firmware yet", rr, r);
-        for (int s2 = 0; s2 < 30; s2++) { sleep(1); if ((st = bt_state(err, sizeof err)) == 1) break; }
+        int stopped = 0;
+        for (int s2 = 0; s2 < 30; s2++) { if ((stopped = bt_wait(1, stamp))) break; if ((st = bt_state(err, sizeof err)) == 1) break; }
         if (st == 1) { snprintf(msg, ml, "Bluetooth: running again after %d %s", t, t == 1 ? "try" : "tries"); return 1; }
-        sleep(5);
+        if (stopped || bt_wait(5, stamp)) { snprintf(msg, ml, "Bluetooth: retry stopped after %d %s (the helper stopped or a new request came)", t, t == 1 ? "try" : "tries"); return st; }
     }
     snprintf(msg, ml, "Bluetooth: still off after 3 tries (%s): Save report shows each try", *err ? err : "no firmware");
     return st;
@@ -417,8 +436,6 @@ static void apply(void) {
         snprintf(note, sizeof note, "the firmware's second limit (%.0f W) caps it", L.mmio.pl1);
     write_status(note);
 }
-static volatile sig_atomic_t stop_now = 0;
-static void on_stop(int sig) { (void)sig; stop_now = 1; }
 static int own_dir(const char *d, mode_t mode, gid_t gid) {   // a real folder owned by root (not a link put there)
     struct stat st;
     if (mkdir(d, mode) && errno != EEXIST) return -1;
