@@ -784,7 +784,7 @@ jobs:
           ge install "$GX" > /dev/null; printf started > "$GT"
           ge CLAW_LADDER_HEALTH=failed check | tee "$T/gx6.log"; chk grep -q "today's driver is back" "$T/gx6.log"
           python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'
-          sudo rm -rf "$T/gn" "$T/gp"; rm -rf "$D"/efi-backups/*-before-gfx-next
+          sudo rm -rf "$T/gn" "$T/gp"; sudo rm -rf "$D"/efi-backups/*-before-gfx-next
           # one-tap backup, then restore after a change: the EFI comes back as it was
           mkdir -p "$T/bkdest"; echo | "$A" --cli-backup "$T/bkdest" | tee "$T/bk.log"; chk grep -q 'keep it private' "$T/bk.log"
           bk=$(ls -d "$T"/bkdest/ClawMac-backup-*/ | head -1); chk test -f "$bk/RESTORE.txt"; chk test -f "$bk/EFI/OC/config.plist"
