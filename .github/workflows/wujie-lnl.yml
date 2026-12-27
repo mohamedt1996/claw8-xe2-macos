@@ -811,6 +811,10 @@ jobs:
             python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'
             # the check in the same start as the install leaves it for the next start
             ge install "$GX" > /dev/null; ge CLAW_TEST_BOOT=b1 check | tee "$T/gx7.log"; chk grep -q "trial is the next start" "$T/gx7.log"; chk test "$(cat "$GT")" = armed
+            # with this Mac's own start id (kern.bootsessionuuid): the marker holds it, and a check in the same start waits
+            printf failed > "$GT"; ge CLAW_TEST_BOOTARGS=clawgfxsafe=1 check > /dev/null; chk test ! -e "$T/gn.pending"   # settle the same-start trial above first
+            ge CLAW_TEST_BOOT= install "$GX" > /dev/null; cat "$T/gn.pending"; grep -Eq '^trial [0-9A-Fa-f-]{36}$' "$T/gn.pending" || { echo "::error::marker without this start's id"; exit 1; }
+            ge CLAW_TEST_BOOT= check | tee "$T/gx7b.log"; chk grep -q "trial is the next start" "$T/gx7b.log"; chk test "$(cat "$GT")" = armed
             # the note was lost: ClawTrial starts OCSAFE (clawgfxsafe=1), macOS sees the marker and puts today's back
             : > "$GT"; ge status | tee "$T/gx8.log"; chk grep -q 'pending: yes' "$T/gx8.log"
             ge CLAW_TEST_BOOTARGS=clawgfxsafe=1 check | tee "$T/gx9.log"; chk grep -q "today's driver is back" "$T/gx9.log"

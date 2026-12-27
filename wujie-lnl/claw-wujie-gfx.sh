@@ -978,7 +978,10 @@ GFXN_LOG=$(dirname "$LADDER_LOG")/graphics-update.txt
 gt_get() { if [ -n "${CLAW_GT_FILE:-}" ]; then cat "$CLAW_GT_FILE" 2>/dev/null; else nvram "$GT_VAR" 2>/dev/null | awk '{print $2}'; fi | tr -d '\r\n'; }
 gt_set() { if [ -n "${CLAW_GT_FILE:-}" ]; then printf '%s' "$1" > "$CLAW_GT_FILE"; else nvram "$GT_VAR=$1"; fi; }
 GPEND="$GN.pending"   # "trial <boot>" from the install on, "safe-oc <boot>" after a go-back that couldn't finish; gone once settled
-boot_id() { if [ -n "${CLAW_TEST_BOOT:-}" ]; then echo "$CLAW_TEST_BOOT"; else sysctl -n kern.boottime 2>/dev/null | sed 's/.*sec = \([0-9]*\).*/\1/'; fi; }
+boot_id() {   # one value per start: kern.bootsessionuuid (kern.boottime moves when the clock is corrected)
+	if [ -n "${CLAW_TEST_BOOT:-}" ]; then echo "$CLAW_TEST_BOOT"; return; fi
+	local u; u=$(sysctl -n kern.bootsessionuuid 2>/dev/null | tr -d ' \r\n'); echo "${u:-unknown}"
+}
 gfxn_safe_start() { grep -q 'clawgfxsafe=1' <<<"$(sysctl -n kern.bootargs 2>/dev/null) ${CLAW_TEST_BOOTARGS:-}"; }
 gfxn_pending() {   # a trial or a go-back isn't settled: the note, the marker, a Safe start of ours, or the trial's files on the EFI (when mounted)
 	case $(gt_get) in armed|started|failed) return 0;; esac

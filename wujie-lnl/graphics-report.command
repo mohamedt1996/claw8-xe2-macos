@@ -75,8 +75,9 @@ tmo() { s=$1; shift; "$@" & p=$!; ( sleep "$s"; kill $p 2>/dev/null ) & k=$!; wa
   echo "== NVRAM check: a harmless variable of ours, written at each start (by the report job), read back at the next"
   # shows whether a value written in macOS reaches the firmware and survives a restart on this machine (before any graphics trial relies on it)
   NV=3C1A7D52-9B4E-4F6A-8D2E-C1A5E0F7B913:ClawNvramCheck; prev=$(nvram "$NV" 2>/dev/null | awk '{print $2}')
-  echo "  found: ${prev:-none} (boot-N names the start that wrote it)"; echo "  this start began: $(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/')"
-  if [ "$(id -u)" = 0 ]; then nvram "$NV=boot-$(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/')-written-$(date +%s)" && echo "  written: $(nvram "$NV" | awk '{print $2}')"; else echo "  (not written: run by the report job as root)"; fi
+  BS=$(sysctl -n kern.bootsessionuuid 2>/dev/null | tr -d ' \r\n')   # one value per start (boottime moves when the clock is corrected)
+  echo "  found: ${prev:-none} (boot-<id> names the start that wrote it)"; echo "  this start: boot-${BS:-unknown}"
+  if [ "$(id -u)" = 0 ]; then nvram "$NV=boot-${BS:-unknown}-written-$(date +%s)" && echo "  written: $(nvram "$NV" | awk '{print $2}')"; else echo "  (not written: run by the report job as root)"; fi
   echo "== video: what VideoToolbox offers here, and unprotected test streams (H.264, HEVC SDR, HEVC HDR10, a variant switch)"
   VT=""; for c in "${CLAW_CLAWMAC:-}" /Volumes/CLAWMAC; do [ -n "$c" ] && [ -x "$c/claw-gfx/clawvt" ] && [ -d "$c/claw-gfx/vt-streams" ] && { VT=$c/claw-gfx; break; }; done
   if [ -n "$VT" ]; then tmo 150 "$VT/clawvt" "$VT/vt-streams" 2>&1 | head -120; else echo "  (clawvt or its streams not on CLAWMAC)"; fi
