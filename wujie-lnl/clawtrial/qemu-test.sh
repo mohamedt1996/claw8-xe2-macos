@@ -1,5 +1,5 @@
 #!/bin/bash
-# ClawTrial.efi on OVMF in QEMU: the note's path through armed -> started -> failed and the fallbacks, with stand-ins
+# ClawTrial.efi on OVMF in QEMU: the note's path through armed -> started -> failed, a missing or unknown note, and the fallbacks, with stand-ins
 # for OpenCore that print what started. NVRAM (OVMF_VARS) is kept between starts, as the Claw's firmware keeps it.
 # Needs qemu-system-x86_64, OVMF (4M), mtools. Usage: qemu-test.sh <folder from "build.sh <folder> test">
 set -euo pipefail
@@ -22,12 +22,15 @@ boot() {   # expected "CLAWTEST" line
 }
 setnote() { put "set-$1.efi" BOOT/BOOTx64.efi; boot "SET note=$1"; put ClawTrial.efi BOOT/BOOTx64.efi; }
 put fake-oc.efi OC/OpenCore.efi; put fake-ocsafe.efi OCSAFE/OpenCore.efi
-echo "== no note: OC"; put ClawTrial.efi BOOT/BOOTx64.efi; boot "OC note=none"
+echo "== no note (never reached the firmware, or lost): OCSAFE"; put ClawTrial.efi BOOT/BOOTx64.efi; boot "OCSAFE note=none"
+echo "== no note again: still OCSAFE"; boot "OCSAFE note=none"
 echo "== armed: OC once, note started"; setnote armed; boot "OC note=started"
 echo "== that start never reported back: OCSAFE, note failed"; boot "OCSAFE note=failed"
 echo "== failed stays on OCSAFE"; boot "OCSAFE note=failed"
 echo "== macOS cleared the note (ok): OC"; setnote ok; boot "OC note=ok"
 echo "== armed, OC folder missing: OCSAFE"; setnote armed; del OC/OpenCore.efi; boot "OCSAFE note=started"
 echo "== failed, OCSAFE folder missing: OC"; put fake-oc.efi OC/OpenCore.efi; boot "OCSAFE note=failed"; del OCSAFE/OpenCore.efi; boot "OC note=failed"
+echo "== an unknown note: OCSAFE"; put fake-oc.efi OC/OpenCore.efi; put fake-ocsafe.efi OCSAFE/OpenCore.efi; setnote junk; boot "OCSAFE note=junk"
+echo "== an unknown note, OCSAFE missing: OC"; del OCSAFE/OpenCore.efi; boot "OC note=junk"
 echo "== no OpenCore folders at all: OpenCore's own start file"; setnote ok; del OC/OpenCore.efi; boot "ORIG note=ok"
 echo "all ClawTrial checks passed"

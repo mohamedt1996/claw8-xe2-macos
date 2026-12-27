@@ -775,7 +775,8 @@ jobs:
             (cd "$GX" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS)
             mkdir -p "$D/EFI/BOOT"; [ -f "$D/EFI/BOOT/BOOTx64.efi" ] || echo opencore-start > "$D/EFI/BOOT/BOOTx64.efi"
             ge() { local e=(); while [[ "${1:-}" == *=* ]]; do e+=("$1"); shift; done
-                   sudo env CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_GT_FILE="$GT" CLAW_GFXN_DIR="$T/gn" CLAW_GFXP_DIR="$T/gp" CLAW_NO_REBOOT=1 CLAW_LADDER_LOG="$T/gx/a.txt" ${e[@]+"${e[@]}"} bash "$S" gfx-next "$@"; }
+                   sudo env CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_GT_FILE="$GT" CLAW_GFXN_DIR="$T/gn" CLAW_GFXP_DIR="$T/gp" CLAW_NO_REBOOT=1 CLAW_LADDER_LOG="$T/gx/a.txt" \
+                     CLAW_TEST_BOOT=$([ "${1:-}" = install ] && echo b1 || echo b2) CLAW_TEST_BOOTENTRIES= ${e[@]+"${e[@]}"} bash "$S" gfx-next "$@"; }
             ditto "$D/EFI" "$T/gx0"; ba1=$(ba "$D")
             ge install "$GX" | tee "$T/gx1.log"; chk grep -q 'ready: restart' "$T/gx1.log"
             chk test "$(cat "$GT")" = armed; chk test -f "$D/EFI/OCSAFE/config.plist"; chk test -f "$D/EFI/OC/Kexts/IntelXe.kext/claw-test-new"
@@ -808,7 +809,34 @@ jobs:
             ge install "$GX" > /dev/null; printf started > "$GT"
             ge CLAW_LADDER_HEALTH=failed check | tee "$T/gx6.log"; chk grep -q "today's driver is back" "$T/gx6.log"
             python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'
-            sudo rm -rf "$T/gn" "$T/gp"; sudo rm -rf "$D"/efi-backups/*-before-gfx-next
+            # the check in the same start as the install leaves it for the next start
+            ge install "$GX" > /dev/null; ge CLAW_TEST_BOOT=b1 check | tee "$T/gx7.log"; chk grep -q "trial is the next start" "$T/gx7.log"; chk test "$(cat "$GT")" = armed
+            # the note was lost: ClawTrial starts OCSAFE (clawgfxsafe=1), macOS sees the marker and puts today's back
+            : > "$GT"; ge status | tee "$T/gx8.log"; chk grep -q 'pending: yes' "$T/gx8.log"
+            ge CLAW_TEST_BOOTARGS=clawgfxsafe=1 check | tee "$T/gx9.log"; chk grep -q "today's driver is back" "$T/gx9.log"
+            chk test ! -e "$T/gn.pending"; python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'
+            # a start that didn't come through the trial's start file (note still armed, or lost, and no Safe start): today's back
+            for n in armed ""; do ge install "$GX" > /dev/null; printf '%s' "$n" > "$GT"
+              ge CLAW_LADDER_HEALTH=healthy check | tee "$T/gx10.log"; chk grep -q "didn't come through the trial's start file" "$T/gx10.log"
+              chk test ! -e "$D/EFI/OCSAFE"; python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'; done
+            # install refuses when something could start EFI/OC directly: a boot entry, or OpenCore's own entry
+            if ge CLAW_TEST_BOOTENTRIES=8BE4DF61-93CA-11D2-AA0D-00E098032B8C:Boot0003 install "$GX" > "$T/gx11.log" 2>&1; then echo "::error::install over a boot entry to EFI/OC"; exit 1; fi
+            chk grep -q "boot entry starts EFI/OC directly" "$T/gx11.log"; chk test ! -e "$T/gn.pending"
+            sudo cp "$D/EFI/OC/config.plist" "$T/cfg-keep.plist"; sudo plutil -replace Misc.Boot.LauncherOption -string Full "$D/EFI/OC/config.plist"
+            if ge install "$GX" > "$T/gx12.log" 2>&1; then echo "::error::install with LauncherOption on"; exit 1; fi
+            chk grep -q "LauncherOption" "$T/gx12.log"; sudo cp "$T/cfg-keep.plist" "$D/EFI/OC/config.plist"
+            python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'
+            # a go-back that can't put today's files back: EFI/OC itself in Safe mode, the next start tries again and returns to Accel
+            ge install "$GX" > /dev/null; printf started > "$GT"; ge CLAW_LADDER_HEALTH=healthy check > /dev/null; chk test -f "$T/gn/.installed"
+            sudo mv "$T/gp/EFI/IntelXe.kext" "$T/gp-IntelXe.kext"
+            if ge undo > "$T/gx13.log" 2>&1; then echo "::error::go-back reported success without today's IntelXe.kext"; exit 1; fi
+            cat "$T/gx13.log"; chk grep -q "starts in Safe mode next" "$T/gx13.log"; chk grep -q '^safe-oc ' "$T/gn.pending"
+            case " $(ba "$D") " in *" -intelxefb_off "*" clawgfxsafe=1 "*) ;; *) echo "::error::EFI/OC not in Safe mode after a failed go-back"; exit 1;; esac
+            sudo mv "$T/gp-IntelXe.kext" "$T/gp/EFI/IntelXe.kext"
+            ge CLAW_TEST_BOOT=b3 CLAW_TEST_BOOTARGS=clawgfxsafe=1 check | tee "$T/gx14.log"; chk grep -q "restarting in Accel" "$T/gx14.log"
+            chk test ! -e "$T/gn.pending"; chk test "$(cat "$GT")" = ok; chk test "$(ba "$D")" = "$ba1"
+            python3 tools/drive-diff.py "$D/EFI" "$T/gx0" 'OC/config.plist.bak-*'
+            sudo rm -rf "$T/gn" "$T/gp" "$T/gn.pending"; sudo rm -rf "$D"/efi-backups/*-before-gfx-next
           fi
           # one-tap backup, then restore after a change: the EFI comes back as it was
           mkdir -p "$T/bkdest"; echo | "$A" --cli-backup "$T/bkdest" | tee "$T/bk.log"; chk grep -q 'keep it private' "$T/bk.log"

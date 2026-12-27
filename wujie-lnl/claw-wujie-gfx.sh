@@ -429,7 +429,8 @@ for pass in 1 2; do
 		tr -d '\r' < "$G" > /tmp/claw-ladder.sh
 		CLAW_LADDER_LOG=$R/accel-ladder.txt bash /tmp/claw-ladder.sh ladder check >> "$R/accel-ladder-run.txt" 2>&1
 	fi
-	if [ $pass = 1 ] && nvram 3C1A7D52-9B4E-4F6A-8D2E-C1A5E0F7B913:ClawGfxTrial 2>/dev/null | grep -Eq '[[:space:]](armed|started|failed)$'; then
+	if [ $pass = 1 ] && { nvram 3C1A7D52-9B4E-4F6A-8D2E-C1A5E0F7B913:ClawGfxTrial 2>/dev/null | grep -Eq '[[:space:]](armed|started|failed)$' ||
+		[ -f /usr/local/share/claw/gfx-next.pending ] || grep -q 'clawgfxsafe=1' <<<"$(sysctl -n kern.bootargs 2>/dev/null)"; }; then
 		G="$C/claw-gfx/claw-wujie-gfx.sh"; [ -n "$C" ] && [ -f "$G" ] || G=$D/claw-wujie-gfx.sh
 		tr -d '\r' < "$G" > /tmp/claw-gfxn.sh
 		CLAW_LADDER_LOG=$R/accel-ladder.txt bash /tmp/claw-gfxn.sh gfx-next check >> "$R/graphics-update-run.txt" 2>&1
@@ -662,7 +663,7 @@ apply_update() {   # <ClawMac-update folder>
 	efi_mount
 	st=$(modes_get ladder)
 	case $st in running*) die "an Accel test is running ($st): let it finish, then update";; esac
-	case $(gt_get) in armed|started|failed) die "the graphics update's trial start hasn't finished: restart once and leave the Claw on for 5 minutes, then update";; esac
+	gfxn_pending && die "the graphics update's trial start or go-back hasn't finished: restart once and leave the Claw on for 5 minutes, then update"
 	# the drive's graphics payload (claw-gfx, made in Windows from pinned sources) has to be the one this update
 	# expects: its SOURCES.txt names the pins; a newer graphics driver comes only through ClawMacSetup's Apply
 	local pin v
@@ -976,6 +977,24 @@ GP=${CLAW_GFXP_DIR:-/usr/local/share/claw/gfx-prev}   # what it replaced
 GFXN_LOG=$(dirname "$LADDER_LOG")/graphics-update.txt
 gt_get() { if [ -n "${CLAW_GT_FILE:-}" ]; then cat "$CLAW_GT_FILE" 2>/dev/null; else nvram "$GT_VAR" 2>/dev/null | awk '{print $2}'; fi | tr -d '\r\n'; }
 gt_set() { if [ -n "${CLAW_GT_FILE:-}" ]; then printf '%s' "$1" > "$CLAW_GT_FILE"; else nvram "$GT_VAR=$1"; fi; }
+GPEND="$GN.pending"   # "trial <boot>" from the install on, "safe-oc <boot>" after a go-back that couldn't finish; gone once settled
+boot_id() { if [ -n "${CLAW_TEST_BOOT:-}" ]; then echo "$CLAW_TEST_BOOT"; else sysctl -n kern.boottime 2>/dev/null | sed 's/.*sec = \([0-9]*\).*/\1/'; fi; }
+gfxn_safe_start() { grep -q 'clawgfxsafe=1' <<<"$(sysctl -n kern.bootargs 2>/dev/null) ${CLAW_TEST_BOOTARGS:-}"; }
+gfxn_pending() {   # a trial or a go-back isn't settled: the note, the marker, a Safe start of ours, or the trial's files on the EFI (when mounted)
+	case $(gt_get) in armed|started|failed) return 0;; esac
+	[ -f "$GPEND" ] && return 0
+	gfxn_safe_start && return 0
+	[ -n "${MNT:-}" ] && [ -d "$MNT/EFI" ] && { [ -f "$MNT/EFI/BOOT/BOOTx64-oc.efi" ] || [ -e "$MNT/EFI/OCSAFE" ]; } && return 0
+	return 1
+}
+gfxn_boot_entries() {   # firmware or OpenCore boot entries that would start EFI\OC or EFI\OCSAFE directly, past the trial's start file
+	local v d
+	[ -n "${CLAW_TEST_BOOTENTRIES+x}" ] && { echo "$CLAW_TEST_BOOTENTRIES"; return; }
+	for v in $(nvram -p 2>/dev/null | grep -oE '^(8BE4DF61-93CA-11D2-AA0D-00E098032B8C|4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102):Boot[0-9A-Fa-f]{4}'); do
+		d=$(nvram -x "$v" 2>/dev/null | plutil -extract "$v" raw -o - - 2>/dev/null | base64 -D 2>/dev/null | LC_ALL=C tr -d '\000' | LC_ALL=C tr '[:lower:]' '[:upper:]')
+		case $d in *'\EFI\OC\'*|*'\EFI\OCSAFE\'*) echo "$v";; esac
+	done
+}
 gfxn_note() { mkdir -p "$(dirname "$GFXN_LOG")" 2>/dev/null; echo "$(date '+%Y-%m-%d %H:%M:%S') $*" | tee -a "$GFXN_LOG"; }
 gfxn_lib() {   # <folder with Extensions/ and GPUBundles/NVMTLDriverLib.bundle>: the /Library part, then the kernel collection
 	local L=$1 k
@@ -1015,6 +1034,7 @@ gfxn_mark() {   # trial|installed|off: CLAWMAC/claw-gfx-next, so Windows' ClawMa
 gfxn_status() {
 	local st; st=$(gt_get)
 	echo "trial: ${st:-none}"
+	if gfxn_pending; then echo "pending: yes"; else echo "pending: no"; fi
 	if [ -f "$GN/.installed" ]; then echo "installed: $(cat "$GN/.installed")"; else echo "installed: no"; fi
 	[ -f "$GN/VERSIONS.txt" ] && sed 's/^/  new: /' "$GN/VERSIONS.txt"
 	[ -f "$GFXN_LOG" ] && { echo "last:"; tail -3 "$GFXN_LOG" | sed 's/^/  /'; }
@@ -1027,11 +1047,15 @@ gfxn_install() {   # <unpacked ClawMac-gfx-next folder>
 	for k in $KEXTS; do [ -d "$P/Library/Extensions/$k" ] || die "the graphics update has no $k: nothing changed"; done
 	[ -f "$P/Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/air-runtime/libLLVM.dylib" ] || die "the graphics update's Metal plugin has no libLLVM.dylib: nothing changed"
 	[ -f "$HERE/ClawTrial.efi" ] || die "the drive has no ClawTrial.efi: update the drive in Claw Update first (nothing changed)"
-	st=$(gt_get); case $st in ""|ok) ;; *) die "a graphics trial is already on ($st): nothing changed";; esac
+	gfxn_pending && die "a graphics trial or go-back isn't settled yet (note: $(gt_get), $(cat "$GPEND" 2>/dev/null || echo 'no marker')): restart once first (nothing changed)"
 	[ -f "$GN/.installed" ] && die "a graphics update is installed already: undo it first (nothing changed)"
 	[ -n "${CLAW_EFI_DIR:-}" ] || [ -d /Library/Extensions/IntelXeFB.kext ] || die "today's graphics driver isn't installed: nothing changed"
 	efi_mount
+	gfxn_pending && { efi_unmount; die "the EFI still has a graphics trial's files (OCSAFE or BOOTx64-oc.efi): restart once first (nothing changed)"; }
 	m=$(mode_of); [ "$m" = accel ] || die "the Claw isn't in Accel mode ($m): nothing changed"
+	[ "$($PB -c 'Print :Misc:Boot:LauncherOption' "$MNT/EFI/OC/config.plist" 2>/dev/null)" = Disabled ] ||
+		die "OpenCore's own boot entry is on (Misc > Boot > LauncherOption isn't Disabled), so the firmware could start EFI/OC past the trial's start file: nothing changed"
+	k=$(gfxn_boot_entries); [ -z "$k" ] || die "a boot entry starts EFI/OC directly ($(echo $k)), past the trial's start file: nothing changed"
 	case $(modes_get ladder) in running*) die "an Accel test is running: nothing changed";; esac
 	[ "$(modes_get screen2)" = try ] && die "the USB-C screen trial is on: let it finish first (nothing changed)"
 	free=$(df -k "$MNT" | awk 'NR==2 {print $4}'); need=$(( $(du -sk "$MNT/EFI/OC" | cut -f1) + 20480 ))
@@ -1047,22 +1071,23 @@ gfxn_install() {   # <unpacked ClawMac-gfx-next folder>
 		ditto /Library/GPUBundles/NVMTLDriverLib.bundle "$GP/GPUBundles/NVMTLDriverLib.bundle" || die "could not keep today's Metal plugin: nothing changed"
 	fi
 	: > "$GP/.complete"
+	echo "trial $(boot_id)" > "$GPEND" || die "could not write $GPEND: nothing changed"
 	# the fallback: OC in Safe mode
-	rm -rf "$MNT/EFI/OCSAFE"; ditto "$MNT/EFI/OC" "$MNT/EFI/OCSAFE" || { rm -rf "$MNT/EFI/OCSAFE"; die "could not copy EFI/OC: nothing changed"; }
-	OCN=OCSAFE; set_mode safe >/dev/null || { OCN=OC; rm -rf "$MNT/EFI/OCSAFE"; die "could not set the Safe copy: nothing changed"; }
+	rm -rf "$MNT/EFI/OCSAFE"; ditto "$MNT/EFI/OC" "$MNT/EFI/OCSAFE" || { rm -rf "$MNT/EFI/OCSAFE"; rm -f "$GPEND"; die "could not copy EFI/OC: nothing changed"; }
+	OCN=OCSAFE; set_mode safe >/dev/null || { OCN=OC; rm -rf "$MNT/EFI/OCSAFE"; rm -f "$GPEND"; die "could not set the Safe copy: nothing changed"; }
 	plutil -replace "NVRAM.Add.$APPLE.boot-args" -string "$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)") clawgfxsafe=1" "$(CFG)"
 	rm -f "$MNT/EFI/OCSAFE/config.plist.bak-"*; OCN=OC
 	ok "EFI/OCSAFE: the same EFI in Safe mode, for a start that doesn't finish"
 	# the note and the trial's start file before any new file: from here a power cut or an unplugged drive ends in the
 	# check's undo (no "ready" mark in OCSAFE), and a start that doesn't finish ends in OCSAFE
 	gt_set armed
-	[ "$(gt_get)" = armed ] || { rm -rf "$MNT/EFI/OCSAFE"; die "the Claw didn't keep the trial's note in NVRAM: nothing changed"; }
+	[ "$(gt_get)" = armed ] || { rm -rf "$MNT/EFI/OCSAFE"; rm -f "$GPEND"; gt_set ok; die "the Claw didn't keep the trial's note in NVRAM: nothing changed"; }
 	[ -f "$MNT/EFI/BOOT/BOOTx64-oc.efi" ] || cp "$MNT/EFI/BOOT/BOOTx64.efi" "$MNT/EFI/BOOT/BOOTx64-oc.efi"
 	cmp -s "$MNT/EFI/BOOT/BOOTx64.efi" "$MNT/EFI/BOOT/BOOTx64-oc.efi" || cmp -s "$MNT/EFI/BOOT/BOOTx64.efi" "$HERE/ClawTrial.efi" ||
-		{ gt_set ok; rm -rf "$MNT/EFI/OCSAFE"; die "EFI/BOOT/BOOTx64.efi isn't OpenCore's: nothing changed"; }
+		{ gt_set ok; rm -rf "$MNT/EFI/OCSAFE"; rm -f "$GPEND"; die "EFI/BOOT/BOOTx64.efi isn't OpenCore's: nothing changed"; }
 	cp "$HERE/ClawTrial.efi" "$MNT/EFI/BOOT/BOOTx64.efi.new" && cmp -s "$HERE/ClawTrial.efi" "$MNT/EFI/BOOT/BOOTx64.efi.new" &&
 		mv -f "$MNT/EFI/BOOT/BOOTx64.efi.new" "$MNT/EFI/BOOT/BOOTx64.efi" ||
-		{ rm -f "$MNT/EFI/BOOT/BOOTx64.efi.new"; gfxn_boot_restore; gt_set ok; die "could not write the trial's start file: nothing changed"; }
+		{ rm -f "$MNT/EFI/BOOT/BOOTx64.efi.new"; gfxn_boot_restore; gt_set ok; rm -f "$GPEND"; die "could not write the trial's start file: nothing changed"; }
 	sync
 	# the new files
 	echo "== new graphics driver: /Library"
@@ -1084,15 +1109,25 @@ gfxn_undo_files() {   # today's files back (EFI mounted): /Library, IntelXe.kext
 	local r=0
 	gfxn_lib "$GP" || { warn "/Library: today's driver could not be put back"; r=1; }
 	gfxn_efi_kext "$GP/EFI/IntelXe.kext" || { warn "EFI/OC: today's IntelXe.kext could not be put back"; r=1; }
-	if [ $r = 0 ]; then gfxn_boot_restore; gt_set ok; rm -rf "$GN"; gfxn_mark off; else gt_set failed; fi   # failed: the next starts stay in Safe mode
+	if [ $r = 0 ]; then gfxn_boot_restore; gt_set ok; rm -rf "$GN"; gfxn_mark off; rm -f "$GPEND"; else gt_set failed; fi   # failed: the next starts stay in Safe mode
 	return $r
 }
 gfxn_check() {   # report job, every start: the trial's result
-	local st h
-	st=$(gt_get)
-	case $st in armed|started|failed) ;; *) return 0;; esac
+	local st h safe=0 pm
+	st=$(gt_get); gfxn_safe_start && safe=1; pm=$(cat "$GPEND" 2>/dev/null)
+	case $st in armed|started|failed) ;; *) [ $safe = 1 ] || [ -n "$pm" ] || return 0;; esac
+	[ -n "$pm" ] && [ "${pm#* }" = "$(boot_id)" ] && [ $safe = 0 ] && { echo "installed in this start: the trial is the next start"; return 0; }
 	efi_mount
-	if [ "$st" = failed ] || grep -q 'clawgfxsafe=1' <<<"$(sysctl -n kern.bootargs 2>/dev/null) ${CLAW_TEST_BOOTARGS:-}"; then
+	if [ "${pm%% *}" = safe-oc ]; then   # a go-back that couldn't finish put EFI/OC in Safe mode: try it again
+		gfxn_note "putting today's graphics driver back again (EFI/OC stays in Safe mode until that works)"
+		if gfxn_undo_files; then OCN=OC; set_mode accel >/dev/null; rm -f "$GPEND"; gfxn_note "today's driver is back: restarting in Accel"; efi_unmount; ladder_reboot
+		else echo "safe-oc $(boot_id)" > "$GPEND"; gfxn_note "still not all of today's driver is back: the Claw stays in Safe mode (see above)"; efi_unmount; fi
+		return 0
+	fi
+	if [ -f "$GN/.installed" ] && [ $safe = 0 ] && [ ! -e "$MNT/EFI/OCSAFE" ] && [ ! -f "$MNT/EFI/BOOT/BOOTx64-oc.efi" ]; then
+		rm -f "$GPEND"; [ "$st" = ok ] || gt_set ok; efi_unmount; return 0   # kept already; only a stale marker or note was left
+	fi
+	if [ "$st" = failed ] || [ $safe = 1 ]; then
 		gfxn_note "the trial start didn't finish (note: $st): putting today's graphics driver back"
 		if gfxn_undo_files; then gfxn_note "today's driver is back: restarting"; efi_unmount; ladder_reboot
 		else gfxn_note "not all of today's driver could be put back: the Claw keeps starting in Safe mode (see above)"; efi_unmount; fi
@@ -1103,11 +1138,16 @@ gfxn_check() {   # report job, every start: the trial's result
 		if gfxn_undo_files; then gfxn_note "today's driver is back: restarting"; else gfxn_note "not all of today's driver could be put back (see above)"; fi
 		efi_unmount; ladder_reboot; return 0
 	fi
+	if [ "$st" != started ]; then   # this start didn't come through the trial's start file: the note was lost, or something started EFI/OC directly
+		gfxn_note "this start didn't come through the trial's start file (note: ${st:-none}): putting today's graphics driver back"
+		if gfxn_undo_files; then gfxn_note "today's driver is back: restarting"; else gfxn_note "not all of today's driver could be put back: the Claw starts in Safe mode next"; fi
+		efi_unmount; ladder_reboot; return 0
+	fi
 	h=$(ladder_health)
 	if [ "${h%% *}" = unsure ]; then [ -n "${CLAW_LADDER_HEALTH:-}" ] || sleep 120; h=$(ladder_health); [ "${h%% *}" = unsure ] && h="failed ${h#* } (not steady after 5 min)"; fi
 	gfxn_note "trial start: ${h%% *} (${h#* })"
 	if [ "${h%% *}" = healthy ]; then
-		gfxn_boot_restore; gt_set ok; date '+%Y-%m-%d %H:%M' > "$GN/.installed"; gfxn_mark installed
+		gfxn_boot_restore; gt_set ok; date '+%Y-%m-%d %H:%M' > "$GN/.installed"; gfxn_mark installed; rm -f "$GPEND"
 		gfxn_note "the new graphics driver is kept"
 		efi_unmount; return 0
 	fi
@@ -1117,8 +1157,14 @@ gfxn_check() {   # report job, every start: the trial's result
 gfxn_undo_manual() {   # Claw Update's "go back": today's files back, used from the next start
 	[ -f "$GN/.installed" ] || die "no graphics update is installed"
 	[ -f "$GP/.complete" ] || die "today's driver wasn't kept ($GP): use Windows' ClawMacSetup to put it back"
+	gfxn_pending && die "a graphics trial or go-back isn't settled yet: restart once first"
 	efi_mount
-	gfxn_undo_files || die "not all of today's driver could be put back (see above)"
+	if ! gfxn_undo_files; then   # OpenCore's own start file is in place, so the note alone wouldn't stop a normal start with mixed files
+		OCN=OC; set_mode safe >/dev/null && plutil -replace "NVRAM.Add.$APPLE.boot-args" -string "$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)") clawgfxsafe=1" "$(CFG)" &&
+			echo "safe-oc $(boot_id)" > "$GPEND"
+		[ -n "${CLAW_EFI_DIR:-}" ] || nvram boot-args="$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")" 2>/dev/null || true
+		efi_unmount; die "not all of today's driver could be put back (see above): the Claw starts in Safe mode next and tries again by itself"
+	fi
 	efi_unmount; gfxn_note "went back to the earlier graphics driver"
 	ok "the earlier graphics driver is back: restart to use it"
 }
@@ -1302,8 +1348,8 @@ efi_restore() {   # [backup folder]: the newest efi-backups entry back onto the 
 	# Undo means the last update: the backups taken before an AirDrop switch are left out (that switch undoes itself)
 	[ -n "$bk" ] || bk=$(ls -d "$CLAWMAC_ROOT"/efi-backups/*/ 2>/dev/null | grep -v -- '-before-airdrop-\|-before-fingerprint-\|-before-sdcard-\|-before-bootlog-\|-before-screen2-\|-before-gfx-next' | sort | tail -1)
 	[ -d "$bk/EFI/OC" ] || die "no EFI backup in $CLAWMAC_ROOT/efi-backups"
-	case $(gt_get) in armed|started|failed) die "the graphics update's trial start hasn't finished: restart once and wait 5 minutes first";; esac
 	efi_mount
+	gfxn_pending && { efi_unmount; die "the graphics update's trial start or go-back hasn't finished: restart once and wait 5 minutes first"; }
 	rm -rf "$MNT/EFI/OC.restoring" "$MNT/EFI/OC.old" && ditto "$bk/EFI/OC" "$MNT/EFI/OC.restoring" && diff -rq "$bk/EFI/OC" "$MNT/EFI/OC.restoring" >/dev/null ||
 		{ rm -rf "$MNT/EFI/OC.restoring"; die "could not copy $bk: nothing changed"; }
 	: > "$MNT/EFI/OC.restoring/.claw-checked"; sync

@@ -15,7 +15,7 @@ mk() {   # out.efi src.c [cflags]
 }
 mk ClawTrial clawtrial.c
 if [ "${2:-}" = test ]; then
-	mk set-armed test-app.c -DSET_STATE='"armed"'; mk set-ok test-app.c -DSET_STATE='"ok"'
+	mk set-armed test-app.c -DSET_STATE='"armed"'; mk set-ok test-app.c -DSET_STATE='"ok"'; mk set-junk test-app.c -DSET_STATE='"junk"'
 	mk fake-oc test-app.c -DNAME='L"OC"'; mk fake-ocsafe test-app.c -DNAME='L"OCSAFE"'; mk fake-orig test-app.c -DNAME='L"ORIG"'
 fi
 ls -l "$O"

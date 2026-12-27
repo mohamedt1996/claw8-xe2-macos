@@ -4,7 +4,9 @@
  *   armed    the update is in place: write "started" and start EFI\OC (new driver, Accel)
  *   started  the trial start never reported back (panic, hang, power cut): write "failed" and start EFI\OCSAFE
  *   failed   start EFI\OCSAFE (Safe mode, today's driver comes back from macOS)
- *   other    start EFI\OC
+ *   ok       start EFI\OC (macOS settled the trial; it normally puts OpenCore's own start file back first)
+ *   anything else, or no note at all: start EFI\OCSAFE. This file is in place only during a trial, so a note that
+ *            never reached the firmware or was lost must not let a new driver that panics start again and again.
  * The firmware keeps the note before macOS starts, so a panic in the new driver cannot repeat: the next start
  * goes to OCSAFE. If "started" cannot be written, it starts OCSAFE (macOS then undoes the update).
  * A folder that does not start is followed by the other one, then by OpenCore's own BOOTx64-oc.efi.
@@ -74,8 +76,11 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab)
 	} else if (is(st, "failed")) {
 		use_safe = TRUE;
 		Print(L"ClawTrial: failed: Safe\n");
+	} else if (is(st, "ok")) {
+		Print(L"ClawTrial: ok: OpenCore\n");
 	} else {
-		Print(L"ClawTrial: no trial\n");
+		use_safe = TRUE;
+		Print(L"ClawTrial: no usable note (%a): Safe\n", st[0] ? "unknown" : "none");
 	}
 	order[0] = use_safe ? safe : oc;
 	order[1] = use_safe ? oc : safe;

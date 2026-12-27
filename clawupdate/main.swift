@@ -236,14 +236,15 @@ func parseGfxFeed(_ data: Data) throws -> GfxFeed {
     return GfxFeed(build: build, zip: zip, sha256: sha, size: size, versions: (o["versions"] as? String ?? "").filter { $0.isLetter || $0.isNumber || " .,:()-".contains($0) })
 }
 /// "gfx-next status" (no password): trial note and whether an update is installed
-func gfxState() -> (trial: String, installed: Bool) {
+func gfxState() -> (trial: String, installed: Bool, pending: Bool) {
     let out = run("/bin/bash", [clawmac + "/claw-gfx/claw-wujie-gfx.sh", "gfx-next", "status"]).1
-    var t = "none", i = false
+    var t = "none", i = false, p = false
     for l in out.split(separator: "\n") {
         if l.hasPrefix("trial: ") { t = String(l.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
         if l.hasPrefix("installed: ") { i = !l.hasSuffix(" no") }
+        if l.hasPrefix("pending: ") { p = l.hasSuffix(" yes") }
     }
-    return (t, i)
+    return (t, i, p || gfxTrialPending(t))
 }
 func gfxTrialPending(_ t: String) -> Bool { ["armed", "started", "failed"].contains(t) }
 func gfxVerifyAndUnpack(zip: String, feed: GfxFeed, log: (String) -> Void) throws -> String {
@@ -580,10 +581,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         webBtn.isEnabled = !busy
         if clawmacPresent() {
             let g = gfxState()
-            gfxBtn.title = gfxTrialPending(g.trial) ? "Graphics update: trial pending"
+            gfxBtn.title = g.pending ? "Graphics update: trial pending"
                 : g.installed ? "Graphics update: on, go back…" : "Graphics update (test)…"
-            gfxBtn.isEnabled = !busy && !gfxTrialPending(g.trial)
-            gfxBtn.isHidden = !gfxTrialFile() && !g.installed && !gfxTrialPending(g.trial)
+            gfxBtn.isEnabled = !busy && !g.pending
+            gfxBtn.isHidden = !gfxTrialFile() && !g.installed && !g.pending
         } else { gfxBtn.isEnabled = false; gfxBtn.isHidden = true }
         guard let f = feed else { updateBtn.isEnabled = false; return }
         updateBtn.isEnabled = !busy && clawmacPresent() && !needsWindows(f)
@@ -903,7 +904,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func gfxUpdate() {
         guard !busy, clawmacPresent() else { return }
         let g = gfxState()
-        if gfxTrialPending(g.trial) { return }
+        if g.pending { return }
         if !g.installed && !gfxTrialFile() { return }
         if g.installed {
             let a = NSAlert()
