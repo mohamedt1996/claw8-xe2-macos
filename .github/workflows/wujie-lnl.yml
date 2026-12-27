@@ -595,7 +595,12 @@ jobs:
         run: |
           # Linux's bash 5 parses things bash 3.2 does not (a case inside $( ) emptied the graphics report, Dec 27)
           bad=0
-          for f in wujie-lnl/*.command; do /bin/sh -n "$f" || { echo "::error::$f does not parse with macOS sh"; bad=1; }; done
+          # each with the shell its first line names (bash scripts use bash's own syntax); the reports run as sh <file>
+          for f in wujie-lnl/*.command; do
+            case "$(head -1 "$f")" in *bash*) sh_=/bin/bash;; *) sh_=/bin/sh;; esac
+            $sh_ -n "$f" || { echo "::error::$f does not parse with macOS $sh_"; bad=1; }
+          done
+          for f in wujie-lnl/usb-report.command wujie-lnl/graphics-report.command; do /bin/sh -n "$f" || { echo "::error::$f does not parse with macOS sh (the report job runs it with sh)"; bad=1; }; done
           /bin/bash -n wujie-lnl/claw-wujie-gfx.sh || { echo "::error::claw-wujie-gfx.sh does not parse with bash 3.2"; bad=1; }
           awk "/claw-reports.sh\" <<'JOB'/{f=1;next} /^JOB\$/{f=0} f" wujie-lnl/claw-wujie-gfx.sh > /tmp/job.sh
           /bin/bash -n /tmp/job.sh || { echo "::error::the start job does not parse with bash 3.2"; bad=1; }
