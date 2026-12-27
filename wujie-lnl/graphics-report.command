@@ -2,6 +2,7 @@
 # Graphics report: what the Arc 140V driver did, including the last boots that tried Accel (Metal). Writes
 # graphics-report.txt on CLAWMAC (or /tmp) and prints a short summary to photograph. No changes, no password.
 O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/null || O=/tmp/graphics-report.txt
+tmo() { s=$1; shift; "$@" & p=$!; ( sleep "$s"; kill $p 2>/dev/null ) & k=$!; wait $p; r=$?; kill $k 2>/dev/null; return $r; }
 {
   echo "== $(date) $(sw_vers -productVersion) $(sw_vers -buildVersion)"
   echo "== boot-args: $(nvram boot-args 2>/dev/null | cut -f2-)"
@@ -71,6 +72,9 @@ O=${CLAW_REPORT_DIR:-/Volumes/CLAWMAC}/graphics-report.txt; touch "$O" 2>/dev/nu
   # TV plays through mediaplaybackd and VTDecoderXPCService; -12906 no decoder, -12167 no render pipeline, -19152 content key
   log show --last 24h --style compact --predicate '(process == "TV" OR process == "mediaplaybackd" OR process == "VTDecoderXPCService" OR process == "coremediad" OR process == "fairplayd" OR process == "FairPlayHelper" OR process == "AppleTVAppPlaybackService" OR subsystem BEGINSWITH "com.apple.coremedia" OR subsystem BEGINSWITH "com.apple.avfoundation" OR subsystem BEGINSWITH "com.apple.videotoolbox") AND (eventMessage CONTAINS[c] "decompression session" OR eventMessage CONTAINS[c] "render pipeline" OR eventMessage CONTAINS[c] "signalled err" OR eventMessage CONTAINS[c] "FailedToPlayToEnd" OR eventMessage CONTAINS[c] "CoreMediaErrorDomain" OR eventMessage CONTAINS[c] "content key" OR eventMessage CONTAINS[c] "contentkey" OR eventMessage CONTAINS[c] "AppleGVA" OR eventMessage CONTAINS[c] "intelxedec" OR eventMessage CONTAINS[c] "intelxeav1" OR eventMessage CONTAINS[c] "-129" OR eventMessage CONTAINS[c] "-121" OR eventMessage CONTAINS[c] "-191" OR eventMessage CONTAINS[c] "-158" OR eventMessage CONTAINS[c] "codec" OR eventMessage CONTAINS[c] "hvc1" OR eventMessage CONTAINS[c] "avc1" OR eventMessage CONTAINS[c] "dvh1" OR eventMessage CONTAINS[c] "HDR" OR eventMessage CONTAINS[c] "DolbyVision" OR eventMessage CONTAINS[c] "RESOLUTION" OR eventMessage CONTAINS[c] "variant" OR eventMessage CONTAINS[c] "VTIsHardwareDecodeSupported" OR eventMessage CONTAINS[c] "protected")' 2>/dev/null \
     | sed -E 's#[a-z]+://[^ "<>]+#<link>#g; s#[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}#<account>#g; s#(title|name|show|episode|movie|account|dsid|adamId|playable|umc\.[a-z]+)([=:]) *"?[^,;"]*"?#\1\2<left out>#Ig; s#umc\.[A-Za-z0-9.]+#<id>#g' | tail -250
+  echo "== video: what VideoToolbox offers here, and unprotected test streams (H.264, HEVC SDR, HEVC HDR10, a variant switch)"
+  VT=""; for c in "${CLAW_CLAWMAC:-}" /Volumes/CLAWMAC; do [ -n "$c" ] && [ -x "$c/claw-gfx/clawvt" ] && [ -d "$c/claw-gfx/vt-streams" ] && { VT=$c/claw-gfx; break; }; done
+  if [ -n "$VT" ]; then tmo 150 "$VT/clawvt" "$VT/vt-streams" 2>&1 | head -120; else echo "  (clawvt or its streams not on CLAWMAC)"; fi
   echo "== our video decoders: test switch (Claw Update, TV test) and where they registered"
   ls /Users/*/Library/LaunchAgents/com.claw.tvtest.plist >/dev/null 2>&1 && echo "  TV test: on (our decoders kept out for that user)" || echo "  TV test: off"
   log show --last 24h --style compact --predicate 'eventMessage CONTAINS "intelxedec:"' 2>/dev/null | grep -v WebKit | tail -20

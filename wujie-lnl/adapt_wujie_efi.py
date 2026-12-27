@@ -520,10 +520,13 @@ def build_gfx(a):
     lic = os.path.join(out, "LICENSES")
     shutil.copytree(os.path.join(a.wujie, "LICENSES"), lic)
     shutil.copy2(os.path.join(HERE, "claw-wujie-gfx.sh"), out)
-    for t in ("clawpad", "clawbright", "clawpower"):
+    for t in ("clawpad", "clawbright", "clawpower", "ClawTrial.efi", "clawvt"):
         tool = os.path.join(a.extra_kexts, t) if a.extra_kexts else ""
         if tool and os.path.isfile(tool):
             shutil.copy2(tool, out)
+    vts = os.path.join(a.extra_kexts, "vt-streams") if a.extra_kexts else ""
+    if vts and os.path.isdir(vts):          # unprotected test streams for clawvt (graphics report)
+        shutil.copytree(vts, os.path.join(out, "vt-streams"))
     if a.inventory:
         with open(a.inventory, encoding="utf-8-sig") as f:
             ov = display_override(json.load(f), out)
