@@ -208,6 +208,8 @@ func reclaimRun(password: String, log: @escaping (String) -> Void) -> Int32 {
 /// Fingerprint (test): NativeTouchID with ntidd, from claw-gfx/fingerprint; the stamps are what claw-wujie-gfx.sh writes
 func fingerprintOn() -> Bool { FileManager.default.fileExists(atPath: "/usr/local/share/claw/fingerprint-on") }
 func fingerprintSudoOn() -> Bool { FileManager.default.fileExists(atPath: "/usr/local/share/claw/fingerprint-sudo-local") }
+/// the graphics trial's start file comes only with builds that offer the graphics update; without it the button stays hidden
+func gfxTrialFile() -> Bool { FileManager.default.fileExists(atPath: clawmac + "/claw-gfx/ClawTrial.efi") }
 func fingerprintFiles() -> Bool { FileManager.default.fileExists(atPath: clawmac + "/claw-gfx/fingerprint/NativeTouchID.kext") }
 func setFingerprint(_ what: String, password: String, log: @escaping (String) -> Void) -> Int32 {
     run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" fingerprint \"$1\"", [what]),
@@ -581,7 +583,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             gfxBtn.title = gfxTrialPending(g.trial) ? "Graphics update: trial pending"
                 : g.installed ? "Graphics update: on, go back…" : "Graphics update (test)…"
             gfxBtn.isEnabled = !busy && !gfxTrialPending(g.trial)
-        } else { gfxBtn.isEnabled = false }
+            gfxBtn.isHidden = !gfxTrialFile() && !g.installed && !gfxTrialPending(g.trial)
+        } else { gfxBtn.isEnabled = false; gfxBtn.isHidden = true }
         guard let f = feed else { updateBtn.isEnabled = false; return }
         updateBtn.isEnabled = !busy && clawmacPresent() && !needsWindows(f)
         updateBtn.title = installedBuild() == f.build ? "Install build \(f.build) again" : "Update to build \(f.build)"
@@ -901,6 +904,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !busy, clawmacPresent() else { return }
         let g = gfxState()
         if gfxTrialPending(g.trial) { return }
+        if !g.installed && !gfxTrialFile() { return }
         if g.installed {
             let a = NSAlert()
             a.messageText = "Go back to the earlier graphics driver?"
