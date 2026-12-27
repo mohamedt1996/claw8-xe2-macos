@@ -721,6 +721,7 @@ LADDER_TOKENS = {"nmxgamma=0", "-intelxefb_noscale", "-intelxefb_norates", "nmxf
                  "-intelxefb_novrr", "-intelxefb_nopsr", "intelxefb_hidpi=1", "-nvaccelverbose"}
 
 
+ALC_DELAY = 3000   # ms, with AirDrop on (claw-wujie-gfx.sh ALC_DELAY); AppleALC ignores more than 3000
 LADDER_GEN = "2"   # claw-wujie-gfx.sh LADDER_GEN: a "failed" from other graphics fixes is cleared, so the test is offered again
 
 
@@ -791,6 +792,18 @@ def update_drive(a):
             text += ("" if text.endswith("\n") else "\n") + "kext.RealtekCardReader.kext=\n"
         lines = text.split("\n")                    # accel without the second framebuffer (see GFX_COMMON)
         for i, ln in enumerate(lines):
+            # AirDrop on brings the sound chip's later start (alcdelay, see claw-wujie-gfx.sh airdrop); a drive's own
+            # alcdelay is kept, and ours goes when AirDrop is off
+            if ln.startswith("extra="):
+                cr = "\r" if ln.endswith("\r") else ""
+                w = ln[6:].rstrip("\r").split()
+                if "-itlawdl" in w and not any(x.startswith("alcdelay=") for x in w):
+                    w.append(f"alcdelay={ALC_DELAY}")
+                    notes.append(f"AirDrop on: the sound chip's driver starts {ALC_DELAY} ms later (alcdelay)")
+                elif "-itlawdl" not in w and f"alcdelay={ALC_DELAY}" in w:
+                    w = [x for x in w if x != f"alcdelay={ALC_DELAY}"]
+                    notes.append("AirDrop off: the sound chip's later start taken out")
+                lines[i] = "extra=" + " ".join(w) + cr
             if ln.startswith("accel=") and "-intelxefb_pipeb" in ln.split():
                 lines[i] = "accel=" + " ".join(x for x in ln[6:].split() if x != "-intelxefb_pipeb")
                 notes.append("accel mode: without the second framebuffer (-intelxefb_pipeb)")

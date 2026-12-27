@@ -560,7 +560,7 @@ $ui.SwitchModeButton.Add_Click({
     }
     $m = if ($ui.ModeAccel.IsChecked) { 'accel' } elseif ($ui.ModeDisplay.IsChecked) { 'display' } else { 'safe' }
     $w = (@($(if ($ui.WifiCheck.IsChecked) { 'itlbzcore=92' }), $(if ($ui.WifiLogCheck.IsChecked) { 'itlwm_log=1' }),
-            $(if ($ui.AirDropCheck.IsChecked) { '-itlawdl' })) | Where-Object { $_ }) -join ' '
+            $(if ($ui.AirDropCheck.IsChecked) { '-itlawdl alcdelay=3000' })) | Where-Object { $_ }) -join ' '   # with AirDrop, the sound chip's driver starts 3 s later (claw-wujie-gfx.sh ALC_DELAY)
     Start-Work "Applying $m mode$(if ($w) { " ($w)" }) to $($vol.DriveLetter):" $MakeScript @('-SetMode', $m, '-Drive', "$($vol.DriveLetter):", '-UpdateDrive', '-WifiArgs', $w, '-UsbMap', $(if ($ui.UsbMapCheck.IsChecked) { 'on' } else { 'off' })) $null
 })
 

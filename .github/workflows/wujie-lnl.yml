@@ -698,8 +698,9 @@ jobs:
           # Undo still means the last update (skips the AirDrop backup); off gives back the same EFI
           ditto "$D/EFI" "$T/ad0"; sn0=$(plutil -extract PlatformInfo.Generic.SystemSerialNumber raw "$D/EFI/OC/config.plist")
           echo | "$A" --cli-airdrop on | tee "$T/ad1.log"; chk grep -q 'AirDrop option on (mode accel kept)' "$T/ad1.log"
-          chk test "$(ba "$D")" = "$ba0 -itlawdl"
-          chk grep -q -- '-itlawdl' <(sed -n 's/^extra=//p' "$M"); chk test "$(sed -n 's/^ladder=//p' "$M" | tail -1)" = done:1
+          # AirDrop brings the sound chip's 3 s later start (alcdelay=3000); off takes both out
+          chk test "$(ba "$D")" = "$ba0 -itlawdl alcdelay=3000"; chk grep -q 'sound chip' "$T/ad1.log"
+          chk grep -q -- '-itlawdl alcdelay=3000' <(sed -n 's/^extra=//p' "$M"); chk test "$(sed -n 's/^ladder=//p' "$M" | tail -1)" = done:1
           chk test "$(plutil -extract PlatformInfo.Generic.SystemSerialNumber raw "$D/EFI/OC/config.plist")" = "$sn0"
           chk test -n "$(ls -d "$D"/efi-backups/*-before-airdrop-on/)"
           echo | "$A" --cli-airdrop on | tee "$T/ad2.log"; chk grep -q 'already on' "$T/ad2.log"
@@ -710,6 +711,21 @@ jobs:
           b=$(ls -d "$D"/efi-backups/*/ | grep -v -- -before-airdrop- | tail -1); chk test -n "$b"
           echo | "$A" --cli-airdrop on > /dev/null; CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 bash "$D/Claw Update undo.command" | tee "$T/ad5.log"
           chk grep -q "$(basename "$b")" "$T/ad5.log"; echo | "$A" --cli-airdrop off > /dev/null
+          # a drive that already had AirDrop on from an older build (-itlawdl alone): Claw Update adds the sound delay and
+          # keeps mode, Accel result and serials; AirDrop off there takes both out again
+          ditto "$D" "$T/d3"; perl -pi -e 's/^(extra=[^\r\n]*)/$1 -itlawdl/' "$T/d3/EFI/OC/ClawModes.txt"
+          CLAW_CLAWMAC="$T/d3" CLAW_EFI_DIR="$T/d3" CLAW_NO_SETUP=1 bash "$P/Claw Update.command" | tee "$T/u4.log"
+          chk grep -q -- '-itlawdl alcdelay=3000' <(sed -n 's/^extra=//p' "$T/d3/EFI/OC/ClawModes.txt")
+          chk test "$(ba "$T/d3")" = "$ba0 -itlawdl alcdelay=3000"
+          chk test "$(sed -n 's/^ladder=//p' "$T/d3/EFI/OC/ClawModes.txt" | tail -1)" = done:1
+          chk test "$(plutil -extract PlatformInfo.Generic.SystemSerialNumber raw "$T/d3/EFI/OC/config.plist")" = "$sn0"
+          CLAW_CLAWMAC="$T/d3" CLAW_EFI_DIR="$T/d3" bash -c 'echo | "$0" --cli-airdrop off' "$A" | tee "$T/ad6.log"
+          chk test "$(ba "$T/d3")" = "$ba0"; chk grep -vq alcdelay <(sed -n 's/^extra=//p' "$T/d3/EFI/OC/ClawModes.txt")
+          # a drive's own alcdelay stays, with AirDrop on or off
+          ditto "$D" "$T/d4"; perl -pi -e 's/^(extra=[^\r\n]*)/$1 alcdelay=500/' "$T/d4/EFI/OC/ClawModes.txt"
+          CLAW_CLAWMAC="$T/d4" CLAW_EFI_DIR="$T/d4" bash -c 'echo | "$0" --cli-airdrop on' "$A" > /dev/null
+          chk test "$(sed -n 's/^extra=//p' "$T/d4/EFI/OC/ClawModes.txt" | grep -o 'alcdelay=[0-9]*' | tr '\n' ' ')" = "alcdelay=500 "
+          rm -rf "$T/d3" "$T/d4"
           # microSD switch: the driver's ClawModes line and Kernel > Add entry on in accel, off gives back the same EFI
           ditto "$D/EFI" "$T/sd0"
           echo | "$A" --cli-sdcard on | tee "$T/sd1.log"; chk grep -q 'microSD reader on (mode accel kept)' "$T/sd1.log"

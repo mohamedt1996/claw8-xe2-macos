@@ -90,6 +90,10 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	system_profiler SPAudioDataType 2>/dev/null | head -30
 	echo "-- Sound chip at each start (newest last; written about 3 minutes in)"
 	tail -n 15 /usr/local/share/claw/starts.txt 2>/dev/null || echo "(no starts logged yet)"
+	echo "-- HDA start time and the AirDrop sound delay (alc-delay on HDEF means AppleALC's delay ran at this start)"
+	ioreg -r -n HDEF -d1 2>/dev/null | grep -o 'busy [0-9]* ([0-9]* ms)' | head -1
+	for k in $(sysctl -n kern.bootargs 2>/dev/null); do case $k in alcdelay=*) echo "boot-arg $k";; esac; done
+	ioreg -r -n HDEF -l -d1 2>/dev/null | grep '"alc-delay"' | sed 's/^[ |]*//' || echo "no alc-delay on HDEF"
 	echo "-- HDA: controller, codecs found (a missing codec means no sound), audio engines"
 	ioreg -lw0 -r -c AppleHDAController 2>/dev/null | grep -E '^\+-o|"IOName"|CodecAddress|"IOHDACodec|"State' | head -12
 	ioreg -lw0 -r -c IOHDACodecDevice 2>/dev/null | grep -E '^\+-o|"IOHDACodecVendorID"|"IOHDACodecAddress"|"IOHDACodecRevisionID"' | head -12 || true

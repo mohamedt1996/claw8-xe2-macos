@@ -169,7 +169,8 @@ func installPayload(_ p: String, password: String, log: @escaping (String) -> Vo
 func undoLast(password: String, log: @escaping (String) -> Void) -> Int32 {
     run("/usr/bin/sudo", sudoArgs(undoScript, []), stdin: (password + "\n").data(using: .utf8), onLine: log).0
 }
-/// AirDrop (experimental in the Wi-Fi driver): only the drive's extra boot-args change (-itlawdl); takes effect after a restart.
+/// AirDrop (experimental in the Wi-Fi driver): only the drive's extra boot-args change (-itlawdl, and alcdelay=3000 for
+/// the sound chip's later start); takes effect after a restart.
 func airdropRunning() -> Bool {
     let out = run("/usr/sbin/nvram", ["boot-args"]).1
     return out.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).contains("-itlawdl")
@@ -717,8 +718,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let a = NSAlert()
         a.messageText = on ? "Turn on AirDrop (test)?" : "Turn off AirDrop (test)?"
         a.informativeText = on
-            ? "AirDrop on this Wi-Fi card is an experiment and may not work. Wi-Fi stays connected but can slow down while a file is sent. If Wi-Fi drops after a transfer, turn Wi-Fi off and on in Control Center. Only one boot option changes; graphics, the Accel result and your serials stay. The EFI is backed up first. It takes effect after a restart. If Wi-Fi stops working, open Claw Update again and turn it off: that needs no internet."
-            : "Wi-Fi goes back to normal after a restart. Only one boot option changes."
+            ? "AirDrop on this Wi-Fi card is an experiment and may not work. Wi-Fi stays connected but can slow down while a file is sent. If Wi-Fi drops after a transfer, turn Wi-Fi off and on in Control Center. The sound chip's driver also starts 3 seconds later, a test against the sound that was lost at some starts with AirDrop on. Only these boot options change; graphics, the Accel result and your serials stay. The EFI is backed up first. It takes effect after a restart. If Wi-Fi stops working, open Claw Update again and turn it off: that needs no internet."
+            : "Wi-Fi and the sound chip's start go back to normal after a restart. Only these boot options change."
         a.addButton(withTitle: on ? "Turn on" : "Turn off"); a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { return }
         askPassword("Your Mac password, to change the boot option") { pw in

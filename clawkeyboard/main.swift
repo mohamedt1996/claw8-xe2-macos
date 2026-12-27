@@ -86,6 +86,31 @@ func frontAppName() -> String {
     return "\(a.bundleIdentifier ?? a.localizedName ?? "?") pid \(a.processIdentifier)"
 }
 
+// MARK: sound chip notice
+// Some starts lost the sound chip (Dec 27): the HDA controller is there, its codec isn't, and nothing plays. Once per
+// start, 90 s after login, a short notice says so, so it shows without a video test. Nothing is changed or restarted.
+func ioCount(_ cls: String) -> Int {
+    var it: io_iterator_t = 0
+    guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(cls), &it) == KERN_SUCCESS else { return -1 }
+    var n = 0; var o = IOIteratorNext(it)
+    while o != 0 { n += 1; IOObjectRelease(o); o = IOIteratorNext(it) }
+    IOObjectRelease(it); return n
+}
+func soundChipCheck() {
+    let ctl = ioCount("AppleHDAController"), codecs = ioCount("IOHDACodecDevice")
+    var size = 0; sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0)
+    var buf = [CChar](repeating: 0, count: max(size, 1)); sysctlbyname("kern.bootsessionuuid", &buf, &size, nil, 0)
+    let start = String(cString: buf)
+    clawLog("sound chip check: HDA controllers \(ctl), codecs \(codecs)")
+    guard ctl > 0, codecs == 0, UserDefaults.standard.string(forKey: "soundNoticeStart") != start else { return }
+    UserDefaults.standard.set(start, forKey: "soundNoticeStart")
+    let a = NSAlert()
+    a.messageText = "The sound chip wasn't found at this start"
+    a.informativeText = "There's no sound until a later start finds it. Pressing Save report in Claw Update now records this start, so the cause can be traced."
+    a.addButton(withTitle: "OK")
+    NSApp.activate(ignoringOtherApps: true); a.runModal()
+}
+
 // MARK: controller as mouse
 // The Claw's controller stays in gamepad mode (ClawPad.kext shows it as an Xbox 360 pad, 045e:028e) and this moves the
 // pointer from it: left stick moves, A clicks, B right-clicks, right stick scrolls. The firmware's own desktop mode
@@ -2314,6 +2339,7 @@ final class App: NSObject, NSApplicationDelegate {
         overlayItem = m.addItem(withTitle: "Game overlay (temperature, watts, fans, battery)", action: #selector(toggleOverlay), keyEquivalent: "")
         overlayItem.target = self; overlayItem.state = gameOverlay.enabled ? .on : .off
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { gameOverlay.startIfOn() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) { soundChipCheck() }
         buttonMap.app = self
         buttonMap.mouseMode = { [weak self] in self?.stickMouseOn ?? false }
         buttonMap.run = { [weak self] a, b, g, mouse in self?.runButtonAction(a, b, g, mouse) }
