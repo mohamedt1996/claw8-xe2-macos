@@ -28,6 +28,16 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	echo "-- bluetoothd crash reports"; ls -t /Library/Logs/DiagnosticReports/bluetoothd* /Library/Logs/DiagnosticReports/Retired/bluetoothd* 2>/dev/null | head -5
 	for f in $(ls -t /Library/Logs/DiagnosticReports/bluetoothd*.ips 2>/dev/null | head -2); do
 		j=$(tr -d '\n' < "$f"); echo "$j" | grep -o '"exception" *: *{[^}]*}' | head -1; echo "$j" | grep -o '"symbol" *: *"[^"]*"' | head -15 | sed 's/"symbol" *: *//' | tr '\n' ' '; echo; done
+	echo "-- Bluetooth at each start (newest last; from the line beside the sound chip)"
+	tail -n 15 /usr/local/share/claw/starts.txt 2>/dev/null | sed -n 's/.*\(start [0-9a-fA-F]*\).*\(bluetooth .*\)/\1 \2/p'
+	echo "-- now: the USB device 8087:0037 present (count), firmware loaded, controller state"
+	ioreg -r -c IOUSBHostDevice -l -w0 2>/dev/null | awk '/^\+-o/ {if (v && p) n++; v = p = 0} /"idVendor" = 32903$/ {v = 1} /"idProduct" = 55$/ {p = 1} END {if (v && p) n++; print "USB device 8087:0037: " n + 0}'
+	ioreg -lw0 2>/dev/null | grep -m1 '"FirmwareLoaded"' | sed 's/^[ |]*//'
+	system_profiler SPBluetoothDataType 2>/dev/null | grep -m2 -E '^ *(State|Firmware Version):' | sed 's/^ *//'
+	echo "-- the shared chip: Wi-Fi driver resets and firmware errors this start (AirDrop uses the same chip as Bluetooth)"
+	ioreg -lw0 2>/dev/null | grep -E '"AirportItlwm-(PcieFlrCount|FirmwareErrorCount|FirmwareErrorFirst[A-Za-z]*|FirmwareErrorDriver|AWDLSetupStage|CmdFirstTimeout)"' | sed 's/^[ |]*//' | cut -c1-200 | head -14
+	echo "-- Wi-Fi resets and Bluetooth driver steps in one timeline (this start)"
+	log show --last boot --style compact --predicate '(senderImagePath CONTAINS[c] "Airport" AND (eventMessage CONTAINS[c] "FLR" OR eventMessage CONTAINS[c] "firmware error" OR eventMessage CONTAINS[c] "fw error" OR eventMessage CONTAINS[c] "HW_ERR" OR eventMessage CONTAINS[c] "restart" OR eventMessage CONTAINS[c] "reset" OR eventMessage CONTAINS[c] "NMI" OR eventMessage CONTAINS[c] "awdl_stop" OR eventMessage CONTAINS[c] "awdl start" OR eventMessage CONTAINS "init_task" OR eventMessage CONTAINS "device error log")) OR senderImagePath CONTAINS[c] "IntelBluetooth" OR (process == "kernel" AND eventMessage CONTAINS "8087")' 2>/dev/null | cut -c1-240 | tail -80
 	echo "-- driver log this start (IntelBluetoothFirmware, IntelBTPatcher, BlueToolFixup), each step"
 	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "IntelBluetooth" OR senderImagePath CONTAINS[c] "IntelBTPatcher" OR senderImagePath CONTAINS[c] "BlueToolFixup" OR eventMessage CONTAINS[c] "IntelBluetooth" OR eventMessage CONTAINS "IBT" OR eventMessage CONTAINS[c] "BlueToolFixup"' 2>/dev/null | tail -150
 	echo "-- bluetoothd: its first start this boot (errors), then how often it restarted"
