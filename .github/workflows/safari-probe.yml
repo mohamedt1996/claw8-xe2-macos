@@ -35,7 +35,9 @@ jobs:
         run: |
           set -u
           M=/System/Volumes/Update/mnt1; sudo mkdir -p "$M"
-          state() { echo "---- $1"; diskutil apfs listSnapshots "$SYS" | grep -E "Name:|XID:|Purgeable"; bless --info --getBoot 2>&1; diskutil info / | grep -E "Sealed|Snapshot"; }
+          state() { echo "---- $1"; diskutil apfs listSnapshots / | grep -E "Name:|XID:|Purgeable|UUID"; bless --info --getBoot 2>&1; diskutil info / | grep -E "Sealed|Snapshot"
+                    echo "the volume itself (not the booted snapshot):"; sudo mount -o nobrowse,rdonly -t apfs "/dev/$SYS" "$M" 2>&1 && { diskutil info "$SYS" | grep -E "Sealed|Mount Point"; diskutil apfs listSnapshots "$M" | grep -E "Name:|XID:"; sudo umount "$M"; }
+                    sudo /System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_systemsnapshot 2>&1 | head -3 >/dev/null; }
           esp() { e=$(diskutil list | awk '/EFI EFI/{print $NF; exit}'); [ -n "$e" ] || { echo "no ESP found"; return; }
                   sudo diskutil mount readOnly "$e" >/dev/null 2>&1; mp=$(diskutil info "$e" | awk -F': *' '/Mount Point/{print $2}')
                   echo "ESP $e at ${mp:-?}: $( [ -n "$mp" ] && sudo find "$mp" -type f -exec shasum {} + 2>/dev/null | sort | shasum | cut -c1-16)"; sudo diskutil unmount "$e" >/dev/null 2>&1 || true; }
@@ -58,7 +60,8 @@ jobs:
           install; state "after install 2"
           undo; state "after undo 2"; esp; echo "nvram efi-boot-device $(nv)"
           diskutil apfs listSnapshots -plist "$SYS" | plutil -convert json -o - - | python3 -m json.tool | head -60
-  recovery:
+  recovery-off:
+    if: false
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
