@@ -1084,7 +1084,7 @@ jobs:
       - name: Stage 1 and stage 2 on a throwaway Mac
         timeout-minutes: 35
         run: |
-          set -uo pipefail
+          set +e -uo pipefail   # the default shell has -e; every check here is explicit (chk)
           sw_vers; csrutil status
           T=$RUNNER_TEMP; S=wujie-lnl/safari-wk.sh; G=wujie-lnl/claw-wujie-gfx.sh; ST=/usr/local/share/claw/safari
           fail() { echo "::error::$*"; exit 1; }
