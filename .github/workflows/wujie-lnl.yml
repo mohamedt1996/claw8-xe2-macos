@@ -247,6 +247,32 @@ jobs:
               -b "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$k/Contents/Info.plist")" 2>&1 | tail -5 || true
             ls -l kc/aux.kc 2>/dev/null || echo "(no collection)"
           done
+      - name: AppleALC 1.9.9 with the Lunar Lake controller and the HDA D3hot wake (from source)
+        run: |
+          set -euo pipefail
+          git init -q lilu; git -C lilu fetch -q --depth 1 "$LILU_URL" "$LILU_COMMIT"; git -C lilu checkout -q FETCH_HEAD
+          cp -R MacKernelSDK lilu/MacKernelSDK
+          (cd lilu && xcodebuild -jobs 3 -configuration Debug -arch x86_64 > ../lilu-build.log 2>&1) || { grep -n 'error:' lilu-build.log | head -30; tail -20 lilu-build.log; exit 1; }
+          git init -q alc; git -C alc fetch -q "$APPLEALC_URL" "$APPLEALC_COMMIT"; git -C alc checkout -q FETCH_HEAD
+          git -C alc fetch -q "$APPLEALC_PATCH_URL" ${APPLEALC_PATCH_COMMITS//,/ }
+          for c in ${APPLEALC_PATCH_COMMITS//,/ }; do git -C alc -c user.name=ci -c user.email=ci@localhost cherry-pick "$c" > /dev/null; done
+          git -C alc log --oneline -3
+          cp -R MacKernelSDK alc/MacKernelSDK; cp -R lilu/build/Debug/Lilu.kext alc/Lilu.kext
+          (cd alc && xcodebuild -jobs 3 -configuration Release -arch x86_64 > ../alc-build.log 2>&1) || { grep -n 'error:' alc-build.log | head -30; tail -20 alc-build.log; exit 1; }
+          k=alc/build/Release/AppleALC.kext; test -d "$k"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$k/Contents/Info.plist" | grep -qx 1.9.9
+          strings -a "$k/Contents/MacOS/AppleALC" > alc-strings.txt
+          grep -q 'waking to D0 before start' alc-strings.txt || { echo "::error::AppleALC without the HDA wake"; exit 1; }
+          # the Lunar Lake controller patch is the Wujie build's (same find and replace bytes), and its layouts are upstream
+          python3 - "$k/Contents/MacOS/AppleALC" <<'PY'
+          import base64, sys
+          b = open(sys.argv[1], "rb").read()
+          for x in ("DgAAvgIAAABIid8=", "DgAAuHCdAADrBpA="):
+              assert base64.b64decode(x) in b, "AppleALC: Lunar Lake controller patch missing"
+          PY
+          mkdir -p alc-out && cp -R "$k" alc-out/ && cp alc/LICENSE.txt alc-out/AppleALC-LICENSE.txt
+          printf 'AppleALC.kext: %s @ %s + %s @ %s (Release); Lilu headers %s @ %s\n' "$APPLEALC_URL" "$APPLEALC_COMMIT" \
+            "$APPLEALC_PATCH_URL" "$APPLEALC_PATCH_COMMITS" "$LILU_URL" "$LILU_COMMIT" > alc-out/AppleALC.txt
       - name: microSD driver (RealtekCardReader, pinned release)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -270,6 +296,7 @@ jobs:
           set -eu
           mkdir -p out/x
           cp -R rcr-out/* out/x/
+          cp -R alc-out/* out/x/
           cp -R fp-out/ClawMac-fingerprint out/x/fingerprint
           # the graphics trial ships only from wujie-lnl-next until it has been read and approved; normal builds leave it out
           if [ "$GITHUB_REF_NAME" != wujie-lnl ]; then cp clawtrial-out/ClawTrial.efi out/x/ClawTrial.efi; fi

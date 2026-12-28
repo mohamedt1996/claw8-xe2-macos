@@ -357,6 +357,7 @@ def build_efi(a):
     mark_tethering(kexts, notes)
     add_usbmap(cfg, kexts, notes)
     add_cardreader(cfg, kexts, a.extra_kexts, notes)
+    add_alc(cfg, kexts, a.extra_kexts, notes)
     vi = os.path.join(kexts, "VoodooI2C.kext", "Contents", "Info.plist")
     vp = load_plist(vi)
     pers = vp["IOKitPersonalities"].get("VoodooI2CPCILunarLakeController")
@@ -554,6 +555,26 @@ def build_gfx(a):
                 if "/MacOS/" in "/" + rel or rel.endswith(".dylib"):
                     f.write(f"{sha256(p)}  {rel}\n")
     print("gfx payload:", out)
+
+
+ALC_COMMENT = ("AppleALC 1.9.9 (acidanthera + Lunar Lake 0xA828 HDA controller and the HDA D3hot wake before "
+               "AppleHDAController starts, yuanshuai2017)")
+
+
+def add_alc(cfg, kexts, extra, notes):
+    """AppleALC built from source in CI (wujie-lnl/UPSTREAM APPLEALC_*): the Wujie build's Lunar Lake controller patch
+    plus H3C's wake of the HDA PCI function from D3hot before AppleHDAController starts; replaces the Wujie binary."""
+    src = os.path.join(extra, "AppleALC.kext") if extra else ""
+    if not src or not os.path.isdir(src):
+        return
+    ent = [e for e in cfg["Kernel"]["Add"] if e["BundlePath"] == "AppleALC.kext"]
+    if not ent:
+        return
+    shutil.rmtree(os.path.join(kexts, "AppleALC.kext"), ignore_errors=True)
+    shutil.copytree(src, os.path.join(kexts, "AppleALC.kext"))
+    for e in ent:
+        e["Comment"] = ALC_COMMENT
+    notes.append("audio: AppleALC.kext from source (Lunar Lake controller, HDA D3hot wake)")
 
 
 def add_cardreader(cfg, kexts, extra, notes):
@@ -774,6 +795,7 @@ def update_drive(a):
     mark_tethering(kexts, notes)
     add_usbmap(cfg, kexts, notes)
     add_cardreader(cfg, kexts, a.extra_kexts, notes)
+    add_alc(cfg, kexts, a.extra_kexts, notes)
     fp = os.path.join(a.extra_kexts, "fingerprint", "NativeTouchID.kext")   # only where the switch already put it on
     if os.path.isdir(fp) and any(e["BundlePath"] == "NativeTouchID.kext" for e in cfg["Kernel"]["Add"]):
         shutil.rmtree(os.path.join(kexts, "NativeTouchID.kext"), ignore_errors=True)

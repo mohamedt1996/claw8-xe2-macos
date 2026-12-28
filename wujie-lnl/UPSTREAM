@@ -33,3 +33,13 @@ PYTHON_MAC_SHA256=848405b92bda20fad1f9bba99234c7d3f11e0b31e46f89835d1cb3d735e932
 # microSD reader: RealtekCardReader (0xFireWolf, BSD-3-Clause, beta), release asset of this tag (RELEASE build)
 RCR_REPO=0xFireWolf/RealtekCardReader
 RCR_TAG=v0.9.8
+# AppleALC built from source (BSD-3-Clause, vit9696/acidanthera): acidanthera master at 1.9.9 plus two commits from
+# yuanshuai2017's fork (h3c-megabook14-lnl branch): the Lunar Lake 0xA828 HDA controller (same patch as the Wujie build)
+# and the wake of the HDA PCI function from D3hot before AppleHDAController starts. The fork's H3C-only commits (ALC897
+# layouts, H3C anti-pop) are left out. Lilu (BSD-3-Clause) from source for the plugin headers.
+APPLEALC_URL=https://github.com/acidanthera/AppleALC
+APPLEALC_COMMIT=ff01db21749271916d44605503499ceaa61d94b2
+APPLEALC_PATCH_URL=https://github.com/yuanshuai2017/AppleALC
+APPLEALC_PATCH_COMMITS=ec7bec704e2e85928bec5411e1f256aebd0d7f9c,0a192b2f7a3cc775aa5cfad4692a8d5a08d69036
+LILU_URL=https://github.com/acidanthera/Lilu
+LILU_COMMIT=05001c3997eb2d7f342ebf006068702732710e37
