@@ -1194,6 +1194,7 @@ jobs:
           echo "== 9. the helper updated while our rules are mounted (as Claw Update's next update does): kept, still on"
           echo '# changed' | sudo tee -a /usr/local/libexec/claw-safari-wk >/dev/null
           sudo env CLAW_CLAWMAC=$T bash $G tools 2>&1 | grep -i safari; sleep 15
+          sudo launchctl print system/com.claw.safariwk 2>&1 | grep -E "state|pid|last exit" | head -4
           sudo tail -5 $ST/safari-wk.log; cat $ST/boot.txt
           chk test -f $ST/on; chk wkm "$SR"; chk sh -c "tail -1 $ST/boot.txt | grep -q state=mounted"; chk sudo grep -q "kept after the helper restarted" $ST/safari-wk.log
 

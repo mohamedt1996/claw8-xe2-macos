@@ -277,7 +277,9 @@ WK_BIN=/usr/local/libexec/claw-safari-wk
 install_safariwk() {
 	[ -f "$HERE/safari-wk.sh" ] || return 0
 	if [ -f "$WK_DAEMON" ] && cmp -s "$HERE/safari-wk.sh" "$WK_BIN"; then return 0; fi
+	# the running helper first stops (its TERM marks the start shut-down; a mount of ours stays and the new one keeps it)
 	launchctl bootout system/com.claw.safariwk >/dev/null 2>&1
+	local i; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do launchctl print system/com.claw.safariwk >/dev/null 2>&1 || break; sleep 1; done
 	mkdir -p /usr/local/libexec; install -o root -g wheel -m 755 "$HERE/safari-wk.sh" "$WK_BIN"
 	cat > "$WK_DAEMON" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
@@ -290,7 +292,7 @@ install_safariwk() {
 </dict></plist>
 PL
 	chown root:wheel "$WK_DAEMON"; chmod 644 "$WK_DAEMON"
-	launchctl bootstrap system "$WK_DAEMON" >/dev/null 2>&1 || true
+	launchctl bootstrap system "$WK_DAEMON" >/dev/null 2>&1 || { sleep 3; launchctl bootstrap system "$WK_DAEMON" >/dev/null 2>&1; } || warn "the Safari graphics helper didn't start: it starts at the next restart"
 	ok "Safari graphics helper (off until you turn it on in Claw Update, after the Safari Technology Preview test)"
 }
 safariwk() {   # test|on|off|status
