@@ -35,7 +35,7 @@ MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
 GFXN_DIR=""; [ "$CMD" = gfx-next ] && [ "${1:-}" = install ] && GFXN_DIR=${2:-}
-POS=""; case $CMD in apply-update|efi-restore|airdrop|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim|gfx-next|reports-zip) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop|wificc|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim|gfx-next|reports-zip) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 [ "$CMD" = gfx-next ] && [ "$POS" = install ] && [ -n "$GFXN_DIR" ] && shift
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
