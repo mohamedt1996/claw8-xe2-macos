@@ -1208,7 +1208,7 @@ jobs:
           open -a Safari "file://$PWD/README.md"; sleep 8
           if sudo env $E CLAW_WK_TEST=1 CLAW_WK_WAIT_SECS=15 bash $G safari-wk on > o.log 2>&1; then cat o.log; fail "on stayed without Safari's check"; fi
           cat o.log; chk test ! -f $ST/on; chk grep -q "wasn't closed" $ST/off.txt; sleep 5; chk nowk
-          bash $S status | head -2; pkill -x Safari; sleep 5
+          bash $S status 2>/dev/null | head -2; pkill -x Safari; sleep 5
 
           echo "== 12. the job stopped between the mount and Safari's check (Claw Update closed): off, Apple's rules back"
           sudo env $E CLAW_WK_TEST=1 bash $G safari-wk on > o.log 2>&1 &
@@ -1240,7 +1240,7 @@ jobs:
 
           echo "== 16. a failed Safari check with Safari left open (Claw Update closed), then on again while our rules are still mounted"
           sudo env $E bash $G safari-wk on > f.log 2>&1 &
-          for i in $(seq 1 100); do grep -q FAIL f.log && break; sleep 2; done; cat f.log; chk grep -q FAIL f.log
+          for i in $(seq 1 100); do grep -q "the Safari check failed" f.log && break; sleep 2; done; cat f.log; chk grep -q "the Safari check failed" f.log
           sudo pkill -f "claw-safari-wk on"; sleep 2; chk test ! -f $ST/on; chk wkm "$SR"; chk pgrep -x Safari
           runq o3.log Safari sudo env $E CLAW_WK_TEST=1 bash $G safari-wk on
           chk test "$RC" = 0; chk grep -q PASS o3.log; chk test -f $ST/on; chk wkm "$SR"; bash $S status | head -3
