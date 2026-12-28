@@ -1178,7 +1178,7 @@ jobs:
           chk test "$RC" = 0; chk grep -q "PASS" o2.log; cat $ST/stage2.txt; chk test -f $ST/on
           chk launchctl print system/com.claw.safariwk > /dev/null
           mount | grep WebKit; chk wkm "$SR"; cat $ST/boot.txt; chk grep -q '^state=mounted' $ST/boot.txt
-          open -a Safari "file://$PWD/README.md"; sleep 10; gpu_check safari | tee g2.txt
+          sleep 15; gpu_check safari | tee g2.txt   # Safari still shows the test page: its graphics process has drawn
           chk grep -q "ALLOWED $D" g2.txt; chk grep -q "denied $L/Other.bundle" g2.txt
 
           echo "== 8. other apps with Safari's rules mounted: which WebKit they use, and that they open"
