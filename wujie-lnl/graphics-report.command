@@ -102,7 +102,7 @@ tmo() { s=$1; shift; "$@" & p=$!; ( sleep "$s"; kill $p 2>/dev/null ) & k=$!; wa
   for sb in /System/Cryptexes/App/System/Library/Frameworks/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb \
             /System/Library/Frameworks/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb; do
     [ -f "$sb" ] || continue; echo "-- $sb"
-    awk '/\(allow file-map-executable/ {on=1} on {print NR": "$0} on && /\)\)\s*$/ {on=0}' "$sb" | head -60
+    awk '/\(allow file-map-executable/ {on=1} on {print NR": "$0} on && /\)\)[ \t]*$/ {on=0}' "$sb" | head -60
     grep -n -i 'GPUBundles' "$sb" | head -10
   done
   echo "== Accel test (ladder)"; cat "$(dirname "$O")/accel-ladder.txt" 2>/dev/null | tail -40
