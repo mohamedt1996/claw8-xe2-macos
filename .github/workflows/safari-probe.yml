@@ -9,6 +9,7 @@ permissions:
   contents: read
 jobs:
   snapshot:
+    if: false
     runs-on: macos-15-intel
     steps:
       - name: Tools and the booted volume
@@ -80,3 +81,67 @@ jobs:
           echo "== bless's snapshot options in this recovery"; strings -a "$dev/usr/sbin/bless" | grep -i -E "snapshot|bootefi|--mount|--folder" | sort -u | head -30
           echo "== Terminal"; find "$dev/System/Applications" "$dev/Applications" -maxdepth 3 -name Terminal.app 2>/dev/null
           echo "== does it run here? (the recovery's own bless, its usage)"; "$dev/usr/sbin/bless" --help 2>&1 | grep -i -E "snapshot" | head
+  bridge:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Mount over an allowed path, then the sandbox's file-map-executable rule (throwaway machine)
+        run: |
+          set -u
+          sw_vers; uname -m; csrutil status; csrutil authenticated-root status
+          W=$RUNNER_TEMP/b; mkdir -p $W/img/NVMTLDriverLib.bundle/Contents/MacOS && cd $W
+          printf 'int claw_probe(void){return 42;}\n' > t.c; clang -shared t.c -o t.dylib && codesign -f -s - t.dylib
+          cp t.dylib img/NVMTLDriverLib.bundle/Contents/MacOS/t.dylib
+          cat > dlt.c <<'C'
+          #include <dlfcn.h>
+          #include <stdio.h>
+          int main(int c, char **v) { for (int i = 1; i < c; i++) { void *h = dlopen(v[i], RTLD_NOW); printf("%s: %s\n", v[i], h ? "LOADED" : dlerror()); } return 0; }
+          C
+          clang dlt.c -o dlt && codesign -f -s - dlt
+          hdiutil create -quiet -srcfolder img -format UDRO -fs HFS+ -volname CLAWGPU img.dmg
+          echo "== candidate mount targets (existing directories in /System/Library/Extensions)"
+          TGT=""
+          for d in AppleIntelKBLGraphicsMTLDriver.bundle AppleIntelICLGraphicsMTLDriver.bundle AppleIntelBDWGraphicsMTLDriver.bundle AppleParavirtGPUMetalIOGPUFamily.bundle AppleMetalOpenGLRenderer.bundle; do
+            [ -d "/System/Library/Extensions/$d" ] && { echo "exists: $d"; [ -z "$TGT" ] && TGT=/System/Library/Extensions/$d; }
+          done
+          [ -n "$TGT" ] || TGT=$(ls -d /System/Library/Extensions/*.bundle | head -1)
+          echo "target: $TGT"; ls "$TGT" | head -3
+          echo "== mount the read-only image over it"
+          sudo hdiutil attach -nobrowse -readonly -mountpoint "$TGT" img.dmg; echo "hdiutil rc=$?"
+          mount | grep -i -e CLAWGPU -e "$TGT"
+          ls -la "$TGT" 2>&1 | head
+          M=$TGT/NVMTLDriverLib.bundle/Contents/MacOS/t.dylib
+          mkdir -p $RUNNER_TEMP/lib; cp t.dylib $RUNNER_TEMP/lib/t.dylib; L=$RUNNER_TEMP/lib/t.dylib
+          echo "== no sandbox"; ./dlt "$L" "$M"
+          cat > p.sb <<'S'
+          (version 1)
+          (allow default)
+          (deny file-map-executable)
+          (allow file-map-executable (subpath "/System/Library/Extensions") (subpath "/System/Library/Frameworks") (subpath "/System/Library/PrivateFrameworks") (subpath "/usr/lib"))
+          S
+          echo "== minimal profile with GPUProcess.sb's rule (deny all, allow /System/Library/Extensions ...)"
+          sandbox-exec -f p.sb ./dlt "$L" "$M"
+          echo "== a symlink from an allowed-looking name is judged by its target?"; ln -sf "$L" $RUNNER_TEMP/sl.dylib; sandbox-exec -f p.sb ./dlt $RUNNER_TEMP/sl.dylib
+          echo "== the real GPUProcess.sb"
+          for sb in /System/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb \
+                    /System/Library/Frameworks/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb; do
+            [ -f "$sb" ] || continue; echo "-- $sb ($(shasum -a 256 "$sb" | cut -c1-12))"
+            grep -n "import\|(param \"" "$sb" | head -20
+            sandbox-exec -f "$sb" -D WEBKIT2_FRAMEWORK_DIR=/System/Library/Frameworks/WebKit.framework -D HOME_DIR="$HOME" -D HOME_LIBRARY_DIR="$HOME/Library" \
+              -D DARWIN_USER_CACHE_DIR="$(getconf DARWIN_USER_CACHE_DIR)" -D DARWIN_USER_TEMP_DIR="$(getconf DARWIN_USER_TEMP_DIR)" -D ENABLE_SANDBOX_MESSAGE_FILTER=NO \
+              -D CPU=$(uname -m) -D HOME_LIBRARY_PREFERENCES_DIR="$HOME/Library/Preferences" ./dlt "$L" "$M" 2>&1 | head -10
+            break
+          done
+          echo "== the same file read through the mount and its vnode path"; stat -f '%N %d %i' "$M"
+          echo "== unmount"; sudo hdiutil detach "$TGT"; echo "detach rc=$?"; ls "$TGT" | head -3
+          echo "== union mount (last choice) over /System/Library/Extensions itself? only listed, not tried: it hides or mixes every driver"
+          echo "== kernel symbols for a kernel-side allowance (B)"
+          K=/System/Library/Kernels/kernel; ls -l $K 2>&1
+          nm -gU $K 2>/dev/null | grep -E " _mac_policy_list$| _mac_policy_register$| _vn_getpath$| _proc_name$| _mac_label_get$" ; echo "nm rc=$?"
+          nm $K 2>/dev/null | grep -c . ; nm $K 2>/dev/null | grep -E "_mac_policy_list$" 
+          kmutil showloaded 2>/dev/null | grep -i sandbox
+          ls /System/Library/Extensions/Sandbox.kext/Contents/MacOS 2>&1; nm /System/Library/Extensions/Sandbox.kext/Contents/MacOS/Sandbox 2>/dev/null | grep -i -E "mmap|policy_ops|mpo_" | head
