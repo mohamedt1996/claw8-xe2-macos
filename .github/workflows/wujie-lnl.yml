@@ -1113,7 +1113,7 @@ jobs:
             local log=$1 app=$2 n0=0 n; shift 2; : > "$log"
             ( "$@" > "$log" 2>&1; echo "rc=$?" >> "$log" ) & local p=$!
             while kill -0 $p 2>/dev/null; do
-              n=$(grep -c "Quit $app" "$log"); if [ "$n" -gt "$n0" ]; then n0=$n; sleep 2; pkill -x "$app"; fi; sleep 2; done
+              n=$(grep -c "Quit $app" "$log"); if [ "$n" -gt "$n0" ]; then n0=$n; [ -n "${HOOK:-}" ] && { eval "$HOOK"; HOOK=""; }; sleep 2; pkill -x "$app"; fi; sleep 2; done
             cat "$log"; RC=$(sed -n 's/^rc=//p' "$log" | tail -1)
           }
           echo "== Safari Technology Preview from Apple's page (the macOS 26 one)"
@@ -1150,8 +1150,10 @@ jobs:
           chk nowk; chk test "$(sumres "$R")" = "$r0"
 
           echo "== 4. the Preview test passes (CLAW_WK_TEST: no Arc GPU here), and the rule was in force in the Preview"
-          ( for i in $(seq 1 60); do wkm "$R" && pgrep -f "Safari Technology Preview.app/Contents/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU" >/dev/null && { sleep 6; gpu_check stp > g1.txt; break; }; sleep 2; done ) &
-          runq t2.log "Safari Technology Preview" sudo env $E CLAW_WK_TEST=1 bash $S test; wait
+          # the graphics process's rules read once the page has drawn (before that it may not be sandboxed yet: a check
+          # right after it started allowed everything), just before the Preview is quit
+          HOOK='gpu_check stp > g1.txt'
+          runq t2.log "Safari Technology Preview" sudo env $E CLAW_WK_TEST=1 bash $S test
           cat g1.txt; chk test "$RC" = 0; chk grep -q '^result=pass' $ST/stage1.txt; cat $ST/stage1.txt
           chk grep -q "ALLOWED $D" g1.txt; chk grep -q "ALLOWED $L/nvmtl/libvulkan_intel.dylib" g1.txt; chk grep -q "denied $L/Other.bundle" g1.txt
           chk nowk; chk test "$(sumres "$R")" = "$r0"
