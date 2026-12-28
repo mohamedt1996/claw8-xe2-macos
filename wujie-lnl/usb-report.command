@@ -50,6 +50,31 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 		x=$(nvram -x "$v" 2>/dev/null | plutil -extract "$v" raw -o - - 2>/dev/null)
 		[ -n "$x" ] && echo "$v: $(printf '%s' "$x" | base64 -D 2>/dev/null | xxd -p)" || echo "$v: none (or not readable from macOS)"
 	done
+	# what the board asks for beside what the driver sent at this start. Linux trusts the variable only when the lock reads
+	# locked or test mode (GLUI, else GLAI on the port, which ClawPad.kext publishes from this build on); otherwise the
+	# driver's default, enable 0 value 0. The update sets the driver's copy, reading the lock as the Mac then running has it.
+	hx() { nvram -x "$1" 2>/dev/null | plutil -extract "$1" raw -o - - 2>/dev/null | base64 -D 2>/dev/null | xxd -p | tr -d '\n'; }
+	dsbr=$(hx E65D8884-D4AF-4B20-8D03-772ECC3DA531:UefiCnvCommonDSBR); glui=$(hx 6C5BED75-0EE8-4D45-980B-4D8131BA84B5:UefiCnvCommonGLUI)
+	lock=""; case $glui in 0001) lock="locked (GLUI)";; 0002) lock="test mode (GLUI)";; esac
+	cc=$(ioreg -a -r -c ClawCharge 2>/dev/null)
+	if [ -z "$lock" ] && [ "$(printf '%s' "$cc" | plutil -extract '0.ClawBluetoothAcpi.HS06 GLAI.0' raw -o - - 2>/dev/null)" = 0 ]; then
+		for j in 1 2 3 4 5 6 7 8; do
+			[ "$(printf '%s' "$cc" | plutil -extract "0.ClawBluetoothAcpi.HS06 GLAI.$j.0" raw -o - - 2>/dev/null)" = 18 ] || continue
+			case $(printf '%s' "$cc" | plutil -extract "0.ClawBluetoothAcpi.HS06 GLAI.$j.1" raw -o - - 2>/dev/null) in
+			1) lock="locked (GLAI)";; 2) lock="test mode (GLAI)";; esac
+		done
+	fi
+	wen=0; wval=0
+	if [ -z "$lock" ]; then why="the lock isn't readable as locked or test mode (GLUI ${glui:-none}, GLAI not found or not locked), so Linux would send the default"
+	elif [ ${#dsbr} -ne 10 ]; then why="lock $lock, but the DSBR variable is ${dsbr:+not 5 bytes}${dsbr:-missing}, so Linux would send the default"
+	else v=$(( 0x${dsbr:8:2}${dsbr:6:2}${dsbr:4:2}${dsbr:2:2} )); wen=$(( v & 1 )); wval=$(( (v >> 4) & 15 )); why="lock $lock, DSBR $dsbr"; fi
+	sent=$(log show --last boot --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS "Sending DSBR command"' 2>/dev/null | tail -1 | sed -n 's/.*enable=0x\([0-9a-fA-F]*\) value=0x\([0-9a-fA-F]*\).*/\1 \2/p')
+	echo "-- DSBR: the board wants enable $wen value $(printf '0x%x' $wval) ($why)"
+	if [ -z "$sent" ]; then echo "   the driver's line saying what it sent isn't in this start's log (its firmware load may have stopped before it)"
+	else sen=$(( 0x${sent% *} )); sval=$(( 0x${sent#* } ))
+		if [ $sen -eq $wen ] && [ $sval -eq $wval ]; then echo "   the driver sent the same at this start (enable $sen value $(printf '0x%x' $sval))"
+		else echo "   DIFFERENT: the driver sent enable $sen value $(printf '0x%x' $sval) at this start, the board wants enable $wen value $(printf '0x%x' $wval).."; fi
+	fi
 	# the board's SSDT that defines BTRK and GBTR (the DSDT only calls them): as hex, for the next look at the reset
 	i=0; ioreg -a -r -d1 -c AppleACPIPlatformExpert > /tmp/claw-acpi.$$ 2>/dev/null
 	for k in SSDT $(seq -f 'SSDT-%g' 1 60); do

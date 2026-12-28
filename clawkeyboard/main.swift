@@ -847,7 +847,9 @@ final class ControlsWindow: NSObject {
     }
     func refreshFans() {
         guard let a = app else { return }
-        if btStatus.stringValue.hasPrefix("Starting") && !a.btNote.isEmpty {
+        if a.btRetry == "running" {   // the helper runs it in the background; another request only pauses it
+            btStatus.stringValue = "Starting Bluetooth over: up to three tries, about 2 minutes at most."
+        } else if btStatus.stringValue.hasPrefix("Starting") && !a.btNote.isEmpty && a.btNote != "Bluetooth: retry started" {
             btStatus.stringValue = a.btNote.replacingOccurrences(of: "Bluetooth: ", with: "Bluetooth ")   // the retry's own result
         } else if !btStatus.stringValue.hasPrefix("Starting") || a.btState == "on" {
             btStatus.stringValue = a.btState == "on" ? "Bluetooth is running." : a.btState == "failed" ? "Bluetooth's firmware didn't load at this start. Restart Bluetooth starts it over (nothing is written to the controller)." : a.btState == "missing" ? "No Intel Bluetooth device found on USB." : a.btState == "loading" ? "Bluetooth's firmware is loading." : ""
@@ -2273,7 +2275,7 @@ final class App: NSObject, NSApplicationDelegate {
         sendPower(line)
     }
     var powerQueue: [String] = [], powerQueueAt = Date.distantPast
-    var btState = "", btNote = ""
+    var btState = "", btNote = "", btRetry = ""
     func sendPower(_ line: String) {
         markPower()
         // lines sent close together go in one file (the helper reads the whole file once per change)
@@ -2306,7 +2308,7 @@ final class App: NSObject, NSApplicationDelegate {
         f.rpm = [Int(kv["fan1_rpm"] ?? "") ?? 0, Int(kv["fan2_rpm"] ?? "") ?? 0]; f.cpu = Int(kv["cpu_temp"] ?? "") ?? -1
         f.note = kv["fan_note"] ?? ""
         fan = f
-        btState = kv["bt"] ?? ""
+        btState = kv["bt"] ?? ""; btRetry = kv["bt_retry"] ?? ""
         if let n = kv["note"], n.hasPrefix("Bluetooth:") { btNote = n }
         var t = "Power limit now: " + (kv["pl1_now"].map { "\($0) W" } ?? "?")
         if let b = kv["pl2_now"], b != kv["pl1_now"] { t += ", short bursts up to \(b) W" }
