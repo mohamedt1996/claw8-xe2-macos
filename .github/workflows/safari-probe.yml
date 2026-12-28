@@ -170,9 +170,15 @@ jobs:
           int main(int c, char **v) { pid_t p = atoi(v[1]); for (int i = 2; i < c; i++) { int r = sandbox_check(p, "file-map-executable", 1 | 0x40000000, v[i]); printf("  pid %d file-map-executable %s: %s\n", p, v[i], r == 0 ? "ALLOWED" : r == 1 ? "denied" : "error"); } return 0; }
           C
           clang sbc.c -o sbc && codesign -f -s - sbc
+          printf 'int claw_probe(void){return 42;}\n' > t.c; clang -shared t.c -o t.dylib && codesign -f -s - t.dylib
+          # the checked paths exist (sandbox_check on a missing file says denied whatever the rule)
+          for f in /Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/NVMTLDriver /Library/GPUBundles/nvmtl/libvulkan_intel.dylib /Library/GPUBundles/Other.bundle/Contents/MacOS/x; do
+            sudo mkdir -p "$(dirname "$f")"; sudo cp t.dylib "$f"; done
+          sudo chown -R root:wheel /Library/GPUBundles; ls -lR /Library/GPUBundles | head -20
+          echo "-- this shell, no sandbox:"; ./sbc $$ /Library/GPUBundles/Other.bundle/Contents/MacOS/x /Users/none/x
           P1=/Library/GPUBundles/NVMTLDriverLib.bundle/Contents/MacOS/NVMTLDriver; P2=/Library/GPUBundles/nvmtl/libvulkan_intel.dylib
           P3=/Library/GPUBundles/Other.bundle/Contents/MacOS/x; P4=/System/Library/Extensions/AppleMetalOpenGLRenderer.bundle/Contents/MacOS/AppleMetalOpenGLRenderer
-          gpu() { pgrep -f "com.apple.WebKit.GPU" | while read p; do echo "-- $p $(ps -o command= -p $p | cut -c1-160)"; sudo ./sbc $p $P1 $P2 $P3 $P4; done; }
+          gpu() { pgrep -f "com.apple.WebKit.GPU" | tail -2 | while read p; do echo "-- $p $(ps -o command= -p $p | cut -c1-160)"; sudo ./sbc $p $P1 $P2 $P3 $P4; done; }
           cat > t.html <<'H'
           <canvas id=c width=300 height=150></canvas><canvas id=g width=300 height=150></canvas>
           <script>var x=document.getElementById('c').getContext('2d');x.fillStyle='red';x.fillRect(10,10,100,100);
@@ -199,28 +205,31 @@ jobs:
           codesign -dv "$A" 2>&1 | grep -e Authority -e TeamIdentifier -e Identifier | head -4; codesign --verify --deep --strict "$A" && echo "signature ok (before edit)"
           grep -n "file-map-executable" "$SB" | head
           echo "== STP as Apple ships it"; open -a "$A" http://127.0.0.1:8765/t.html; sleep 25; gpu
-          timeout 15 osascript -e 'tell application "Safari Technology Preview" to get name of front document' 2>&1
-          timeout 10 osascript -e 'quit app "Safari Technology Preview"'; sleep 5; pkill -f "Safari Technology Preview" ; sleep 3
+          (osascript -e 'tell application "Safari Technology Preview" to get name of front document' & sleep 12; kill $! 2>/dev/null) 2>&1
+          osascript -e 'quit app "Safari Technology Preview"'; sleep 5; pkill -f "Safari Technology Preview" ; sleep 3
+          ls -la "$(getconf DARWIN_USER_CACHE_DIR)" | grep -i webkit | head
           echo "== one added rule in STP's own profile"
           sudo cp "$SB" "$W/apple.sb"
           printf '\n;; Claw: our Metal driver only\n(allow file-map-executable (subpath "/Library/GPUBundles/NVMTLDriverLib.bundle") (subpath "/Library/GPUBundles/nvmtl"))\n' > add.sb
           sudo sh -c "cat '$W/add.sb' >> '$SB'"; echo "edit rc=$?"; tail -3 "$SB"
           codesign --verify --deep --strict "$A" 2>&1 | head -3; spctl -a -vv "$A" 2>&1 | head -2
-          open -a "$A" http://127.0.0.1:8765/t.html; echo "open rc=$?"; sleep 25; pgrep -lf "Safari Technology Preview" | head -3; gpu
-          timeout 15 osascript -e 'tell application "Safari Technology Preview" to get name of front document' 2>&1
+          open -a "$A" http://127.0.0.1:8765/t.html; echo "open rc=$?"; sleep 25; find "$(getconf DARWIN_USER_CACHE_DIR)" -maxdepth 2 -iname "*GPU*" -newer add.sb 2>/dev/null | head -5; pgrep -lf "Safari Technology Preview" | head -3; gpu
+          (osascript -e 'tell application "Safari Technology Preview" to get name of front document' & sleep 12; kill $! 2>/dev/null) 2>&1
           log show --last 2m --style compact --predicate 'eventMessage CONTAINS[c] "sandbox" AND process CONTAINS "WebKit"' 2>/dev/null | tail -15
-          timeout 10 osascript -e 'quit app "Safari Technology Preview"'; sleep 5; pkill -f "Safari Technology Preview"; sleep 3
+          osascript -e 'quit app "Safari Technology Preview"'; sleep 5; pkill -f "Safari Technology Preview"; sleep 3
           echo "== Apple's rule back"; sudo cp "$W/apple.sb" "$SB"; codesign --verify --deep --strict "$A" && echo "signature ok again"
-          open -a "$A" http://127.0.0.1:8765/t.html; sleep 20; gpu; timeout 10 osascript -e 'quit app "Safari Technology Preview"'; sleep 3; pkill -f "Safari Technology Preview"
+          open -a "$A" http://127.0.0.1:8765/t.html; sleep 20; gpu; osascript -e 'quit app "Safari Technology Preview"'; sleep 3; pkill -f "Safari Technology Preview"
           echo "== normal Safari: its profile and a mount of a changed copy of its Resources over it (A2)"
           R=""; for d in /System/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/Resources /System/Library/Frameworks/WebKit.framework/Versions/A/Resources; do [ -f "$d/com.apple.WebKit.GPUProcess.sb" ] && { R=$d; break; }; done
           echo "Safari's Resources: $R"; ls -la /System/Cryptexes/ 2>&1 | head; mount | grep -i cryptex | head
           open -a Safari http://127.0.0.1:8765/t.html; sleep 20; echo "-- as shipped"; gpu
-          timeout 10 osascript -e 'quit app "Safari"'; sleep 5; pkill -x Safari; pkill -f com.apple.WebKit.GPU; sleep 3
-          mkdir -p img; ditto "$R" img/Resources; cat add.sb >> img/Resources/com.apple.WebKit.GPUProcess.sb
+          osascript -e 'quit app "Safari"'; sleep 5; pkill -x Safari; pkill -f com.apple.WebKit.GPU; sleep 3
+          mkdir -p img; cp -R "$R" img/Resources; chflags -R nouchg,norestricted img 2>/dev/null; chmod -R u+w img
+          cat add.sb >> img/Resources/com.apple.WebKit.GPUProcess.sb; du -sh img; ls img/Resources | wc -l
+          diff <(cd "$R" && find . | sort) <(cd img/Resources && find . | sort) | head -5
           hdiutil create -quiet -srcfolder img/Resources -format UDRO -fs HFS+ -volname ClawWK res.dmg
           sudo hdiutil attach -nobrowse -readonly -mountpoint "$R" res.dmg; echo "mount rc=$?"; tail -2 "$R/com.apple.WebKit.GPUProcess.sb"
           open -a Safari http://127.0.0.1:8765/t.html; sleep 20; echo "-- with the mount"; gpu
-          timeout 15 osascript -e 'tell application "Safari" to get name of front document' 2>&1
-          timeout 10 osascript -e 'quit app "Safari"'; sleep 5; pkill -x Safari; pkill -f com.apple.WebKit.GPU; sleep 2
+          (osascript -e 'tell application "Safari" to get name of front document' & sleep 12; kill $! 2>/dev/null) 2>&1
+          osascript -e 'quit app "Safari"'; sleep 5; pkill -x Safari; pkill -f com.apple.WebKit.GPU; sleep 2
           sudo hdiutil detach "$R"; echo "detach rc=$?"
