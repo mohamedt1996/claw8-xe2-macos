@@ -171,7 +171,8 @@ static int bt_run(const BtOps *o, BtRun *r, char *msg, size_t ml) {
         if (st == 3) snprintf(r->err, sizeof r->err, "still loading %d s after Wi-Fi's last reset", r->quiet);
         o->log("acting on: %s (Wi-Fi resets %d, quiet %d s)", *r->err ? r->err : "no firmware", r->flr, r->quiet);
         r->phase = BT_P_TRY; break;
-    case BT_P_TRY:
+    case BT_P_TRY:   // a load that finished in the gap or while a request was applied is never reset again
+        if (o->state(r->err, sizeof r->err) == 1) BT_END("Bluetooth: running again after %d %s", r->tries, r->tries == 1 ? "try" : "tries");
         if (r->tries >= BT_MAX_TRIES) BT_END("Bluetooth: still off after %d tries this start (%s): Save report shows each try", r->tries, *r->err ? r->err : "no firmware");
         r->tries++; r->id0 = o->entry(); snprintf(r->w0, sizeof r->w0, "%s", o->link());
         if (!r->id0) {   // one of our resets left it off USB: only the board's power line can bring it back
@@ -639,10 +640,10 @@ static int follow(void) {
 // a pretend controller for the Bluetooth retry's selftest: virtual seconds, requests at set times, a controller that
 // fails its load, ignores Intel's reset, or leaves USB after it
 static struct {
-    int t, req_at[8], nreq, stop_at, present, loaded, leaves_on_boot, hard_brings_back, loads_after_hard;
+    int t, req_at[8], nreq, stop_at, present, loaded, leaves_on_boot, hard_brings_back, loads_after_hard, load_at;
     int boot_n, hard_n, hard_missing_n, reenum_n; uint64_t id;
 } F;
-static int f_state(char *e, size_t el) { if (e && el) snprintf(e, el, "%s", F.present && !F.loaded ? "stage2-download-failed" : ""); return !F.present ? 0 : F.loaded ? 1 : 2; }
+static int f_state(char *e, size_t el) { if (F.load_at && F.t >= F.load_at) F.loaded = 1; if (e && el) snprintf(e, el, "%s", F.present && !F.loaded ? "stage2-download-failed" : ""); return !F.present ? 0 : F.loaded ? 1 : 2; }
 static uint64_t f_entry(void) { return F.present ? F.id : 0; }
 static int f_boot(void) { F.boot_n++; if (F.leaves_on_boot) F.present = 0; return 0; }
 static int f_hard(void) {
@@ -661,9 +662,10 @@ static const BtOps f_ops = { f_state, f_entry, f_boot, f_hard, f_reenum, f_flr, 
 static void f_reset(void) { memset(&F, 0, sizeof F); F.present = 1; F.id = 100; }
 // runs a retry the way the helper's loop does: a pause means a request was applied, then it goes on; returns the
 // number of pauses (capped), and the last result in *last
+static char f_msg[200];
 static int f_drive(BtRun *r, int *last) {
-    char m[200]; int pauses = 0, x;
-    while ((x = bt_run(&f_ops, r, m, sizeof m)) == BT_PAUSED && pauses < 50) pauses++;
+    int pauses = 0, x;
+    while ((x = bt_run(&f_ops, r, f_msg, sizeof f_msg)) == BT_PAUSED && pauses < 50) pauses++;
     *last = x; return pauses;
 }
 static int selftest(void) {
@@ -737,6 +739,12 @@ static int selftest(void) {
               "a controller our reset left off USB gets the board's hard reset at the next try, and loads");
         f_reset(); F.hard_brings_back = 1; F.loads_after_hard = 1; memset(&r, 0, sizeof r); bt_start(&r, 0, 3); f_drive(&r, &last);
         CHECK(F.boot_n == 1 && F.hard_n == 1 && F.loaded && r.tries == 1, "a controller that ignores Intel's reset gets the hard reset in the same try");
+        f_reset(); F.load_at = 133; memset(&r, 0, sizeof r); bt_start(&r, 0, 3); f_drive(&r, &last);
+        CHECK(F.boot_n == 2 && r.tries == 2 && strstr(f_msg, "running again"), "a load that finishes in the gap before the last try isn't reset again");
+        f_reset(); F.load_at = 186; memset(&r, 0, sizeof r); bt_start(&r, 0, 3); f_drive(&r, &last);
+        CHECK(F.boot_n == 3 && r.tries == 3 && strstr(f_msg, "running again"), "a load that finishes after the last try's wait is reported running, not still off");
+        f_reset(); F.load_at = 132; F.req_at[0] = 132; F.nreq = 1; memset(&r, 0, sizeof r); bt_start(&r, 0, 3); f_drive(&r, &last);
+        CHECK(F.boot_n == 2 && strstr(f_msg, "running again"), "a load that finishes while a request is applied isn't reset again");
         f_reset(); F.loaded = 1; memset(&r, 0, sizeof r); bt_start(&r, 0, 3); f_drive(&r, &last);
         CHECK(F.boot_n == 0 && F.hard_n == 0 && last == BT_DONE, "never a reset while Bluetooth is running");
         f_reset(); F.present = 0; memset(&r, 0, sizeof r); bt_start(&r, 0, 3); f_drive(&r, &last);
