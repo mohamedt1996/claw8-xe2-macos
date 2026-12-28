@@ -255,7 +255,8 @@ jobs:
           python3 -I tools/ibt_dsbr.py patch dsbr.bin 1 15; test "$(python3 -I tools/ibt_dsbr.py state dsbr.bin)" = "patched 1 15"
           strings dsbr.bin > dsbr-strings.txt; grep -q 'enable=0x01 value=0x0f' dsbr-strings.txt   # no pipe into grep -q (pipefail)
           xcrun otool -tV "$P" | tail -n +2 > dsbr-a.txt; xcrun otool -tV dsbr.bin | tail -n +2 > dsbr-b.txt
-          test "$(diff dsbr-a.txt dsbr-b.txt | grep -c '^[<>]' || true)" = 4
+          diff dsbr-a.txt dsbr-b.txt > dsbr-d.txt || true; cat dsbr-d.txt   # the two immediates (and otool's comment on the log text)
+          test "$(grep '^[<>]' dsbr-d.txt | grep -vc 'literal pool' || true)" = 4
           grep -A1 'movl.*0x102fc0a' dsbr-b.txt > dsbr-c.txt; grep -q 'movb.*0xf,' dsbr-c.txt; cat dsbr-c.txt
           python3 -I tools/ibt_dsbr.py patch dsbr.bin 0 0; cmp dsbr.bin "$P"; rm dsbr.bin dsbr-*.txt
           # the kernel's own linker on the Wujie's and on ours (an auxiliary kernel collection, built to a file only)
@@ -340,6 +341,29 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :IOKitPersonalities' rcr-out/RealtekCardReader.kext/Contents/Info.plist | grep -i -m3 '525a\|0x525A' || echo "(no 525A in the personalities: check)"
           curl -fsSL -o rcr-out/RealtekCardReader-LICENSE.txt "https://raw.githubusercontent.com/$RCR_REPO/$RCR_TAG/LICENSE"
           echo "RealtekCardReader.kext: https://github.com/$RCR_REPO $RCR_TAG ($url, sha256 $(cut -d' ' -f1 rcr.sha))" > rcr-out/RealtekCardReader.txt
+      - name: Safari's graphics process sandbox (read only, this runner's macOS) and the Preboot cryptex path
+        continue-on-error: true
+        run: |
+          set -u
+          sw_vers
+          # where macOS keeps WebKit's GPU process profile: the Safari cryptex first, then the system WebKit
+          for f in /System/Cryptexes/App/System/Library/Frameworks/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb \
+                   /System/Volumes/Preboot/Cryptexes/App/System/Library/Frameworks/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb \
+                   /System/Library/Frameworks/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb; do
+            [ -f "$f" ] || { echo "no $f"; continue; }
+            echo "== $f ($(wc -l < "$f") lines)"
+            grep -n -B2 -A12 'file-map-executable' "$f" > sb-map.txt || true; head -150 sb-map.txt
+            echo "-- every line naming Cryptexes or Preboot"; grep -n -i 'cryptex\|preboot' "$f" > sb-cx.txt || true; cat sb-cx.txt
+          done
+          find /System/Library/Sandbox/Profiles -name '*.sb' 2>/dev/null | head -5
+          grep -l -i 'cryptex' /System/Library/Sandbox/Profiles/*.sb 2>/dev/null | head -5 || true
+          echo "== Preboot cryptex folders"; ls -la /System/Volumes/Preboot/Cryptexes 2>&1 | head; ls -la /System/Volumes/Preboot/Cryptexes/Incoming 2>&1 | head
+          df -k /System/Volumes/Preboot | tail -1
+          # can root add a folder there on this runner (SIP as GitHub leaves it)? removed again at once
+          d=/System/Volumes/Preboot/Cryptexes/Incoming/OS/Library/ClawRunnerTest
+          if sudo mkdir -p "$d" 2>&1; then echo "root could write $d"; sudo rm -rf /System/Volumes/Preboot/Cryptexes/Incoming/OS/Library/ClawRunnerTest
+          else echo "root could not write $d"; fi
+          csrutil status || true
       - name: Fingerprint (test) package, off until Claw Update's switch
         run: fingerprint/build.sh "$PWD/fp-out" "$RUNNER_TEMP/fp"
       - name: Package
