@@ -58,7 +58,7 @@ tmo() { s=$1; shift; "$@" & p=$!; ( sleep "$s"; kill $p 2>/dev/null ) & k=$!; wa
   log show --last 8h --style compact --predicate 'eventMessage CONTAINS[c] "IntelXe" OR eventMessage CONTAINS[c] "NMX" OR eventMessage CONTAINS[c] "guard:"' > "$K" 2>/dev/null
   echo "== kernel log, last 8 h (IntelXe, NMX, guard)"
   tail -400 "$K"
-  bt=$(sysctl -n kern.boottime 2>/dev/null | sed 's/.*sec = \([0-9]*\).*/\1/')
+  bt=$(sysctl -n kern.boottime 2>/dev/null | sed 's/.*{ sec = \([0-9]*\).*/\1/')
   echo "== this boot, first driver lines (IntelXe, NMX, guard)"
   [ -n "$bt" ] && awk -v b="$(date -r "$bt" '+%Y-%m-%d %H:%M:%S')" 'substr($0, 1, 19) >= b' "$K" | head -300
   rm -f "$K"

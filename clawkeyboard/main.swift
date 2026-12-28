@@ -115,6 +115,38 @@ func soundChipCheck() {
     NSApp.activate(ignoringOtherApps: true); a.runModal()
 }
 
+// MARK: Wi-Fi country notice
+// With the switch "Wi-Fi country (for AirDrop)" on (itlwm_cc=<country> in boot-args), Wi-Fi keeps to that country's
+// channels, and a network on a channel it doesn't allow can't be seen. Once per start, 2 minutes after login, if Wi-Fi
+// is on but not connected, a short notice names the switch. Nothing is changed.
+func toolOutput(_ tool: String, _ args: [String]) -> String {
+    let p = Process(); p.executableURL = URL(fileURLWithPath: tool); p.arguments = args
+    let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
+    do { try p.run() } catch { return "" }
+    p.waitUntilExit()
+    return String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+}
+func wifiCountryCheck() {
+    var size = 0; sysctlbyname("kern.bootargs", nil, &size, nil, 0)
+    var buf = [CChar](repeating: 0, count: max(size, 1)); sysctlbyname("kern.bootargs", &buf, &size, nil, 0)
+    let words = String(cString: buf).split(separator: " ")
+    guard let w = words.first(where: { $0.hasPrefix("itlwm_cc=") }) else { return }
+    let cc = String(w.dropFirst(9))
+    let power = toolOutput("/usr/sbin/networksetup", ["-getairportpower", "en0"]).contains(": On")
+    let joined = toolOutput("/sbin/ifconfig", ["en0"]).contains("status: active")
+    size = 0; sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0)
+    var sb = [CChar](repeating: 0, count: max(size, 1)); sysctlbyname("kern.bootsessionuuid", &sb, &size, nil, 0)
+    let start = String(cString: sb)
+    clawLog("wifi country check: \(cc), Wi-Fi \(power ? "on" : "off"), \(joined ? "connected" : "not connected")")
+    guard power, !joined, UserDefaults.standard.string(forKey: "wifiCountryNoticeStart") != start else { return }
+    UserDefaults.standard.set(start, forKey: "wifiCountryNoticeStart")
+    let a = NSAlert()
+    a.messageText = "Wi-Fi isn't connected, and Wi-Fi country (for AirDrop) is on (\(cc))"
+    a.informativeText = "That switch keeps Wi-Fi to the channels allowed in \(cc). If your network is on 5 GHz above channel 64, the Claw can't see it while the switch is on. To get it back, open Claw Update, turn off Wi-Fi country (for AirDrop), and restart."
+    a.addButton(withTitle: "OK")
+    NSApp.activate(ignoringOtherApps: true); a.runModal()
+}
+
 // MARK: controller as mouse
 // The Claw's controller stays in gamepad mode (ClawPad.kext shows it as an Xbox 360 pad, 045e:028e) and this moves the
 // pointer from it: left stick moves, A clicks, B right-clicks, right stick scrolls. The firmware's own desktop mode
@@ -2344,6 +2376,7 @@ final class App: NSObject, NSApplicationDelegate {
         overlayItem.target = self; overlayItem.state = gameOverlay.enabled ? .on : .off
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { gameOverlay.startIfOn() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 90) { soundChipCheck() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120) { wifiCountryCheck() }
         buttonMap.app = self
         buttonMap.mouseMode = { [weak self] in self?.stickMouseOn ?? false }
         buttonMap.run = { [weak self] a, b, g, mouse in self?.runButtonAction(a, b, g, mouse) }

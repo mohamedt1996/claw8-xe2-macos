@@ -979,7 +979,7 @@ static bool acpi_name_is(const char *have, const char *want)
 }
 static IOACPIPlatformDevice *acpiFind(const char *hid, const char *name, const char *parent = nullptr)
 {
-	const IORegistryPlane *plane = IORegistryEntry::getPlane(kIOACPIPlane);
+	const IORegistryPlane *plane = IORegistryEntry::getPlane("IOACPIPlane");
 	IORegistryIterator *it = plane ? IORegistryIterator::iterateOver(plane, kIORegistryIterateRecursively) : nullptr;
 	if (!it) return nullptr;
 	IOACPIPlatformDevice *found = nullptr;

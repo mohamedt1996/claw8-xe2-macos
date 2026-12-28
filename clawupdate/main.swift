@@ -113,7 +113,7 @@ func run(_ exe: String, _ args: [String], cwd: String? = nil, stdin: Data? = nil
 /// sudo with the password on its standard input; the environment the drive script needs goes through env.
 func sudoArgs(_ script: String, _ args: [String]) -> [String] {
     var a = ["-S", "-k", "-p", "", "/usr/bin/env", "CLAW_CLAWMAC=" + clawmac]
-    for k in ["CLAW_EFI_DIR", "CLAW_DSDT", "CLAW_NO_TOOLS"] { if let v = env[k], !v.isEmpty { a.append(k + "=" + v) } }
+    for k in ["CLAW_EFI_DIR", "CLAW_DSDT", "CLAW_NO_TOOLS", "CLAW_WIFICC_TZ", "CLAW_WIFICC_CHANNEL"] { if let v = env[k], !v.isEmpty { a.append(k + "=" + v) } }
     return a + ["/bin/bash", "-c", script, "claw-update"] + args
 }
 func passwordWorks(_ pw: String) -> Bool {
@@ -176,6 +176,27 @@ func airdropRunning() -> Bool {
 }
 func setAirdrop(_ on: Bool, password: String, log: @escaping (String) -> Void) -> Int32 {
     run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" airdrop \"$1\"", [on ? "on" : "off"]),
+        stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
+/// Wi-Fi country (for AirDrop): itlwm_cc=<the time zone's country> in the drive's extra boot-args, its own switch, off
+/// by default; the script refuses while the joined network is on 5 GHz above channel 48. Takes effect after a restart.
+func wifiCountryRunning() -> String? {
+    let out = run("/usr/sbin/nvram", ["boot-args"]).1
+    return out.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).first(where: { $0.hasPrefix("itlwm_cc=") }).map { String($0.dropFirst(9)) }
+}
+func wifiCountryPreview() -> (country: String, channel: String) {
+    var e = ["CLAW_CLAWMAC=" + clawmac]
+    for k in ["CLAW_WIFICC_TZ", "CLAW_WIFICC_CHANNEL"] { if let v = env[k], !v.isEmpty { e.append(k + "=" + v) } }
+    let out = run("/usr/bin/env", e + ["/bin/bash", clawmac + "/claw-gfx/claw-wujie-gfx.sh", "wificc", "preview"]).1
+    var c = "none", ch = "?"
+    for l in out.split(separator: "\n") {
+        if l.hasPrefix("country: ") { c = String(l.dropFirst(9)) }
+        if l.hasPrefix("network channel now: ") { ch = String(l.dropFirst(21)) }
+    }
+    return (c, ch)
+}
+func setWifiCountry(_ on: Bool, password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" wificc \"$1\"", [on ? "on" : "off"]),
         stdin: (password + "\n").data(using: .utf8), onLine: log).0
 }
 /// microSD reader (beta driver): its ClawModes.txt line on for display and accel; loaded after a restart.
@@ -407,11 +428,15 @@ func cli(_ a: [String]) -> Int32 {
         case "--cli-sdcard":
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-sdcard on|off"); return 2 }
             return setSdcard(a[1] == "on", password: pw, log: say)
+        case "--cli-wificc":
+            guard a.count >= 2, ["on", "off", "preview"].contains(a[1]) else { print("usage: --cli-wificc on|off|preview"); return 2 }
+            if a[1] == "preview" { let p = wifiCountryPreview(); print("country: \(p.country)"); print("network channel now: \(p.channel)"); return 0 }
+            return setWifiCountry(a[1] == "on", password: pw, log: say)
         case "--cli-airdrop":
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-airdrop on|off"); return 2 }
             return setAirdrop(a[1] == "on", password: pw, log: say)
         default:
-            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off | --cli-fingerprint on|off|sudo-on|sudo-off | --cli-gfx-install FEED ZIP | --cli-gfx-undo | --cli-report FOLDER | --cli-webapps add|remove (password on stdin)"); return 2
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-wificc on|off|preview | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off | --cli-fingerprint on|off|sudo-on|sudo-off | --cli-gfx-install FEED ZIP | --cli-gfx-undo | --cli-report FOLDER | --cli-webapps add|remove (password on stdin)"); return 2
         }
     } catch {
         print("NOT UPDATED: \(error)"); return 1
@@ -465,7 +490,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, fpBtn: NSButton!, fpSudoBtn: NSButton!, reportBtn: NSButton!, gfxBtn: NSButton!, webBtn: NSButton!
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, wccBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, fpBtn: NSButton!, fpSudoBtn: NSButton!, reportBtn: NSButton!, gfxBtn: NSButton!, webBtn: NSButton!
+    var wccWanted: String??   // the country set in this session ("" for off), the drive's state until the next restart
     var airdropWanted: Bool?, sdWanted: Bool?, logWanted: Bool?, screenWanted: Bool?, fpWanted: Bool?, fpSudoWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
     var pwPanel: NSView!
@@ -492,6 +518,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         restartBtn = bigButton("Restart now", self, #selector(restart), primary: true)
         laterBtn = bigButton("Later", self, #selector(later))
         airdropBtn = bigButton("AirDrop (test): off", self, #selector(toggleAirdrop))
+        wccBtn = bigButton("Wi-Fi country (for AirDrop): off", self, #selector(toggleWifiCountry))
         sdBtn = bigButton("microSD reader (test): off", self, #selector(toggleSdcard))
         backupBtn = bigButton("Back up my setup…", self, #selector(backup))
         logBtn = bigButton("Boot messages: on", self, #selector(toggleBootlog))
@@ -503,11 +530,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let row = NSStackView(views: [undoBtn, checkBtn, reportBtn]); row.distribution = .fillEqually; row.spacing = 16
         // two to a row, so the window fits a 1280x800 screen
         func pair(_ a: NSView, _ b: NSView) -> NSStackView { let r = NSStackView(views: [a, b]); r.distribution = .fillEqually; r.spacing = 16; return r }
-        let sw0 = pair(backupBtn, reclaimBtn), sw1 = pair(airdropBtn, sdBtn), sw2 = pair(screenBtn, logBtn)
+        let sw0 = pair(backupBtn, reclaimBtn), sw1 = pair(airdropBtn, wccBtn), sw2 = pair(screenBtn, logBtn)
         let sw3 = NSStackView(views: [gfxBtn, tvBtn, webBtn]); sw3.distribution = .fillEqually; sw3.spacing = 16
         fpBtn = bigButton("Fingerprint (test): off", self, #selector(toggleFingerprint))
         fpSudoBtn = bigButton("Touch ID for sudo: off", self, #selector(toggleFpSudo))
-        let sw4 = pair(fpBtn, fpSudoBtn)
+        let sw4 = pair(fpBtn, fpSudoBtn), sw5 = pair(sdBtn, NSView())
         restartRow = NSStackView(views: [restartBtn, laterBtn]); restartRow.distribution = .fillEqually; restartRow.spacing = 16; restartRow.isHidden = true
         bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar; bar.isHidden = true
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -515,7 +542,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         logView.isEditable = false; logView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.autoresizingMask = [.width]; logView.textColor = .secondaryLabelColor; logView.backgroundColor = NSColor(white: 0.08, alpha: 1)
-        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, sw0, sw1, sw2, sw3, sw4, restartRow, scroll])
+        mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, sw0, sw1, sw5, sw2, sw3, sw4, restartRow, scroll])
         mainStack.orientation = .vertical; mainStack.alignment = .leading; mainStack.spacing = 18
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(mainStack)
@@ -549,7 +576,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.fpBtn, self.fpSudoBtn, self.reportBtn, self.gfxBtn, self.webBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.wccBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.fpBtn, self.fpSudoBtn, self.reportBtn, self.gfxBtn, self.webBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
@@ -558,6 +585,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let on = airdropWanted ?? airdropRunning()
         airdropBtn.title = on ? "AirDrop (test): on, tap to turn off" : "AirDrop (test): off, tap to turn on"
         airdropBtn.isEnabled = !busy && clawmacPresent()
+        let wc: String? = wccWanted ?? wifiCountryRunning()
+        wccBtn.title = (wc.map { !$0.isEmpty } ?? false) ? "Wi-Fi country (for AirDrop): \(wc!), tap to turn off" : "Wi-Fi country (for AirDrop): off, tap to turn on"
+        wccBtn.isEnabled = !busy && clawmacPresent()
         let sd = sdWanted ?? sdcardRunning()
         sdBtn.title = sd ? "microSD reader (test): on, tap to turn off" : "microSD reader (test): off, tap to turn on"
         sdBtn.isEnabled = !busy && clawmacPresent()
@@ -733,6 +763,40 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 DispatchQueue.main.async { self.airdropWanted = on; self.restartRow.isHidden = false }
                 self.setStatus(on ? "AirDrop is on from the next restart. Turn on Bluetooth and Wi-Fi, then look for AirDrop in the Finder." : "AirDrop is off from the next restart.", .systemGreen)
+                self.setBusy(false)
+            }
+        }
+    }
+    @objc func toggleWifiCountry() {
+        guard !busy else { return }
+        let cur: String? = wccWanted ?? wifiCountryRunning()
+        let on = !(cur.map { !$0.isEmpty } ?? false)
+        let p = on ? wifiCountryPreview() : (country: cur ?? "", channel: "")
+        let cc = String(p.country.prefix(2))
+        let a = NSAlert()
+        a.messageText = on ? "Set the Wi-Fi country to \(cc)?" : "Turn off Wi-Fi country (for AirDrop)?"
+        a.informativeText = on
+            ? "For AirDrop: the Claw's Wi-Fi uses the channels of \(cc), the country of this Mac's time zone (\(p.country)), instead of the one its Wi-Fi chip picks from nearby networks. AirDrop's channel follows the country, so a phone and the Claw can meet on the same one. A 5 GHz network on a high channel may disappear while this is on; it isn't turned on while yours is on 5 GHz above channel 48 (yours now: \(p.channel)). If Wi-Fi can't find your network after a restart, a notice says so: turn this off again here. Only one boot option changes; graphics, the Accel result and your serials stay. The EFI is backed up first. It takes effect after a restart."
+            : "The Wi-Fi chip chooses its country again, as before. Only one boot option changes. It takes effect after a restart."
+        a.addButton(withTitle: on ? "Set \(cc)" : "Turn off"); a.addButton(withTitle: "Cancel")
+        if on && !(p.country.count >= 2 && p.country.prefix(2).allSatisfy({ $0.isUppercase })) {
+            let b = NSAlert(); b.messageText = "No country from this Mac's time zone"
+            b.informativeText = "Set the time zone in System Settings > General > Date & Time, then try again. (\(p.country))"
+            b.runModal(); return
+        }
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        askPassword("Your Mac password, to change the boot option") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true); self.setStatus(on ? "Setting the Wi-Fi country…" : "Turning the Wi-Fi country off…", .labelColor)
+            DispatchQueue.global().async {
+                let rc = setWifiCountry(on, password: pw, log: self.log)
+                if rc != 0 {
+                    self.log("NOT CHANGED: see the reason above")
+                    self.setStatus("The Wi-Fi country was not changed (the reason is below). The drive starts as before.", .systemRed)
+                    self.setBusy(false); return
+                }
+                DispatchQueue.main.async { self.wccWanted = .some(on ? cc : ""); self.restartRow.isHidden = false }
+                self.setStatus(on ? "Wi-Fi country \(cc) from the next restart. Try AirDrop after it." : "The Wi-Fi chip chooses its country again from the next restart.", .systemGreen)
                 self.setBusy(false)
             }
         }

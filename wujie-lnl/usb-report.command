@@ -116,7 +116,7 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	case " $(sysctl -n kern.bootargs 2>/dev/null) " in *" -s0ixd3 "*) echo "-s0ixd3 on";; *) echo "-s0ixd3 off";; esac
 	ioreg -lw0 2>/dev/null | grep -E '"(D3 devices|Version|HDA PCI power state)" = ' | grep -v CFBundle | sed 's/^[ |]*//' | cut -c1-600 | head -4
 	echo "-- seconds from kernel start: first kernel lines about HDA (driver attach, codec probe)"
-	b=$(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/')
+	b=$(sysctl -n kern.boottime | sed 's/.*{ sec = \([0-9]*\).*/\1/')
 	log show --start "@$b" --end "@$((b + 240))" --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS[c] "HDA"' 2>/dev/null | grep '^20' | head -8 | cut -c1-200
 	echo "-- HDA: controller, codecs found (a missing codec means no sound), audio engines"
 	ioreg -lw0 -r -c AppleHDAController 2>/dev/null | grep -E '^\+-o|"IOName"|CodecAddress|"IOHDACodec|"State' | head -12
@@ -134,7 +134,11 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	# worked once Wi-Fi off and on set it: the country now, the one logged at each start, the driver's country lines,
 	# and the 5 GHz channels macOS lists (AirDrop listens on 44 or 149)
 	echo "-- AirDrop: Wi-Fi country now, at each start, the driver's country lines, channels 44 and 149"
-	system_profiler SPAirPortDataType 2>/dev/null | awk -F': *' '/Country Code:/ && !c {print "country now: " $2; c=1} /Supported Channels:/ && !s {print "supported channels: " $2; s=1}' | cut -c1-400
+	system_profiler SPAirPortDataType 2>/dev/null | awk -F': *' '/Country Code:/ && !c {print "country now: " $2; c=1} /Supported Channels:/ && !s {print "supported channels: " $2; s=1} /AirDrop Channel:/ && !a {print "AirDrop channel: " $2; a=1} /Current Network Information:/ {n=1} n && /Channel:/ && !h {print "joined network channel: " $2; h=1}' | cut -c1-400
+	echo "-- Wi-Fi country: what the driver told macOS and its three sources (firmware, macOS, joined network), each change with its time; the switch"
+	ioreg -lw0 2>/dev/null | grep -m1 '"ItlwmCountry"' | sed 's/^[ |]*//'
+	case " $(sysctl -n kern.bootargs 2>/dev/null) " in *" itlwm_cc="*) echo "Wi-Fi country switch: on ($(sysctl -n kern.bootargs | tr ' ' '\n' | grep '^itlwm_cc='))";; *) echo "Wi-Fi country switch: off";; esac
+	log show --last boot --style compact --predicate '(process == "kernel" AND eventMessage BEGINSWITH "itlwm: country") OR (process == "airportd" AND (eventMessage CONTAINS[c] "country" OR eventMessage CONTAINS[c] "awdl"))' 2>/dev/null | grep -v -i 'ssid' | sed -E "s/\"[^\"]*\"/\"<name>\"/g; s/'[^']*'/'<name>'/g" | cut -c1-220 | tail -60
 	ioreg -lw0 2>/dev/null | grep -m1 '"ItlwmBssCountry"' | sed 's/^[ |]*/joined network'"'"'s country (driver): /' || echo "joined network's country (driver): none yet"
 	grep -o 'start [0-9a-f]*\|wifi country [^,]*' /usr/local/share/claw/starts.txt 2>/dev/null | paste -d' ' - - | tail -5
 	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "Airport" AND (eventMessage CONTAINS[c] "country" OR eventMessage CONTAINS[c] "regdom" OR eventMessage CONTAINS[c] "IBSS")' 2>/dev/null | tail -12 | cut -c1-220

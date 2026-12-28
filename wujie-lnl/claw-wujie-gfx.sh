@@ -414,7 +414,7 @@ limit() { "$@" & local p=$!; ( sleep "${CLAW_LIMIT:-420}"; kill $p 2>/dev/null )
 i=0; until mount_clawmac || [ $i -ge 36 ]; do sleep 5; i=$((i + 1)); done
 for pass in 1 2; do
 	if [ $pass = 1 ]; then
-		bt=$(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/'); now=$(date +%s)
+		bt=$(sysctl -n kern.boottime | sed 's/.*{ sec = \([0-9]*\).*/\1/'); now=$(date +%s)
 		w=$((bt + 180 - now)); [ $w -lt 30 ] && w=30; sleep $w
 	else [ -n "${CLAW_ONE_PASS:-}" ] && break; sleep 300; fi   # CLAW_*: tests
 	mount_clawmac
@@ -602,7 +602,7 @@ ws_crashes_now() {   # WindowServer crash reports written since this start began
 		for f in /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips; do
 			[ -f "$f" ] && ! grep -qxF "$f" "$snap" && n=$((n + 1)); done
 	else   # no list from this start: by date (wrong when the clock is off)
-		bt=$(sysctl -n kern.boottime 2>/dev/null | sed 's/.*sec = \([0-9]*\).*/\1/')
+		bt=$(sysctl -n kern.boottime 2>/dev/null | sed 's/.*{ sec = \([0-9]*\).*/\1/')
 		for f in /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips; do
 			[ -f "$f" ] && [ "$(stat -f %m "$f")" -ge "${bt:-0}" ] && n=$((n + 1)); done
 	fi
@@ -808,6 +808,72 @@ airdrop() {   # on|off|status
 	[ "$(modes_get ladder)" = "$st" ] || warn "Accel test result was '$st', now '$(modes_get ladder)'"
 	ok "AirDrop option $want (mode $m kept); boot-args now: $ba1"
 	echo "Restart the Claw to use it. With AirDrop on, Wi-Fi stays connected but can slow down during a transfer; if it drops, turn Wi-Fi off and on. 'airdrop off' (Claw Update) takes it out."
+	efi_unmount
+}
+# Wi-Fi country (for AirDrop), its own switch beside AirDrop, off by default: itlwm_cc=<country> in the extra line, the
+# Wi-Fi driver's own boot argument (Eric-AirportItlwm: the firmware takes the host's country, MCC source ME, as Linux
+# does for a regulatory hint). Without it the driver reports the firmware's own choice (from nearby networks: DE on his
+# Claw) or, until the firmware has one, the joined network's (US): never his own country. AirDrop's channel follows the
+# country, and a phone where 5 GHz ends at channel 64 (EG) can't meet a Mac on 149. The country is the one of the
+# Mac's time zone (zone.tab). It is turned on only while the joined network is on 2.4 GHz or 5 GHz channels 36-48,
+# which nearly every country allows; a 5 GHz network on a higher channel may disappear with it on. Off takes the word
+# out again, so the driver chooses as before. The network's channel is kept in /usr/local/share/claw (on this Mac only)
+# for the notice at a later start. CLAW_WIFICC_TZ, CLAW_WIFICC_CHANNEL: tests.
+WCC_NOTE=/usr/local/share/claw/wificc
+wificc_tz() { echo "${CLAW_WIFICC_TZ:-$(readlink /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||')}"; }
+wificc_country() {   # the time zone's country, or nothing
+	local tz; tz=$(wificc_tz); [ -n "$tz" ] || return 0
+	awk -F'\t' -v t="$tz" '!/^#/ && $3 == t {print $1; exit}' /usr/share/zoneinfo/zone.tab 2>/dev/null | grep -E '^[A-Z]{2}$' || true
+}
+wificc_channel() {   # the joined network's channel as system_profiler gives it ("36 (5GHz, 80MHz)"), or "none"
+	[ -n "${CLAW_WIFICC_CHANNEL:-}" ] && { echo "$CLAW_WIFICC_CHANNEL"; return; }
+	system_profiler SPAirPortDataType 2>/dev/null | awk '/Current Network Information:/ {c=1; next} c && /Channel:/ {sub(/^[^:]*: */, ""); print; f=1; exit} END {if (!f) print "none"}'
+}
+wificc() {   # on|off|status|preview
+	local want=$1 m ex new w st bk cc tz ch n
+	case $want in
+	preview)
+		cc=$(wificc_country); tz=$(wificc_tz)
+		[ -n "$cc" ] && echo "country: $cc (time zone $tz)" || echo "country: none (time zone ${tz:-unknown} isn't in zone.tab)"
+		echo "network channel now: $(wificc_channel)"; return 0;;
+	status)
+		efi_mount; ex=$(modes_get extra)
+		cc=$(echo " $ex " | sed -n 's/.* itlwm_cc=\([A-Z][A-Z]\) .*/\1/p')
+		[ -n "$cc" ] && ok "Wi-Fi country (for AirDrop) on in the EFI: $cc" || ok "Wi-Fi country (for AirDrop) off in the EFI: the driver chooses"
+		efi_unmount; return 0;;
+	on|off) ;;
+	*) die "wificc on|off|status|preview";;
+	esac
+	if [ $want = on ]; then
+		cc=$(wificc_country); [ -n "$cc" ] || die "this Mac's time zone ($(wificc_tz)) gives no country: set the time zone in System Settings > General > Date & Time first"
+		ch=$(wificc_channel); n=${ch%% *}
+		case "$ch" in
+		none) warn "no Wi-Fi network joined now, so its channel isn't checked";;
+		*2GHz*|*2.4GHz*) ;;
+		*5GHz*) [ "$n" -ge 36 ] 2>/dev/null && [ "$n" -le 48 ] || die "your network is on 5 GHz channel $n: with the country set to $cc it may disappear. Not changed. (Set your router to channel 36-48 or 2.4 GHz first, or leave this off.)";;
+		*) die "your network is on channel $ch: with the country set to $cc it may disappear. Not changed.";;
+		esac
+	fi
+	efi_mount
+	ex=$(modes_get extra)
+	st=$(modes_get ladder); case $st in running*) die "an Accel test is running ($st): let it finish first";; esac
+	m=$(mode_of); case $m in safe|display|accel) ;; *) die "boot-args were edited by hand ($m): not changed";; esac
+	new=""; for w in $ex; do case $w in itlwm_cc=*) ;; *) new="$new $w";; esac; done
+	[ $want = on ] && new="$new itlwm_cc=$cc"
+	if [ "$(echo $new)" = "$(echo $ex)" ]; then ok "Wi-Fi country (for AirDrop) already $want${cc:+ ($cc)}"; efi_unmount; return 0; fi
+	bk="$CLAWMAC_ROOT/efi-backups/$(date +%Y%m%d-%H%M%S)-before-wificc-$want"
+	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" || die "could not back up the EFI: nothing changed"
+	ok "EFI backed up to ${bk#$CLAWMAC_ROOT/}"
+	local f="$MNT/EFI/$OCN/ClawModes.txt"
+	grep -q '^extra=' "$f" || printf 'extra=\n' >> "$f"
+	perl -pi -e 's/(?<=[= ])itlwm_cc=[A-Z]{2}(?=[ \r\n]|$) ?//g if /^extra=/; s/ (?=[\r\n]|$)// if /^extra=/' "$f"
+	[ $want = on ] && CLAW_CC=$cc perl -pi -e 's/^(extra=[^\r\n]*)/$1 itlwm_cc=$ENV{CLAW_CC}/' "$f"
+	set_mode "$m" >/dev/null
+	[ "$(modes_get ladder)" = "$st" ] || warn "Accel test result was '$st', now '$(modes_get ladder)'"
+	mkdir -p "${WCC_NOTE%/*}" 2>/dev/null
+	if [ $want = on ]; then echo "$cc $ch" > "$WCC_NOTE" 2>/dev/null || true; else rm -f "$WCC_NOTE"; fi
+	ok "Wi-Fi country (for AirDrop) $want${cc:+: $cc} (mode $m kept); boot-args now: $($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")"
+	echo "Restart the Claw to use it.${cc:+ If your 5 GHz network disappears, turn this off in Claw Update.}"
 	efi_unmount
 }
 # The installer's space back for macOS: MACINSTALL (Apple's full installer, put there by ClawMacSetup) is taken off
@@ -1400,6 +1466,7 @@ ladder) need_root; case ${MODE_ARG:-start} in
 	*) die "ladder start|check|state|health";; esac;;
 apply-update) need_root; apply_update "${POS:?update folder}";;
 airdrop) [ "${POS:-status}" = status ] || need_root; airdrop "${POS:-status}";;
+wificc) case "${POS:-status}" in status|preview) ;; *) need_root;; esac; wificc "${POS:-status}";;
 fingerprint) [ "${POS:-status}" = status ] || need_root; fingerprint "${POS:-status}";;
 sdcard) [ "${POS:-status}" = status ] || need_root; sdcard "${POS:-status}";;
 bootlog) [ "${POS:-status}" = status ] || need_root; bootlog "${POS:-status}";;

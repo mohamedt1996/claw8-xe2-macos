@@ -1,0 +1,48 @@
+Eric-AirportItlwm (GPL-2.0, as the code it changes), applied after eric-bt-flr.patch: each change of the country the
+driver gives macOS is written to the unified log (IOLog) and to the property ItlwmCountry, with its three sources
+(firmware, macOS, joined network), so a report shows it beside AirDrop's setup.
+
+diff --git a/AirportItlwm/AirportItlwmV2.cpp b/AirportItlwm/AirportItlwmV2.cpp
+index 18b63b3..82bac76 100644
+--- a/AirportItlwm/AirportItlwmV2.cpp
++++ b/AirportItlwm/AirportItlwmV2.cpp
+@@ -188,6 +188,7 @@ bool AirportItlwm::init(OSDictionary *properties)
+ #endif
+     memset(geo_location_cc, 0, sizeof(geo_location_cc));
+     memset(bss_cc, 0, sizeof(bss_cc));
++    memset(reported_cc, 0, sizeof(reported_cc));
+     return ret;
+ }
+ 
+@@ -1834,6 +1835,19 @@ getCOUNTRY_CODE(OSObject *object,
+     else if (fwUnknown && bss_cc[0])
+         countryCode = bss_cc;
+     strncpy((char*)cd->cc, countryCode, sizeof(cd->cc));
++    /*
++     * claw8-xe2-macos: each change of what macOS is told, with its three sources, in the unified log and as a
++     * property, so a report can put it beside awdl0's setup (AirDrop's channel follows the country)
++     */
++    if (strncmp(reported_cc, countryCode, 2) != 0) {
++        char line[64];
++        snprintf(line, sizeof(line), "now %.2s, firmware %.2s, macOS %.2s, joined network %.2s", countryCode,
++                 cc_fw[0] ? cc_fw : "--", geo_location_cc[0] ? geo_location_cc : "--", bss_cc[0] ? bss_cc : "--");
++        strncpy(reported_cc, countryCode, 2);
++        reported_cc[2] = 0;
++        setProperty("ItlwmCountry", line);
++        IOLog("itlwm: country %s\n", line);
++    }
+     return kIOReturnSuccess;
+ }
+ 
+diff --git a/AirportItlwm/AirportItlwmV2.hpp b/AirportItlwm/AirportItlwmV2.hpp
+index 134eb45..d71e6b5 100644
+--- a/AirportItlwm/AirportItlwmV2.hpp
++++ b/AirportItlwm/AirportItlwmV2.hpp
+@@ -277,6 +277,7 @@ public:
+     bool disassocIsVoluntary;
+     char geo_location_cc[3];
+     char bss_cc[3];   // the joined network's country (claw8-xe2-macos, as Airportitlwm-BE201 1.4.4)
++    char reported_cc[3];   // the last country getCOUNTRY_CODE gave (claw8-xe2-macos: logged when it changes)
+     bool learnBssCountry(const uint8_t *cc);
+     
+     //pm

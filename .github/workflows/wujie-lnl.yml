@@ -212,6 +212,8 @@ jobs:
           git -C eric apply -p1 "$PWD/wujie-lnl/eric-bss-country.patch"
           # an FLR waits while Bluetooth's firmware is still downloading (the two share the CNVi), and is logged
           git -C eric apply -p1 "$PWD/wujie-lnl/eric-bt-flr.patch"
+          # each change of the country macOS is told is logged, with its three sources (AirDrop's channel follows it)
+          git -C eric apply -p1 "$PWD/wujie-lnl/eric-country-log.patch"
           cp -R MacKernelSDK eric/MacKernelSDK   # its prepare script edits the SDK in place
           cd eric
           python3 scripts/prepare_tahoe_sdk.py
@@ -222,6 +224,7 @@ jobs:
           strings "$k/Contents/MacOS/AirportItlwm" > ../eric-strings.txt   # no pipe into grep -q: pipefail + SIGPIPE
           grep 'iwlwifi-bz-b0-fm-c0' ../eric-strings.txt | sort -u || { echo "::error::no bz-b0-fm firmware"; exit 1; }
           grep -q 'PCIe FLR %u starting (waited %u ms for Bluetooth' ../eric-strings.txt || { echo "::error::eric-bt-flr.patch not in the build"; exit 1; }
+          grep -q 'itlwm: country %s' ../eric-strings.txt || { echo "::error::eric-country-log.patch not in the build"; exit 1; }
           plutil -extract IOKitPersonalities xml1 -o ../eric-pers.xml "$k/Contents/Info.plist"
           grep -qi 0xa8408086 ../eric-pers.xml
           grep -q 'ItlwmBssCountry' ../eric-strings.txt || { echo "::error::AirportItlwm without the joined network's country"; exit 1; }
@@ -358,7 +361,7 @@ jobs:
             cp wujie/LICENSES/* out/x/ 2>/dev/null || true
           fi
           cp eric/LICENSE out/x/AirportItlwm-LICENSE.txt; cp eric/iwlwifi-firmware-license out/x/iwlwifi-firmware-license.txt
-          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release, with wujie-lnl/eric-bss-country.patch and eric-bt-flr.patch)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
+          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release, with wujie-lnl/eric-bss-country.patch, eric-bt-flr.patch and eric-country-log.patch)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
             "$ERIC_URL" "$ERIC_COMMIT" "$GITHUB_SHA" > out/x/SOURCES.txt
           (cd out/x && zip -qry ../ClawMac-extra-kexts.zip .)
           unzip -l out/ClawMac-extra-kexts.zip | tail -3
@@ -823,6 +826,17 @@ jobs:
           chk grep -q 'AirDrop option off' "$T/ad6.log"; chk test "$(ba "$T/d3")" = "$ba0"
           chk test "$(sed -n 's/^extra=//p' "$T/d3/EFI/OC/ClawModes.txt" | tr -d '\r')" = "$extra0"
           sudo rm -rf "$T/d3"   # root-owned files from the update (as the other test drives)
+          # Wi-Fi country switch (for AirDrop): its own, off by default; the country comes from the time zone; refused while
+          # the network is on 5 GHz above channel 48 (nothing changes); on adds only itlwm_cc; off gives back the same EFI
+          ditto "$D/EFI" "$T/wc0"
+          CLAW_WIFICC_TZ=Africa/Cairo "$A" --cli-wificc preview < /dev/null | tee "$T/wc1.log"; chk grep -q '^country: EG' "$T/wc1.log"
+          if echo | CLAW_WIFICC_TZ=Africa/Cairo CLAW_WIFICC_CHANNEL='149 (5GHz, 80MHz)' "$A" --cli-wificc on > "$T/wc2.log" 2>&1; then echo "::error::Wi-Fi country set with the network on channel 149"; exit 1; fi
+          cat "$T/wc2.log"; chk grep -q 'channel 149' "$T/wc2.log"; chk test "$(ba "$D")" = "$ba0"
+          echo | CLAW_WIFICC_TZ=Africa/Cairo CLAW_WIFICC_CHANNEL='36 (5GHz, 80MHz)' "$A" --cli-wificc on | tee "$T/wc3.log"
+          chk grep -q 'Wi-Fi country (for AirDrop) on: EG' "$T/wc3.log"; chk test "$(ba "$D")" = "$ba0 itlwm_cc=EG"
+          chk grep -q 'itlwm_cc=EG' <(sed -n 's/^extra=//p' "$M"); chk test "$(sed -n 's/^ladder=//p' "$M" | tail -1)" = done:1
+          echo | "$A" --cli-wificc off | tee "$T/wc4.log"; chk test "$(ba "$D")" = "$ba0"
+          python3 tools/drive-diff.py "$D/EFI" "$T/wc0" 'OC/config.plist.bak-*'
           # microSD switch: the driver's ClawModes line and Kernel > Add entry on in accel, off gives back the same EFI
           ditto "$D/EFI" "$T/sd0"
           echo | "$A" --cli-sdcard on | tee "$T/sd1.log"; chk grep -q 'microSD reader on (mode accel kept)' "$T/sd1.log"
