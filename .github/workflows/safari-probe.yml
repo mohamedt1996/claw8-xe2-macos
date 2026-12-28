@@ -1,40 +1,79 @@
 name: safari-probe
-# Read only, except one empty test folder made and removed in Preboot's cryptex paths: can anything be added there,
-# and WebKit's web content sandbox (Intel and Apple silicon profiles) on GitHub's macOS 26 and macOS 15 Intel runners.
+# On GitHub's throwaway macOS 15 Intel machine only: the system-volume route (mount, copy, new boot snapshot, undo to the
+# last sealed snapshot, a second install, undo again) with a dummy bundle, and what macOS's recovery 26.6.2 (the one
+# ClawMacSetup downloads) has for the undo from Recovery. Nothing here runs on his Claw.
 on:
   push:
     branches: [safari-probe]
 permissions:
   contents: read
 jobs:
-  probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+  snapshot:
+    runs-on: macos-15-intel
     steps:
-      - name: macOS
-        run: sw_vers; uname -m; csrutil status || true; csrutil authenticated-root status 2>/dev/null || true
-      - name: Preboot cryptex paths - can root add a folder? (an empty test folder, removed at once with rmdir)
+      - name: Tools and the booted volume
         run: |
-          mount | grep -i -E 'preboot|cryptex' || true
-          for d in /System/Volumes/Preboot/Cryptexes/OS/System/Library/PrivateFrameworks /System/Volumes/Preboot/Cryptexes/Incoming/OS/System/Library/PrivateFrameworks /System/Volumes/Preboot/Cryptexes/App/System/Library/PrivateFrameworks /System/Volumes/Preboot/Cryptexes/Incoming/App; do
-            t="$d/ClawProbeTest.framework"
-            if [ ! -d "$d" ]; then echo "no $d"; continue; fi
-            if sudo mkdir "$t" 2> err.txt; then echo "WRITABLE: $d"; sudo rmdir "$t"; else echo "not writable: $d ($(cat err.txt))"; fi
-            df -k "$d" | tail -1
+          sw_vers; csrutil status; csrutil authenticated-root status || true
+          diskutil info / | grep -E "Device Node|Volume Name|Sealed|Snapshot|Volume UUID|APFS Container|Physical Store|Booter"
+          echo "== bless usage"; bless --help 2>&1 | head -90
+          ls /System/Library/Filesystems/apfs.fs/Contents/Resources/ 2>&1
+          for t in /System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_systemsnapshot; do [ -x "$t" ] && { echo "== $t"; "$t" 2>&1 | head -20; }; done
+          ls -la /System/Volumes/Update 2>&1 | head; ls /System/Volumes/Update/mnt1 2>&1 | head -3
+      - name: The volume, its snapshots and boot settings, as plists (for the script that finds them)
+        run: |
+          SNAP=$(diskutil info / | awk -F': *' '/Device Node/{print $2; exit}'); SNAP=${SNAP#/dev/}; SYS=$(echo "$SNAP" | sed -E 's/s[0-9]+$//')
+          echo "SNAP=$SNAP SYS=$SYS"; echo "SYS=$SYS" >> "$GITHUB_ENV"
+          diskutil info -plist "$SYS" | plutil -convert json -o - - | python3 -m json.tool | head -80
+          diskutil apfs listSnapshots -plist "$SYS" | plutil -convert json -o - - | python3 -m json.tool | head -60
+          c=$(diskutil info -plist "$SYS" | plutil -extract APFSContainerReference raw -o - -); echo "container $c"
+          diskutil apfs list -plist "$c" | plutil -convert json -o - - | python3 -c 'import json,sys; d=json.load(sys.stdin)
+          for c in d["Containers"]:
+              print("container", c.get("ContainerReference"), "stores", [p.get("DeviceIdentifier") for p in c.get("PhysicalStores",[])])
+              for v in c["Volumes"]: print("  ", v.get("DeviceIdentifier"), v.get("Name"), v.get("Roles"), {k: v[k] for k in v if k not in ("Name","Roles","DeviceIdentifier")})'
+          diskutil list
+      - name: Install a dummy bundle into the system volume, new boot snapshot (as H3C's ssv-install.sh), undo, again, undo
+        run: |
+          set -u
+          M=/System/Volumes/Update/mnt1; sudo mkdir -p "$M"
+          state() { echo "---- $1"; diskutil apfs listSnapshots "$SYS" | grep -E "Name:|XID:|Purgeable"; bless --info --getBoot 2>&1; diskutil info / | grep -E "Sealed|Snapshot"; }
+          esp() { e=$(diskutil list | awk '/EFI EFI/{print $NF; exit}'); [ -n "$e" ] || { echo "no ESP found"; return; }
+                  sudo diskutil mount readOnly "$e" >/dev/null 2>&1; mp=$(diskutil info "$e" | awk -F': *' '/Mount Point/{print $2}')
+                  echo "ESP $e at ${mp:-?}: $( [ -n "$mp" ] && sudo find "$mp" -type f -exec shasum {} + 2>/dev/null | sort | shasum | cut -c1-16)"; sudo diskutil unmount "$e" >/dev/null 2>&1 || true; }
+          nv() { nvram efi-boot-device 2>&1 | shasum | cut -c1-12; }
+          state "before"; esp; echo "nvram efi-boot-device $(nv)"
+          install() {
+            sudo mount -o nobrowse -t apfs "/dev/$SYS" "$M" || { echo "::error::mount failed"; return 1; }
+            sudo mkdir -p "$M/System/Library/Extensions/ClawProbe.bundle/Contents" && echo probe | sudo tee "$M/System/Library/Extensions/ClawProbe.bundle/Contents/marker" >/dev/null
+            sudo bless --folder "$M/System/Library/CoreServices" --bootefi --create-snapshot; echo "bless create rc=$?"
+            sudo umount "$M"
+          }
+          undo() {
+            sudo mount -o nobrowse -t apfs "/dev/$SYS" "$M" || { echo "::error::mount failed"; return 1; }
+            sudo bless --mount "$M" --bootefi --last-sealed-snapshot; echo "bless last-sealed rc=$?"
+            ls "$M/System/Library/Extensions/ClawProbe.bundle" 2>&1 | head -2
+            sudo umount "$M"
+          }
+          install; state "after install 1"; esp; echo "nvram efi-boot-device $(nv)"
+          undo; state "after undo 1"; esp; echo "nvram efi-boot-device $(nv)"
+          install; state "after install 2"
+          undo; state "after undo 2"; esp; echo "nvram efi-boot-device $(nv)"
+          diskutil apfs listSnapshots -plist "$SYS" | plutil -convert json -o - - | python3 -m json.tool | head -60
+  recovery:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Recovery 26.6.2 (as ClawMacSetup downloads it): the tools an undo from Recovery needs"
+        run: |
+          grep -E '^OPENCORE_ZIP_URL=' wujie-lnl/UPSTREAM >> "$GITHUB_ENV" || true
+          u=$(grep -E '^OPENCORE_ZIP_URL=' wujie-lnl/UPSTREAM | cut -d= -f2-); [ -n "$u" ] || u=https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip
+          curl -fsSL -o oc.zip "$u"; unzip -q oc.zip -d oc
+          python3 oc/Utilities/macrecovery/macrecovery.py -b Mac-CFF7D910A743CAAF -m 00000000000000000 -os latest download -o rec >/dev/null
+          dev=$(hdiutil attach -nobrowse -readonly rec/BaseSystem.dmg | tail -1 | awk -F'\t' '{print $NF}')
+          echo "recovery: $(plutil -extract ProductVersion raw "$dev/System/Library/CoreServices/SystemVersion.plist") $(plutil -extract ProductBuildVersion raw "$dev/System/Library/CoreServices/SystemVersion.plist")"
+          for t in sh bash bless diskutil mount mount_apfs umount plutil PlistBuddy awk sed grep date cat mkdir rmdir shasum df tr cut head tail stat sw_vers csrutil ls sort wc id sleep sync; do
+            p=$(find "$dev/bin" "$dev/sbin" "$dev/usr/bin" "$dev/usr/sbin" "$dev/usr/libexec" -maxdepth 1 -name "$t" 2>/dev/null | head -1)
+            echo "$t: ${p#$dev}"
           done
-          stat -f '%Sd %N' / /System/Volumes/Preboot /System/Volumes/Preboot/Cryptexes/OS /System/Volumes/Preboot/Cryptexes/OS/System /System/Volumes/Preboot/Cryptexes/App/System 2>&1
-      - name: WebKit's web content profiles (whole) and the GPU process's code-mapping rules
-        run: |
-          W=/System/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/Resources
-          [ -d "$W" ] || W=/System/Library/Frameworks/WebKit.framework/Versions/A/Resources
-          ls "$W"/*.sb
-          for f in "$W"/com.apple.WebProcess*.sb; do echo "=================== $f ($(wc -l < "$f") lines, sha $(shasum -a 256 "$f" | cut -c1-12))"; cat -n "$f"; done
-          f="$W/com.apple.WebKit.GPUProcess.sb"; echo "=================== $f ($(wc -l < "$f") lines, sha $(shasum -a 256 "$f" | cut -c1-12))"
-          grep -n -A10 'file-map-executable' "$f"; grep -n 'GPUBundles' "$f"
-      - name: dyld's search (missing libraries)
-        run: |
-          printf '#include <dlfcn.h>\n#include <stdio.h>\nint main(void){const char*p[]={"/Library/GPUBundles/X.bundle/Contents/MacOS/X","/System/Library/PrivateFrameworks/X.framework/X"};for(int i=0;i<2;i++){void*h=dlopen(p[i],2);printf("%%s\\n",h?"loaded":dlerror());}return 0;}\n' > t.c
-          clang -o t t.c && ./t
+          echo "== bless's snapshot options in this recovery"; strings -a "$dev/usr/sbin/bless" | grep -i -E "snapshot|bootefi|--mount|--folder" | sort -u | head -30
+          echo "== Terminal"; find "$dev/System/Applications" "$dev/Applications" -maxdepth 3 -name Terminal.app 2>/dev/null
+          echo "== does it run here? (the recovery's own bless, its usage)"; "$dev/usr/sbin/bless" --help 2>&1 | grep -i -E "snapshot" | head
