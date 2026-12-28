@@ -725,7 +725,7 @@ jobs:
           ditto "$D" "$T/d4"; perl -pi -e 's/^(extra=[^\r\n]*)/$1 alcdelay=500/' "$T/d4/EFI/OC/ClawModes.txt"
           CLAW_CLAWMAC="$T/d4" CLAW_EFI_DIR="$T/d4" bash -c 'echo | "$0" --cli-airdrop on' "$A" > /dev/null
           chk test "$(sed -n 's/^extra=//p' "$T/d4/EFI/OC/ClawModes.txt" | grep -o 'alcdelay=[0-9]*' | tr '\n' ' ')" = "alcdelay=500 "
-          rm -rf "$T/d3" "$T/d4"
+          sudo rm -rf "$T/d3" "$T/d4"   # root-owned files from the update (as the other test drives)
           # microSD switch: the driver's ClawModes line and Kernel > Add entry on in accel, off gives back the same EFI
           ditto "$D/EFI" "$T/sd0"
           echo | "$A" --cli-sdcard on | tee "$T/sd1.log"; chk grep -q 'microSD reader on (mode accel kept)' "$T/sd1.log"
