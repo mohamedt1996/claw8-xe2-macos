@@ -90,7 +90,9 @@ sb_expected() {   # <rule file>
 	"(version1)"|"(version3)") ;; *) say "$SB does not start with (version 1) or (version 3)"; return 1;; esac
 	grep -q '(deny default' "$f" || { say "$SB has no (deny default)"; return 1; }
 	grep -q 'file-map-executable' "$f" || { say "$SB has no file-map-executable rules"; return 1; }
-	grep -q 'GPUBundles' "$f" && { say "$SB already names GPUBundles (changed by someone else?)"; return 1; }
+	# Apple's own rules already let it read /Library/GPUBundles (no code loading); ours or anyone's code rule there stops it
+	grep -q -e 'ClawMac (safari-wk.sh)' -e 'file-map-executable.*GPUBundles' "$f" && { say "$SB already has a code rule for GPUBundles (changed by someone else?)"; return 1; }
+	grep -qF "$RULE" "$f" && { say "$SB already has the added rule"; return 1; }
 	awk 'BEGIN{d=0} {s=$0; out=""; ins=0; for(i=1;i<=length(s);i++){c=substr(s,i,1); if(ins){ if(c=="\\"){i++;continue} if(c=="\"")ins=0; continue } if(c==";")break; if(c=="\""){ins=1;continue} if(c=="(")d++; if(c==")"){d--; if(d<0){print "neg"; exit 1}} } } END{ if(d!=0){print "unbalanced " d; exit 1} }' "$f" >/dev/null ||
 		{ say "$SB has unbalanced parentheses"; return 1; }
 }
