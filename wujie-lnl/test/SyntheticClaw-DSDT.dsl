@@ -280,4 +280,10 @@ DefinitionBlock ("", "DSDT", 2, "MSI_NB", "MEGABOOK", 0x01072009)
     Method (_PTS, 1, NotSerialized) { SLPT = Arg0 }
     Name (PRWP, Package (0x02) { Zero, Zero })
     Method (GPRW, 2, NotSerialized) { PRWP [Zero] = Arg0  PRWP [One] = Arg1  Return (PRWP) }   // as the Claw's (shared PME wake)
+    // as the Claw's: CNVW's WRST._RST switches Bluetooth's line with BTRK under the CNMT lock (here defined, there in an SSDT)
+    Mutex (CNMT, 0)
+    Name (BTLN, One)
+    Method (\_SB.BTRK, 1, Serialized) { BTLN = Arg0 }
+    Method (\_SB.GBTR, 0, Serialized) { Return (BTLN) }
+    Method (CBTX, 0, Serialized) { If (!Acquire (CNMT, 0x03E8)) { If ((\_SB.GBTR () == One)) { \_SB.BTRK (Zero)  Sleep (0xA0)  \_SB.BTRK (One) }  Release (CNMT) } }
 }

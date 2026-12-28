@@ -34,14 +34,34 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	ioreg -r -c IOUSBHostDevice -l -w0 2>/dev/null | awk '/^\+-o/ {if (v && p) n++; v = p = 0} /"idVendor" = 32903$/ {v = 1} /"idProduct" = 55$/ {p = 1} END {if (v && p) n++; print "USB device 8087:0037: " n + 0}'
 	ioreg -lw0 2>/dev/null | grep -m1 '"FirmwareLoaded"' | sed 's/^[ |]*//'
 	system_profiler SPBluetoothDataType 2>/dev/null | grep -m2 -E '^ *(State|Firmware Version):' | sed 's/^ *//'
-	echo "-- clawpower's log: Bluetooth retries (2 minutes into a start where the firmware failed, or Restart Bluetooth) and fan tables"
-	tail -n 30 /var/log/clawpower.log 2>/dev/null || echo "(no log yet)"
+	echo "-- clawpower's log: Bluetooth retries (from 1 minute into a start where the firmware failed or stalled, or Restart Bluetooth), each step with its time, and fan tables"
+	tail -n 50 /var/log/clawpower.log 2>/dev/null || echo "(no log yet)"
 	echo "-- the shared chip: Wi-Fi driver resets and firmware errors this start (AirDrop uses the same chip as Bluetooth)"
 	ioreg -lw0 2>/dev/null | grep -E '"AirportItlwm-(PcieFlrCount|FirmwareErrorCount|FirmwareErrorFirst[A-Za-z]*|FirmwareErrorDriver|AWDLSetupStage|CmdFirstTimeout)"' | sed 's/^[ |]*//' | cut -c1-200 | head -14
-	echo "-- Wi-Fi resets and Bluetooth driver steps in one timeline (this start)"
-	log show --last boot --style compact --predicate '(senderImagePath CONTAINS[c] "Airport" AND (eventMessage CONTAINS[c] "FLR" OR eventMessage CONTAINS[c] "firmware error" OR eventMessage CONTAINS[c] "fw error" OR eventMessage CONTAINS[c] "HW_ERR" OR eventMessage CONTAINS[c] "restart" OR eventMessage CONTAINS[c] "reset" OR eventMessage CONTAINS[c] "NMI" OR eventMessage CONTAINS[c] "awdl_stop" OR eventMessage CONTAINS[c] "awdl start" OR eventMessage CONTAINS "init_task" OR eventMessage CONTAINS "device error log")) OR senderImagePath CONTAINS[c] "IntelBluetooth" OR (process == "kernel" AND eventMessage CONTAINS "8087")' 2>/dev/null | cut -c1-240 | tail -80
-	echo "-- driver log this start (IntelBluetoothFirmware, IntelBTPatcher, BlueToolFixup), each step"
-	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "IntelBluetooth" OR senderImagePath CONTAINS[c] "IntelBTPatcher" OR senderImagePath CONTAINS[c] "BlueToolFixup" OR eventMessage CONTAINS[c] "IntelBluetooth" OR eventMessage CONTAINS "IBT" OR eventMessage CONTAINS[c] "BlueToolFixup"' 2>/dev/null | tail -150
+	echo "-- Wi-Fi resets and Bluetooth driver steps in one timeline (this start): the Bluetooth driver's own lines (IntelFirmware:),"
+	echo "   the Wi-Fi driver's PCIe resets and failed firmware starts (itlwm:), ClawPad's hard resets, and the USB device 8087"
+	log show --last boot --style compact --predicate 'process == "kernel" AND (eventMessage BEGINSWITH "IntelFirmware" OR eventMessage BEGINSWITH "itlwm: PCIe FLR" OR eventMessage BEGINSWITH "itlwm: firmware start failed" OR eventMessage BEGINSWITH "ClawCharge: Bluetooth" OR eventMessage CONTAINS "8087/" OR eventMessage CONTAINS "IOUSBHostDevice@14600000")' 2>/dev/null | cut -c1-240 | tail -150
+	echo "-- other Bluetooth kexts this start (IntelBTPatcher, BlueToolFixup)"
+	log show --last boot --style compact --predicate 'process == "kernel" AND (eventMessage CONTAINS[c] "IntelBTPatcher" OR eventMessage CONTAINS[c] "BlueToolFixup")' 2>/dev/null | cut -c1-240 | tail -40
+	echo "-- the board's Bluetooth reset (SSDT-CLAWBT: methods 7 = BTRK, GBTR and the CNMT lock all there; GBTR 1 = line on) and Linux's inputs (HS06 _PRR, GLAI)"
+	ioreg -lw0 -r -c ClawCharge 2>/dev/null | grep -E '"ClawBluetooth' | sed 's/^[ |]*//' | cut -c1-400
+	echo "-- the radio link setting (DSBR) the board asks for: UefiCnvCommonDSBR (5 bytes: header, then the value: bit 0 enable, bits 4-7 value), the lock (GLUI: revision, status 1 locked); the driver's own line above says what it sent"
+	for v in E65D8884-D4AF-4B20-8D03-772ECC3DA531:UefiCnvCommonDSBR 6C5BED75-0EE8-4D45-980B-4D8131BA84B5:UefiCnvCommonGLUI; do
+		x=$(nvram -x "$v" 2>/dev/null | plutil -extract "$v" raw -o - - 2>/dev/null)
+		[ -n "$x" ] && echo "$v: $(printf '%s' "$x" | base64 -D 2>/dev/null | xxd -p)" || echo "$v: none (or not readable from macOS)"
+	done
+	# the board's SSDT that defines BTRK and GBTR (the DSDT only calls them): as hex, for the next look at the reset
+	i=0; ioreg -a -r -d1 -c AppleACPIPlatformExpert > /tmp/claw-acpi.$$ 2>/dev/null
+	for k in SSDT $(seq -f 'SSDT-%g' 1 60); do
+		x=$(plutil -extract "0.ACPI Tables.$k" raw -o - /tmp/claw-acpi.$$ 2>/dev/null) || continue
+		[ -n "$x" ] || continue
+		printf '%s' "$x" | base64 -D > /tmp/claw-ssdt.$$ 2>/dev/null || continue
+		grep -q BTRK /tmp/claw-ssdt.$$ && grep -q GBTR /tmp/claw-ssdt.$$ || continue
+		id=$(dd if=/tmp/claw-ssdt.$$ bs=1 skip=16 count=8 2>/dev/null | tr -cd 'A-Za-z0-9_')
+		[ "$id" = CLAWBT ] && continue
+		echo "board table $k ($id, $(wc -c < /tmp/claw-ssdt.$$ | tr -d ' ') bytes) has BTRK and GBTR: saved as acpi-$k-$id.hex"
+		[ -n "${CLAW_REPORT_DIR:-}" ] && xxd -p /tmp/claw-ssdt.$$ > "$CLAW_REPORT_DIR/acpi-$k-$id.hex"; i=$((i + 1))
+	done; rm -f /tmp/claw-ssdt.$$ /tmp/claw-acpi.$$; [ $i -gt 0 ] || echo "no board table with BTRK and GBTR found in ioreg"
 	echo "-- bluetoothd: its first start this boot (errors), then how often it restarted"
 	log show --last boot --style compact --predicate 'process == "bluetoothd" AND messageType IN {16, 17}' 2>/dev/null | grep -v "Disconnected from bluetoothd" > /tmp/clawbtd.$$
 	head -60 /tmp/clawbtd.$$; echo "  ... $(grep -c 'Transport layer initialization failed' /tmp/clawbtd.$$) transport failures in all"; rm -f /tmp/clawbtd.$$

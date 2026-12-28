@@ -185,6 +185,9 @@ class ClawCharge : public IOService {
 	void publish();
 	void publishFans(bool live);
 	void publishBattery();
+	void publishBluetooth();
+	IOReturn bluetoothReset();
+	uint32_t fBtResets = 0;
 public:
 	IOService *probe(IOService *provider, SInt32 *score) override;
 	bool start(IOService *provider) override;

@@ -967,10 +967,44 @@ void ClawCharge::publishFans(bool live)
 // MCU rate, MRC remaining, MVO voltage, MTE temperature; MCA, MST, MCC, MPO and MCV are declared but no method reads
 // them: MCC may be the cycle count, to compare with Windows' battery report). Read only: _BIF reads the EC's memory
 // window, and the fields are read by name, as SMCBatteryManager's own _BIF and _BST calls do.
+// An ACPI device found in the ACPI plane (every device there, with or without a _HID, unlike the service plane where
+// the battery and EC weren't found by name on Dec 28): by its _HID (the "name" property, as "PNP0C0A") or by its ACPI
+// name, and if given, the name of its parent. Retained.
+static bool acpi_name_is(const char *have, const char *want)
+{
+	size_t n = strlen(want);
+	if (!have || strncmp(have, want, n)) return false;
+	for (const char *p = have + n; *p; p++) if (*p != '_') return false;   // "EC__" is "EC"
+	return true;
+}
+static IOACPIPlatformDevice *acpiFind(const char *hid, const char *name, const char *parent = nullptr)
+{
+	const IORegistryPlane *plane = IORegistryEntry::getPlane(kIOACPIPlane);
+	IORegistryIterator *it = plane ? IORegistryIterator::iterateOver(plane, kIORegistryIterateRecursively) : nullptr;
+	if (!it) return nullptr;
+	IOACPIPlatformDevice *found = nullptr;
+	while (IORegistryEntry *e = it->getNextObject()) {
+		IOACPIPlatformDevice *d = OSDynamicCast(IOACPIPlatformDevice, e);
+		if (!d) continue;
+		bool ok = false;
+		if (hid) {
+			OSData *n = OSDynamicCast(OSData, d->getProperty("name"));
+			size_t l = strlen(hid);
+			ok = n && n->getLength() >= l && !strncmp((const char *)n->getBytesNoCopy(), hid, l) &&
+			     (n->getLength() == l || ((const char *)n->getBytesNoCopy())[l] == 0);
+		}
+		if (!ok && name) ok = acpi_name_is(d->getName(plane), name);
+		if (ok && parent) { IORegistryEntry *pe = d->getParentEntry(plane); ok = pe && acpi_name_is(pe->getName(plane), parent); }
+		if (ok) { d->retain(); found = d; break; }
+	}
+	it->release();
+	return found;
+}
+
 void ClawCharge::publishBattery()
 {
-	if (IOService *s = IOService::copyMatchingService(IOService::nameMatching("PNP0C0A"))) {
-		if (IOACPIPlatformDevice *bat = OSDynamicCast(IOACPIPlatformDevice, s)) {
+	if (IOACPIPlatformDevice *bat = acpiFind("PNP0C0A", nullptr)) {
+		{
 			OSObject *res = nullptr;
 			if (bat->evaluateObject("_BIF", &res) == kIOReturnSuccess && res) {
 				if (OSArray *a = OSDynamicCast(OSArray, res)) {
@@ -985,11 +1019,11 @@ void ClawCharge::publishBattery()
 				res->release();
 			}
 		}
-		s->release();
-	}
+		bat->release();
+	} else setProperty("ClawBatteryBIF", "no battery (PNP0C0A) in the ACPI plane");
 	static const char *const names[] = {"MDC", "MDV", "MCA", "MST", "MCC", "MPO", "MFC", "MCU", "MRC", "MVO", "MTE", "MCV"};
-	if (IOService *s = IOService::copyMatchingService(IOService::nameMatching("PNP0C09"))) {
-		if (IOACPIPlatformDevice *ec = OSDynamicCast(IOACPIPlatformDevice, s)) {
+	if (IOACPIPlatformDevice *ec = acpiFind("PNP0C09", nullptr)) {
+		{
 			OSDictionary *d = OSDictionary::withCapacity(12);
 			for (unsigned i = 0; d && i < sizeof names / sizeof names[0]; i++) {
 				char lo[5], hi[5]; UInt32 l = 0, h = 0;
@@ -1002,8 +1036,56 @@ void ClawCharge::publishBattery()
 			}
 			if (d) { setProperty("ClawBatteryEC", d); d->release(); }
 		}
-		s->release();
+		ec->release();
+	} else setProperty("ClawBatteryEC", "no EC (PNP0C09) in the ACPI plane");
+}
+
+// Bluetooth (Intel 8087:0037 on HS06), read only: whether SSDT-CLAWBT's hard reset can run (bit 0 BTRK, bit 1 GBTR,
+// bit 2 the CNMT lock), the line as GBTR reads it, and for the report what Linux's btintel looks at on the USB port:
+// _PRR (its reset method) and GLAI (the lock status that says whether the board's UEFI Bluetooth settings are trusted)
+void ClawCharge::publishBluetooth()
+{
+	OSDictionary *d = OSDictionary::withCapacity(6);
+	if (!d) return;
+	if (IOACPIPlatformDevice *b = acpiFind("CLAW0B70", "CLBT")) {
+		UInt32 have = 0, g = 0xFF;
+		if (b->evaluateInteger("HAVE", &have) == kIOReturnSuccess)
+			if (OSNumber *n = OSNumber::withNumber(have, 32)) { d->setObject("methods", n); n->release(); }
+		if (b->evaluateInteger("GBT", &g) == kIOReturnSuccess)
+			if (OSNumber *n = OSNumber::withNumber(g, 32)) { d->setObject("GBTR", n); n->release(); }
+		b->release();
+	} else if (OSString *t = OSString::withCString("SSDT-CLAWBT not loaded")) { d->setObject("table", t); t->release(); }
+	if (IOACPIPlatformDevice *p = acpiFind(nullptr, "HS06", "RHUB")) {
+		d->setObject("HS06 _PRR", p->validateObject("_PRR") == kIOReturnSuccess ? kOSBooleanTrue : kOSBooleanFalse);
+		d->setObject("HS06 BTTM", p->validateObject("BTTM") == kIOReturnSuccess ? kOSBooleanTrue : kOSBooleanFalse);
+		OSObject *g = nullptr;
+		if (p->evaluateObject("GLAI", &g) == kIOReturnSuccess && g) { d->setObject("HS06 GLAI", g); g->release(); }
+		else d->setObject("HS06 GLAI", kOSBooleanFalse);
+		p->release();
 	}
+	setProperty("ClawBluetoothAcpi", d);
+	d->release();
+}
+
+// The hard reset (SSDT-CLAWBT's BRST), only on clawpower's request after Bluetooth's firmware load failed or stalled.
+// ClawBluetoothReset: BRST's answer (see SSDT-CLAWBT.dsl), 0x100 table missing, 0x200 the call failed;
+// ClawBluetoothResets counts the calls so clawpower knows the answer is new.
+IOReturn ClawCharge::bluetoothReset()
+{
+	IOACPIPlatformDevice *b = acpiFind("CLAW0B70", "CLBT");
+	UInt32 r = 0x100;
+	IOReturn e = kIOReturnNotFound;
+	if (b) {
+		e = b->evaluateInteger("BRST", &r);
+		if (e != kIOReturnSuccess) r = 0x200;
+		b->release();
+	}
+	setProperty("ClawBluetoothReset", (uint64_t)r, 32);
+	setProperty("ClawBluetoothResetError", (uint64_t)(uint32_t)e, 32);
+	setProperty("ClawBluetoothResets", (uint64_t)++fBtResets, 32);
+	IOLog("ClawCharge: Bluetooth hard reset %u: answer 0x%x (0x%x)\n", fBtResets, r, e);
+	publishBluetooth();
+	return e == kIOReturnSuccess && r < 0xFE ? kIOReturnSuccess : kIOReturnError;
 }
 
 bool ClawCharge::start(IOService *provider)
@@ -1015,6 +1097,7 @@ bool ClawCharge::start(IOService *provider)
 		return false;
 	publish();
 	publishBattery();
+	publishBluetooth();
 	if (readFans() == kIOReturnSuccess) {
 		uint8_t sp0[6], sp1[6];
 		speedsOf(fRaw[0], sp0); speedsOf(fRaw[1], sp1);
@@ -1043,7 +1126,8 @@ IOReturn ClawCharge::setProperties(OSObject *properties)
 	if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
 		return kIOReturnNotPrivileged;
 	if (d->getObject("ClawFanRefresh")) { publishFans(true); return kIOReturnSuccess; }
-	if (d->getObject("ClawBatteryRefresh")) { publishBattery(); return kIOReturnSuccess; }
+	if (d->getObject("ClawBatteryRefresh")) { publishBattery(); publishBluetooth(); return kIOReturnSuccess; }
+	if (d->getObject("ClawBluetoothReset")) return bluetoothReset();
 	if (OSString *m = OSDynamicCast(OSString, d->getObject("ClawFanMode"))) {
 		if (!m->isEqualTo("auto")) return kIOReturnBadArgument;
 		return fanAuto("automatic");

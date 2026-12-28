@@ -41,6 +41,7 @@ jobs:
           t=$(mktemp -d); cp wujie-lnl/acpi/SSDT-USBX.dsl "$t/"; (cd "$t" && iasl -ve SSDT-USBX.dsl >/dev/null)
           cmp "$t/SSDT-USBX.aml" wujie-lnl/acpi/SSDT-USBX.aml
           cp wujie-lnl/acpi/SSDT-GPRW.dsl "$t/"; (cd "$t" && iasl -ve SSDT-GPRW.dsl >/dev/null); cmp "$t/SSDT-GPRW.aml" wujie-lnl/acpi/SSDT-GPRW.aml
+          cp wujie-lnl/acpi/SSDT-CLAWBT.dsl "$t/"; (cd "$t" && iasl -ve SSDT-CLAWBT.dsl >/dev/null); cmp "$t/SSDT-CLAWBT.aml" wujie-lnl/acpi/SSDT-CLAWBT.aml
       - name: Adapter self-test (synthetic Claw ACPI dump) + ocvalidate per mode
         run: bash wujie-lnl/test/run.sh dl/wujie dl/oc/Utilities/ocvalidate/ocvalidate.linux
       - name: Script syntax
@@ -209,6 +210,8 @@ jobs:
           git -C eric checkout -q FETCH_HEAD
           # the joined network's country while the firmware reports none (as wqhqq1/Airportitlwm-BE201 1.4.4)
           git -C eric apply -p1 "$PWD/wujie-lnl/eric-bss-country.patch"
+          # an FLR waits while Bluetooth's firmware is still downloading (the two share the CNVi), and is logged
+          git -C eric apply -p1 "$PWD/wujie-lnl/eric-bt-flr.patch"
           cp -R MacKernelSDK eric/MacKernelSDK   # its prepare script edits the SDK in place
           cd eric
           python3 scripts/prepare_tahoe_sdk.py
@@ -218,6 +221,7 @@ jobs:
           k=build/products/Release/Tahoe/AirportItlwm.kext
           strings "$k/Contents/MacOS/AirportItlwm" > ../eric-strings.txt   # no pipe into grep -q: pipefail + SIGPIPE
           grep 'iwlwifi-bz-b0-fm-c0' ../eric-strings.txt | sort -u || { echo "::error::no bz-b0-fm firmware"; exit 1; }
+          grep -q 'PCIe FLR %u starting (waited %u ms for Bluetooth' ../eric-strings.txt || { echo "::error::eric-bt-flr.patch not in the build"; exit 1; }
           plutil -extract IOKitPersonalities xml1 -o ../eric-pers.xml "$k/Contents/Info.plist"
           grep -qi 0xa8408086 ../eric-pers.xml
           grep -q 'ItlwmBssCountry' ../eric-strings.txt || { echo "::error::AirportItlwm without the joined network's country"; exit 1; }
@@ -242,6 +246,14 @@ jobs:
           done
           otool -l "$P" | grep -A5 -E 'segname __(DATA|LINKEDIT)$' | head -14
           python3 tools/ibt_fwcheck.py "$P" ibtfw "$O"   # as the kext reads it: _fwNumber = 3, all three found
+          # the Bluetooth link setting (DSBR) as Linux sends it: found once in our driver, patched to enable 1 value 0xF (the
+          # 33 ohm board), the code otherwise unchanged (otool -tV differs only in the two immediates), and back to the default
+          cp "$P" dsbr.bin; test "$(python3 -I tools/ibt_dsbr.py state dsbr.bin)" = default
+          python3 -I tools/ibt_dsbr.py patch dsbr.bin 1 15; test "$(python3 -I tools/ibt_dsbr.py state dsbr.bin)" = "patched 1 15"
+          strings dsbr.bin | grep -q 'enable=0x01 value=0x0f'
+          test "$(diff <(xcrun otool -tV "$P" | tail -n +2) <(xcrun otool -tV dsbr.bin | tail -n +2) | grep -c '^[<>]')" = 4
+          xcrun otool -tV dsbr.bin | grep -A1 'movl.*0x102fc0a' | grep -q 'movb.*0xf,'
+          python3 -I tools/ibt_dsbr.py patch dsbr.bin 0 0; cmp dsbr.bin "$P"; rm dsbr.bin
           # the kernel's own linker on the Wujie's and on ours (an auxiliary kernel collection, built to a file only)
           for k in wujie/EFI/OC/Kexts/IntelBluetoothFirmware.kext ibt-patched/IntelBluetoothFirmware.kext; do
             rm -rf kc && mkdir kc && cp -R "$k" kc/
@@ -345,7 +357,7 @@ jobs:
             cp wujie/LICENSES/* out/x/ 2>/dev/null || true
           fi
           cp eric/LICENSE out/x/AirportItlwm-LICENSE.txt; cp eric/iwlwifi-firmware-license out/x/iwlwifi-firmware-license.txt
-          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release, with wujie-lnl/eric-bss-country.patch)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
+          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release, with wujie-lnl/eric-bss-country.patch and eric-bt-flr.patch)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
             "$ERIC_URL" "$ERIC_COMMIT" "$GITHUB_SHA" > out/x/SOURCES.txt
           (cd out/x && zip -qry ../ClawMac-extra-kexts.zip .)
           unzip -l out/ClawMac-extra-kexts.zip | tail -3
@@ -359,6 +371,7 @@ jobs:
           rsync -a --exclude test --exclude __pycache__ wujie-lnl/ "$U/wujie-lnl/"
           cp wujie-lnl/claw-update.command "$U/Claw Update.command"; cp wujie-lnl/claw-update.command "$U/u"
           cp tools/ibt_fwcheck.py "$U/ibt_fwcheck.py"   # apply-update refuses a Bluetooth driver that would find no firmware
+          cp tools/ibt_dsbr.py "$U/ibt_dsbr.py"   # the Bluetooth link setting (DSBR) from the board's UEFI variable, as Linux
           echo "${GITHUB_SHA::7}" > "$U/claw-build.txt"
           # macOS has no Python of its own (only a stub that asks for Xcode's tools): a relocatable CPython for the
           # adapter, python-build-standalone (PSF licence, in python/lib/python3.12/LICENSE.txt)

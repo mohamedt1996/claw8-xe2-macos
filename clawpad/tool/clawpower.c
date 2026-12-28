@@ -19,6 +19,8 @@
 #include <grp.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
+#include <time.h>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #include <IOKit/IOKitLib.h>
@@ -287,22 +289,55 @@ static int bt_state(char *err, size_t el) {
     IOObjectRelease(d);
     return st;
 }
+static uint64_t bt_entry_id(void) {   // the USB device's registry entry: a new one means it left USB and came back
+    io_service_t d = bt_device(); uint64_t id = 0;
+    if (d) { IORegistryEntryGetRegistryEntryID(d, &id); IOObjectRelease(d); }
+    return id;
+}
+static void bt_log(const char *fmt, ...) {   // into clawpower's log, with the time (the report puts it beside the drivers' lines)
+    char t[16]; time_t now = time(NULL); strftime(t, sizeof t, "%H:%M:%S", localtime(&now));
+    va_list ap; va_start(ap, fmt);
+    fprintf(stderr, "clawpower: %s Bluetooth: ", t); vfprintf(stderr, fmt, ap); fputc('\n', stderr);
+    va_end(ap);
+}
+// the Wi-Fi driver's PCIe reset count (AirportItlwm-PcieFlrCount on the Wi-Fi PCI device), -1 if it has none yet
+static int wifi_flr_count(void) {
+    io_iterator_t it = 0; int n = -1;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOPCIDevice"), &it) != KERN_SUCCESS) return -1;
+    io_service_t s;
+    while ((s = IOIteratorNext(it))) {
+        CFTypeRef v = IORegistryEntryCreateCFProperty(s, CFSTR("AirportItlwm-PcieFlrCount"), NULL, 0);
+        if (v && CFGetTypeID(v) == CFNumberGetTypeID()) CFNumberGetValue(v, kCFNumberIntType, &n);
+        if (v) CFRelease(v);
+        IOObjectRelease(s);
+    }
+    IOObjectRelease(it);
+    return n;
+}
+static const char *wifi_link(void) {   // Wi-Fi shares the chip: whether it stays connected through a reset
+    static char r[16]; snprintf(r, sizeof r, "?");
+    FILE *f = popen("/sbin/ifconfig en0 2>/dev/null", "r"); if (!f) return r;
+    char l[256];
+    while (fgets(l, sizeof l, f)) if (strstr(l, "status: ")) { snprintf(r, sizeof r, "%s", strstr(l, "status: ") + 8); r[strcspn(r, "\n")] = 0; }
+    pclose(f);
+    return r;
+}
 // Intel's reset to the bootloader (HCI 0xFC01: reset type 1, patch enable 1, DDC reload 1, boot option 0, boot
-// parameter 0), what Linux's btintel sends after a failed download, so the driver starts again from the first step.
-// Sent as an HCI command on the control pipe; the controller restarts and drops off USB. RAM only, nothing stored.
-static int bt_reset_to_bootloader(void) {
-    io_service_t d = bt_device(); if (!d) return -1;
-    IOCFPlugInInterface **pi = NULL; SInt32 score = 0; int r = -2;
+// parameter 0), what Linux's btintel sends after a failed download. Sent on the control pipe with the device opened;
+// a controller that hung during its download ignores it (Dec 28: accepted, but it never left USB). RAM only.
+// Returns the IOReturn of the request, or of the open.
+static IOReturn bt_reset_to_bootloader(void) {
+    io_service_t d = bt_device(); if (!d) return kIOReturnNotFound;
+    IOCFPlugInInterface **pi = NULL; SInt32 score = 0; IOReturn r = kIOReturnError;
     if (IOCreatePlugInInterfaceForService(d, kIOUSBDeviceUserClientTypeID, kIOCFPlugInInterfaceID, &pi, &score) == kIOReturnSuccess && pi) {
         IOUSBDeviceInterface **dev = NULL;
         if ((*pi)->QueryInterface(pi, CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID), (LPVOID *)&dev) == S_OK && dev) {
-            if ((*dev)->USBDeviceOpen(dev) == kIOReturnSuccess) {
+            if ((r = (*dev)->USBDeviceOpen(dev)) == kIOReturnSuccess) {
                 uint8_t cmd[11] = { 0x01, 0xFC, 8, 0x01, 0x01, 0x01, 0x00, 0, 0, 0, 0 };
                 IOUSBDevRequest req = { .bmRequestType = 0x20, .bRequest = 0, .wValue = 0, .wIndex = 0, .wLength = sizeof cmd, .pData = cmd };
-                IOReturn k = (*dev)->DeviceRequest(dev, &req);
-                r = k == kIOReturnSuccess ? 0 : -4;   // the controller may restart before it answers
+                r = (*dev)->DeviceRequest(dev, &req);
                 (*dev)->USBDeviceClose(dev);
-            } else r = -5;                            // the driver still holds it
+            }
             (*dev)->Release(dev);
         }
         IODestroyPlugInInterface(pi);
@@ -310,13 +345,18 @@ static int bt_reset_to_bootloader(void) {
     IOObjectRelease(d);
     return r;
 }
-static int bt_reenumerate(void) {
-    io_service_t d = bt_device(); if (!d) return -1;
-    IOCFPlugInInterface **pi = NULL; SInt32 score = 0; int r = -2;
+// the USB device asked to enumerate again (opened first: without it macOS refuses, -3 on Dec 28); used only when the
+// board's hard reset isn't there. A hung controller keeps its state through this.
+static IOReturn bt_reenumerate(void) {
+    io_service_t d = bt_device(); if (!d) return kIOReturnNotFound;
+    IOCFPlugInInterface **pi = NULL; SInt32 score = 0; IOReturn r = kIOReturnError;
     if (IOCreatePlugInInterfaceForService(d, kIOUSBDeviceUserClientTypeID, kIOCFPlugInInterfaceID, &pi, &score) == kIOReturnSuccess && pi) {
         IOUSBDeviceInterface **dev = NULL;
         if ((*pi)->QueryInterface(pi, CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID), (LPVOID *)&dev) == S_OK && dev) {
-            r = (*dev)->USBDeviceReEnumerate(dev, 0) == kIOReturnSuccess ? 0 : -3;
+            if ((r = (*dev)->USBDeviceOpen(dev)) == kIOReturnSuccess) {
+                r = (*dev)->USBDeviceReEnumerate(dev, 0);
+                if (r != kIOReturnSuccess) (*dev)->USBDeviceClose(dev);   // after a re-enumeration the device is gone
+            }
             (*dev)->Release(dev);
         }
         IODestroyPlugInInterface(pi);
@@ -324,32 +364,77 @@ static int bt_reenumerate(void) {
     IOObjectRelease(d);
     return r;
 }
-// up to three tries, each given 30 s, with a pause between; returns the last state. Acts only on a failed load, or
-// on one still loading after another 30 s (a load in progress is never reset)
+// the board's hard reset (ClawPad.kext -> SSDT-CLAWBT's BRST: Bluetooth's power line off 160 ms and on, under the
+// lock the firmware's Wi-Fi reset takes). Returns BRST's answer, or -1 if ClawPad didn't answer
+static int bt_hard_reset(void) {
+    io_service_t s = fan_svc(); if (!s) return -1;
+    int before = fan_num(s, "ClawBluetoothResets");
+    kern_return_t k = fan_set(s, "ClawBluetoothReset", kCFBooleanTrue);
+    int after = fan_num(s, "ClawBluetoothResets"), ans = fan_num(s, "ClawBluetoothReset");
+    IOObjectRelease(s);
+    if (after == before) { bt_log("hard reset: ClawPad.kext didn't answer (0x%x)", k); return -1; }
+    return ans;
+}
+static void bt_describe_hard(int a, char *o, size_t ol) {
+    if (a == 0xFF) snprintf(o, ol, "not available (BTRK, GBTR or the CNMT lock missing)");
+    else if (a == 0xFE) snprintf(o, ol, "not done: the Wi-Fi reset lock was busy for 1 s");
+    else if (a == 0x100) snprintf(o, ol, "not available (SSDT-CLAWBT not loaded)");
+    else if (a < 0 || a > 0x1FFF) snprintf(o, ol, "failed (0x%x)", a);
+    else if (!(a & 0x1000)) snprintf(o, ol, "not switched: GBTR read %d before (the board's reset needs 1)", a & 0xF);
+    else snprintf(o, ol, "line switched: GBTR %d before, %d while off, %d after", a & 0xF, (a >> 4) & 0xF, (a >> 8) & 0xF);
+}
+// Acts only on a failed load (the driver's IBT-Error) or one that stalled (still loading 60 s after the Wi-Fi driver's
+// last PCIe reset); never while Bluetooth is up. Waits until the Wi-Fi driver's resets have stopped for 30 s, then up to
+// three tries: Intel's reset to the bootloader; if the controller didn't leave USB, the board's hard reset. Each step is
+// logged with its time, its result, whether the controller left USB and came back, and Wi-Fi's link before and after.
 static int bt_retry(char *msg, size_t ml) {
     long long stamp = bt_req_stamp();
     char err[96]; int st = bt_state(err, sizeof err);
-    if (st == 3) {
-        for (int i = 0; i < 30 && st == 3; i++) { if (bt_wait(1, stamp)) { snprintf(msg, ml, "Bluetooth: retry stopped (the helper stopped or a new request came)"); return st; } st = bt_state(err, sizeof err); }
-        if (st == 3) snprintf(err, sizeof err, "still loading after 30 s");
-    }
+#define BT_STOP(fmt, ...) do { snprintf(msg, ml, fmt, ##__VA_ARGS__); bt_log("%s", msg); return bt_state(NULL, 0); } while (0)
     if (st == 0) { snprintf(msg, ml, "Bluetooth: no Intel Bluetooth device on USB"); return 0; }
     if (st == 1) { snprintf(msg, ml, "Bluetooth: running"); return 1; }
+    // a load in progress is never reset: it must have failed, or be still loading 60 s after Wi-Fi's last reset
+    int flr = wifi_flr_count(), quiet = 0, waited = 0;
+    while (waited < 180) {
+        if (bt_wait(1, stamp)) BT_STOP("retry stopped (the helper stopped or a new request came)");
+        waited++;
+        int f = wifi_flr_count(); if (f != flr) { bt_log("Wi-Fi driver reset its PCIe function (count %d to %d)", flr, f); flr = f; quiet = 0; } else quiet++;
+        if ((st = bt_state(err, sizeof err)) == 1) { snprintf(msg, ml, "Bluetooth: running (it finished while waiting)"); bt_log("%s", msg); return 1; }
+        if (st == 0) { snprintf(msg, ml, "Bluetooth: the device left USB while waiting"); bt_log("%s", msg); return 0; }
+        if (quiet >= (st == 2 ? 30 : 60)) break;
+    }
+    if (st == 3) snprintf(err, sizeof err, "still loading %d s after Wi-Fi's last reset", quiet);
+    bt_log("acting on: %s (Wi-Fi resets %d, quiet %d s)", *err ? err : "no firmware", flr, quiet);
     for (int t = 1; t <= 3; t++) {
-        // first the controller's own reset to its bootloader (back to the first step); if it didn't drop off USB, the
-        // USB device is asked to enumerate again
-        int rr = bt_reset_to_bootloader(), r = 1;
-        if (bt_wait(3, stamp)) { snprintf(msg, ml, "Bluetooth: retry stopped at try %d (the helper stopped or a new request came)", t); return bt_state(NULL, 0); }
-        io_service_t still = bt_device(); char e2[96];
-        if (still) { IOObjectRelease(still); if (bt_state(e2, sizeof e2) == 2) r = bt_reenumerate(); }
-        fprintf(stderr, "clawpower: Bluetooth retry %d (it had %s): reset to bootloader %d, re-enumerate %d\n", t, *err ? err : "no firmware yet", rr, r);
+        uint64_t id0 = bt_entry_id(); char w0[16]; snprintf(w0, sizeof w0, "%s", wifi_link());
+        IOReturn rr = bt_reset_to_bootloader();
+        if (bt_wait(3, stamp)) BT_STOP("Bluetooth: retry stopped at try %d (the helper stopped or a new request came)", t);
+        uint64_t id1 = bt_entry_id();
+        bt_log("try %d: reset to bootloader 0x%x; the controller %s", t, rr,
+               id1 == id0 ? "stayed on USB as the same device (reset ignored)" : id1 ? "left USB and came back" : "left USB");
+        if (id1 == id0 && id0) {
+            int a = bt_hard_reset(); char d[120]; bt_describe_hard(a, d, sizeof d);
+            if (bt_wait(5, stamp)) BT_STOP("Bluetooth: retry stopped at try %d (the helper stopped or a new request came)", t);
+            uint64_t id2 = bt_entry_id();
+            bt_log("try %d: hard reset %s; the controller %s; Wi-Fi %s before, %s after", t, d,
+                   id2 == id0 ? "stayed on USB as the same device (not counted as a reset)" : id2 ? "left USB and came back" : "left USB",
+                   w0, wifi_link());
+            if (id2 == id0 && (a == 0xFF || a == 0x100 || a < 0)) {
+                IOReturn re = bt_reenumerate();
+                if (bt_wait(3, stamp)) BT_STOP("Bluetooth: retry stopped at try %d (the helper stopped or a new request came)", t);
+                bt_log("try %d: no hard reset here, USB re-enumeration 0x%x; the controller %s", t, re, bt_entry_id() == id0 ? "stayed the same device" : "came back as a new device");
+            }
+        }
         int stopped = 0;
-        for (int s2 = 0; s2 < 30; s2++) { if ((stopped = bt_wait(1, stamp))) break; if ((st = bt_state(err, sizeof err)) == 1) break; }
-        if (st == 1) { snprintf(msg, ml, "Bluetooth: running again after %d %s", t, t == 1 ? "try" : "tries"); return 1; }
-        if (stopped || bt_wait(5, stamp)) { snprintf(msg, ml, "Bluetooth: retry stopped after %d %s (the helper stopped or a new request came)", t, t == 1 ? "try" : "tries"); return st; }
+        for (int s2 = 0; s2 < 40; s2++) { if ((stopped = bt_wait(1, stamp))) break; if ((st = bt_state(err, sizeof err)) == 1) break; }
+        if (st == 1) { snprintf(msg, ml, "Bluetooth: running again after %d %s", t, t == 1 ? "try" : "tries"); bt_log("%s; Wi-Fi %s", msg, wifi_link()); return 1; }
+        bt_log("try %d: still off (%s)", t, *err ? err : st == 3 ? "loading" : st == 0 ? "not on USB" : "no firmware");
+        if (stopped || bt_wait(5, stamp)) BT_STOP("Bluetooth: retry stopped after %d %s (the helper stopped or a new request came)", t, t == 1 ? "try" : "tries");
     }
     snprintf(msg, ml, "Bluetooth: still off after 3 tries (%s): Save report shows each try", *err ? err : "no firmware");
+    bt_log("%s", msg);
     return st;
+#undef BT_STOP
 }
 static void write_status(const char *note) {
     FILE *f = fopen(STATUS ".tmp", "w"); if (!f) return;
@@ -459,10 +544,12 @@ static int follow(void) {
         if (stop_now) { fan_auto(); return 0; }   // the helper stops (shutdown, unload, update): the firmware's curve
         if (!lstat(REQ, &st) && STAMP(st) != last) { last = STAMP(st); apply(); }
         else if (++tick % 3 == 0) { fan_refresh(); write_status(""); if (tick % 180 == 0) battery_refresh(); }   // temperature and fan speed for the quick panel; the battery's figures now and then
-        // once per start, 2 minutes in: Bluetooth's driver gave up on its firmware: start it over (a few tries)
-        if (!bt_checked && tick >= 120) {
-            bt_checked = 1; char m[200];
-            if (bt_state(NULL, 0) == 2) { bt_retry(m, sizeof m); fprintf(stderr, "clawpower: %s\n", m); write_status(m); }
+        // once per start, from 1 minute in: Bluetooth's driver gave up on its firmware, or it is still loading: start it
+        // over (bt_retry waits for the Wi-Fi driver's resets to stop and never resets a load that is still moving)
+        if (!bt_checked && tick >= 60 && tick % 10 == 0 && tick <= 600) {
+            int bs = bt_state(NULL, 0);
+            if (bs == 1 || bs == 0) { if (bs == 1 || tick >= 300) bt_checked = 1; }
+            else { bt_checked = 1; char m[200]; bt_retry(m, sizeof m); write_status(m); }
         }
         sleep(1);
     }

@@ -316,6 +316,7 @@ def build_efi(a):
     cfg["ACPI"]["Patch"] = patches
     add_ptswak(cfg, acpi_dir, notes, warns, claw_acpi.find(tables, "DSDT")[0].data)
     add_gprw(cfg, acpi_dir, notes, claw_acpi.find(tables, "DSDT")[0].data)
+    add_clawbt(cfg, acpi_dir, notes, claw_acpi.find(tables, "DSDT")[0].data)
     notes.append(f"ACPI: {len(hidden)} hidden-processor renames from the Claw's tables (Wujie: PR08-PR47 in its "
                  "DSDT); dropped the Wujie H_EC/LID0/BAT0 renames")
 
@@ -683,6 +684,20 @@ def add_gprw(cfg, acpi_dir, notes, dsdt=None):
     notes.append("ACPI: shutdown fix 2 (SSDT-GPRW, GPRW to XPRW)")
 
 
+def add_clawbt(cfg, acpi_dir, notes, dsdt=None):
+    """SSDT-CLAWBT: \\_SB.CLBT.BRST, Bluetooth's hard reset for clawpower when its firmware download hangs (the board's
+    own BTRK/GBTR under the CNMT lock, as CNVW's WRST._RST uses them). The table checks for the methods itself."""
+    if dsdt is not None and not all(n in dsdt for n in (b"BTRK", b"GBTR", b"CNMT")):
+        notes.append("ACPI: this DSDT doesn't use BTRK, GBTR and CNMT, SSDT-CLAWBT not added")
+        return
+    shutil.copy2(os.path.join(HERE, "acpi", "SSDT-CLAWBT.aml"), acpi_dir)
+    add = cfg["ACPI"]["Add"]
+    if not any(e.get("Path") == "SSDT-CLAWBT.aml" for e in add):
+        add.append({"Comment": "[claw] Bluetooth hard reset for a hung firmware download (macOS only, on request)",
+                    "Enabled": True, "Path": "SSDT-CLAWBT.aml"})
+    notes.append("ACPI: Bluetooth hard reset (SSDT-CLAWBT)")
+
+
 def mark_tethering(kexts, notes):
     """HoRNDIS (Android USB tethering) without OSBundleRequired may not load in the installer/recovery."""
     hp = os.path.join(kexts, "HoRNDIS.kext", "Contents", "Info.plist")
@@ -826,6 +841,7 @@ def update_drive(a):
     add_ptswak(cfg, os.path.join(oc, "ACPI"), notes, skipped, dsdt)
     notes.extend(skipped)
     add_gprw(cfg, os.path.join(oc, "ACPI"), notes, dsdt)
+    add_clawbt(cfg, os.path.join(oc, "ACPI"), notes, dsdt)
     mp = os.path.join(oc, "ClawModes.txt")          # a drive from before the USB map: its line, off
     if os.path.isfile(mp):
         text = open(mp, newline="").read()

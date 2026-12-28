@@ -1,0 +1,79 @@
+Eric-AirportItlwm (GPL-2.0, as the code it changes), applied after eric-bss-country.patch: before a PCIe FLR of the
+Wi-Fi function, wait up to 10 s while IntelBluetoothFirmware is still downloading Bluetooth's firmware (both share
+the Lunar Lake CNVi; Bluetooth's download stalled at two of his starts where Wi-Fi also did FLRs), and write each FLR
+and each failed firmware start to the unified log with IOLog (XYLogE only reaches kprintf).
+
+diff --git a/itlwm/hal_iwx/ItlIwx.cpp b/itlwm/hal_iwx/ItlIwx.cpp
+index 0678e1f..1315ca7 100644
+--- a/itlwm/hal_iwx/ItlIwx.cpp
++++ b/itlwm/hal_iwx/ItlIwx.cpp
+@@ -4965,6 +4965,37 @@ iwx_sw_reset(struct iwx_softc *sc)
+     }
+ }
+ 
++/*
++ * claw8-xe2-macos (wujie-lnl/eric-bt-flr.patch): Wi-Fi and Bluetooth share the Lunar Lake CNVi. On the MSI Claw 8 AI+
++ * Bluetooth's firmware download stalled at two starts where this driver also reset its PCIe function; whether the two
++ * overlapped isn't known (XYLogE goes to kprintf only). So an FLR waits, up to 10 s, while IntelBluetoothFirmware is
++ * still downloading (its IBT-Stage on the USB device 8087:xxxx, neither "done" nor failed), and each FLR is written
++ * to the unified log with IOLog, with the time it waited.
++ */
++static bool clawBtDownloading()
++{
++    bool busy = false;
++    OSDictionary *m = IOService::serviceMatching("IOUSBHostDevice");
++    OSDictionary *pm = OSDictionary::withCapacity(1);
++    OSNumber *v = OSNumber::withNumber(0x8087ULL, 32);
++    if (m && pm && v) {
++        pm->setObject("idVendor", v);
++        m->setObject(gIOPropertyMatchKey, pm);
++        if (OSIterator *it = IOService::getMatchingServices(m)) {
++            while (IOService *s = OSDynamicCast(IOService, it->getNextObject())) {
++                OSString *st = OSDynamicCast(OSString, s->getProperty("IBT-Stage"));
++                if (st && !st->isEqualTo("done") && !s->getProperty("IBT-Error"))
++                    busy = true;
++            }
++            it->release();
++        }
++    }
++    OSSafeReleaseNULL(v);
++    OSSafeReleaseNULL(pm);
++    OSSafeReleaseNULL(m);
++    return busy;
++}
++
+ bool ItlIwx::
+ iwx_pcie_flr(struct iwx_softc *sc)
+ {
+@@ -4977,6 +5008,14 @@ iwx_pcie_flr(struct iwx_softc *sc)
+         return false;
+     }
+ 
++    uint32_t btWaitMs = 0;
++    while (btWaitMs < 10000 && clawBtDownloading()) {
++        IOSleep(100);
++        btWaitMs += 100;
++    }
++    IOLog("itlwm: PCIe FLR %u starting (waited %u ms for Bluetooth's firmware download%s)\n",
++          sc->sc_pcie_flr_count + 1, btWaitMs, btWaitMs >= 10000 ? ", still running" : "");
++
+     IOReturn saveRet = sc->sc_pcitag->saveDeviceState();
+     if (saveRet != kIOReturnSuccess) {
+         XYLogE("%s: PCIe FLR saveDeviceState failed (0x%x)\n", DEVNAME(sc), saveRet);
+@@ -5030,6 +5069,7 @@ iwx_pcie_flr(struct iwx_softc *sc)
+ #endif
+     XYLog("%s: BE200 PCIe FLR completed (count=%u vid=0x%04x restore=0x%x)\n",
+           DEVNAME(sc), sc->sc_pcie_flr_count, vid, restoreRet);
++    IOLog("itlwm: PCIe FLR %u done (vid 0x%04x, restore 0x%x)\n", sc->sc_pcie_flr_count, vid, restoreRet);
+     return vid != 0xFFFF && restoreRet == kIOReturnSuccess;
+ }
+ 
+@@ -20572,6 +20612,8 @@ iwx_preinit(struct iwx_softc *sc)
+             } else {
+                 XYLogE("%s: preinit firmware init failed (attempt %d/%d err=%d), escalating to PCIe FLR\n",
+                        DEVNAME(sc), attempt, kPreinitMaxAttempts, err);
++                IOLog("itlwm: firmware start failed at start (attempt %d of %d, error %d): PCIe FLR next\n",
++                      attempt, kPreinitMaxAttempts, err);
+             }
+             sc->sc_flr_pending = 1;
+             iwx_stop_device(sc);

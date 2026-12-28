@@ -734,6 +734,9 @@ apply_update() {   # <ClawMac-update folder>
 	if [ -f "$P/ibt_fwcheck.py" ] && [ -f "$ibt" ] && ! "$py" -I "$P/ibt_fwcheck.py" "$ibt"; then
 		rm -rf "$MNT/EFI/OC.new"; die "the Bluetooth driver in the update would find no firmware: nothing on the EFI changed"
 	fi
+	# the Bluetooth radio link's drive strength (DSBR) from the board's UEFI variable, as Linux sends it: the driver's
+	# fresh copy is patched or left at its default (ibt_dsbr.py: only the expected bytes, only a trusted variable)
+	if [ -f "$P/ibt_dsbr.py" ] && [ -f "$ibt" ]; then "$py" -I "$P/ibt_dsbr.py" apply "$ibt" | sed 's/^/  ok    /' || warn "Bluetooth link setting not checked"; fi
 	[ "$(modes_get ladder)" = "$st" ] || { rm -rf "$MNT/EFI/OC.new"; die "the Accel test result would change ('$st'): nothing on the EFI changed"; }
 	: > "$MNT/EFI/OC.new/.claw-checked"; sync
 	mv "$MNT/EFI/OC" "$MNT/EFI/OC.old" && mv "$MNT/EFI/OC.new" "$MNT/EFI/OC" || { [ -d "$MNT/EFI/OC" ] || mv "$MNT/EFI/OC.old" "$MNT/EFI/OC"; die "could not swap EFI/OC: the old one is in place"; }
