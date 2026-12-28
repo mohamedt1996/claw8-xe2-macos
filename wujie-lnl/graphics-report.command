@@ -98,6 +98,13 @@ tmo() { s=$1; shift; "$@" & p=$!; ( sleep "$s"; kill $p 2>/dev/null ) & k=$!; wa
     r=$(sudo -n -u _windowserver /bin/test -r "$f" 2>/dev/null && echo readable || echo NOT-readable)
     echo "  $(ls -ld "$f" 2>&1 | awk '{print $1, $3, $4}')  $r  $f"
   done
+  echo "== Safari's graphics process sandbox on this macOS: where it may map code (read only)"
+  for sb in /System/Cryptexes/App/System/Library/Frameworks/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb \
+            /System/Library/Frameworks/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb; do
+    [ -f "$sb" ] || continue; echo "-- $sb"
+    awk '/\(allow file-map-executable/ {on=1} on {print NR": "$0} on && /\)\)\s*$/ {on=0}' "$sb" | head -60
+    grep -n -i 'GPUBundles' "$sb" | head -10
+  done
   echo "== Accel test (ladder)"; cat "$(dirname "$O")/accel-ladder.txt" 2>/dev/null | tail -40
   echo "== accelerator (IOAccelerator, NMXAccel)"; ioreg -lw0 -r -c IOAccelerator 2>/dev/null | grep -i -e '"IOClass"' -e nmx -e NVAccel -e '"PerformanceStatistics"' -e Metal | cut -c1-400 | head -60
   echo "== display pipe and framebuffer state"; ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null | grep -e IntelXeFB -e IOFBCurrentPixel -e IOFBScalerInfo | cut -c1-300 | head -40
