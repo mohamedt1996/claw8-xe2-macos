@@ -188,7 +188,7 @@ listener.cancel()
 // playback stack won't play HEVC over HLS, whatever the files hold. The runner, which has no hardware decoder, runs it too.
 if CommandLine.arguments.contains("--apple") {
     let master = URL(string: "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_adv_example_hevc/master.m3u8")!
-    print("== Apple's example HEVC stream (bipbop_adv_example_hevc)")
+    print("== Apple's example HEVC stream (bipbop_adv_example_hevc; needs the internet, compare with ours above)")
     if let data = try? Data(contentsOf: master), let text = String(data: data, encoding: .utf8) {
         let lines = text.components(separatedBy: .newlines)
         var hevc: URL?, avc: URL?, shown = 0
