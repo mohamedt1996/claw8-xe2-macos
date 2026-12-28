@@ -1,7 +1,6 @@
 name: safari-probe
-# Read only, on GitHub's macOS 26 runner: WebKit's sandbox rules for its GPU and web content processes, how dyld
-# searches the cryptex paths, the Preboot cryptex mounts, Safari's GPU process switches, and where Metal looks for
-# GPU bundles. Nothing is installed; nothing on the system volume or Preboot is changed.
+# Read only, except one empty test folder made and removed in Preboot's cryptex paths: can anything be added there,
+# and WebKit's web content sandbox (Intel and Apple silicon profiles) on GitHub's macOS 26 and macOS 15 Intel runners.
 on:
   push:
     branches: [safari-probe]
@@ -12,54 +11,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-latest]
+        os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
-      - name: macOS and protection
+      - name: macOS
+        run: sw_vers; uname -m; csrutil status || true; csrutil authenticated-root status 2>/dev/null || true
+      - name: Preboot cryptex paths - can root add a folder? (an empty test folder, removed at once with rmdir)
         run: |
-          sw_vers; uname -a; csrutil status || true; csrutil authenticated-root status 2>/dev/null || true
-          diskutil info / | grep -E "Device Node|Sealed|Read-Only|Volume Name|Mount Point" || true
-      - name: WebKit's sandbox profiles (the GPU and web content ones, whole; system WebKit and Safari's staged copy)
-        run: |
-          find /System/Library/Frameworks/WebKit.framework /System/Cryptexes/App/System/Library -name '*.sb' 2>/dev/null | grep -i webkit | head -40
-          for f in $(find /System/Library/Frameworks/WebKit.framework /System/Cryptexes/App/System/Library -name '*.sb' 2>/dev/null | grep -E 'GPU|WebContent'); do
-            echo "=================== $f ($(wc -l < "$f") lines, sha $(shasum -a 256 "$f" | cut -c1-12))"
-            cat -n "$f"
+          mount | grep -i -E 'preboot|cryptex' || true
+          for d in /System/Volumes/Preboot/Cryptexes/OS/System/Library/PrivateFrameworks /System/Volumes/Preboot/Cryptexes/Incoming/OS/System/Library/PrivateFrameworks /System/Volumes/Preboot/Cryptexes/App/System/Library/PrivateFrameworks /System/Volumes/Preboot/Cryptexes/Incoming/App; do
+            t="$d/ClawProbeTest.framework"
+            if [ ! -d "$d" ]; then echo "no $d"; continue; fi
+            if sudo mkdir "$t" 2> err.txt; then echo "WRITABLE: $d"; sudo rmdir "$t"; else echo "not writable: $d ($(cat err.txt))"; fi
+            df -k "$d" | tail -1
           done
-      - name: Preboot and its cryptex mounts
+          stat -f '%Sd %N' / /System/Volumes/Preboot /System/Volumes/Preboot/Cryptexes/OS /System/Volumes/Preboot/Cryptexes/OS/System /System/Volumes/Preboot/Cryptexes/App/System 2>&1
+      - name: WebKit's web content profiles (whole) and the GPU process's code-mapping rules
         run: |
-          mount | grep -i -E 'preboot|cryptex|graft' || true
-          diskutil info /System/Volumes/Preboot | grep -E "Read-Only|Mount Point|Volume Name|Owners" || true
-          for d in /System/Volumes/Preboot/Cryptexes /System/Volumes/Preboot/Cryptexes/Incoming /System/Volumes/Preboot/Cryptexes/Incoming/OS /System/Volumes/Preboot/Cryptexes/Incoming/OS/System/Library /System/Volumes/Preboot/Cryptexes/OS /System/Volumes/Preboot/Cryptexes/App /System/Cryptexes; do
-            echo "-- $d"; ls -la "$d" 2>&1 | head -12
-          done
-          ls -la /System/Volumes/Preboot/Cryptexes/Incoming/OS/System/Library/PrivateFrameworks 2>&1 | head -5
-          ls /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/ 2>&1 | head
-      - name: How dyld searches (a test program asks for missing libraries; dyld lists every place it tried)
+          W=/System/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/Resources
+          [ -d "$W" ] || W=/System/Library/Frameworks/WebKit.framework/Versions/A/Resources
+          ls "$W"/*.sb
+          for f in "$W"/com.apple.WebProcess*.sb; do echo "=================== $f ($(wc -l < "$f") lines, sha $(shasum -a 256 "$f" | cut -c1-12))"; cat -n "$f"; done
+          f="$W/com.apple.WebKit.GPUProcess.sb"; echo "=================== $f ($(wc -l < "$f") lines, sha $(shasum -a 256 "$f" | cut -c1-12))"
+          grep -n -A10 'file-map-executable' "$f"; grep -n 'GPUBundles' "$f"
+      - name: dyld's search (missing libraries)
         run: |
-          cat > t.c <<'C'
-          #include <dlfcn.h>
-          #include <stdio.h>
-          int main(void) {
-              const char *p[] = { "/Library/GPUBundles/ClawProbe.bundle/Contents/MacOS/ClawProbe",
-                                  "/System/Library/Extensions/ClawProbe.bundle/Contents/MacOS/ClawProbe",
-                                  "/System/Library/PrivateFrameworks/ClawProbe.framework/ClawProbe",
-                                  "/System/Library/Frameworks/ClawProbe.framework/ClawProbe",
-                                  "/usr/lib/libClawProbe.dylib" };
-              for (int i = 0; i < 5; i++) { void *h = dlopen(p[i], RTLD_NOW); printf("%s\n  %s\n", p[i], h ? "loaded" : dlerror()); }
-              return 0;
-          }
-          C
+          printf '#include <dlfcn.h>\n#include <stdio.h>\nint main(void){const char*p[]={"/Library/GPUBundles/X.bundle/Contents/MacOS/X","/System/Library/PrivateFrameworks/X.framework/X"};for(int i=0;i<2;i++){void*h=dlopen(p[i],2);printf("%%s\\n",h?"loaded":dlerror());}return 0;}\n' > t.c
           clang -o t t.c && ./t
-      - name: Safari's GPU process switches and Metal's bundle lookup (strings in the shared cache)
-        run: |
-          c=$(ls /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_* /System/Library/dyld/dyld_shared_cache_* 2>/dev/null | grep -v -E '\.(map|atlas|symbols)$' | head -60)
-          echo "caches: $(echo $c | wc -w)"
-          LC_ALL=C grep -a -o -h -E 'UseGPUProcessFor[A-Za-z]*|GPUProcessFor[A-Za-z]*Enabled|useGPUProcessFor[A-Za-z]*' $c 2>/dev/null | sort | uniq -c | sort -rn | head -40
-          echo "-- GPU bundle paths"
-          LC_ALL=C grep -a -o -h -E '/Library/GPUBundles[ -~]{0,60}|GPUBundles[ -~]{0,40}' $c 2>/dev/null | sort | uniq -c | head -20
-          echo "-- Safari's own copies (App cryptex)"
-          for s in /System/Cryptexes/App/System/Library/Frameworks/WebKit.framework/Versions/A/WebKit /Applications/Safari.app/Contents/MacOS/Safari; do
-            [ -f "$s" ] && { echo "$s"; LC_ALL=C grep -a -o -E 'UseGPUProcessFor[A-Za-z]*|GPUProcessFor[A-Za-z]*Enabled' "$s" | sort -u | head -20; }
-          done
-          ls /System/Cryptexes/App/System/Library/Frameworks/ 2>&1 | head; ls /System/Cryptexes/App/System/Library/StagedFrameworks/Safari 2>&1 | head -20
