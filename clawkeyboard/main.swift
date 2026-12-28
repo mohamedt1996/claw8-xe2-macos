@@ -98,11 +98,15 @@ func ioCount(_ cls: String) -> Int {
 }
 func soundChipCheck() {
     let ctl = ioCount("AppleHDAController"), codecs = ioCount("IOHDACodecDevice")
+    var it: io_iterator_t = 0; var hdef = 0   // the sound controller itself, with or without a driver on it
+    if IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceNameMatching("HDEF"), &it) == KERN_SUCCESS {
+        var o = IOIteratorNext(it); while o != 0 { hdef += 1; IOObjectRelease(o); o = IOIteratorNext(it) }; IOObjectRelease(it)
+    }
     var size = 0; sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0)
     var buf = [CChar](repeating: 0, count: max(size, 1)); sysctlbyname("kern.bootsessionuuid", &buf, &size, nil, 0)
     let start = String(cString: buf)
-    clawLog("sound chip check: HDA controllers \(ctl), codecs \(codecs)")
-    guard ctl > 0, codecs == 0, UserDefaults.standard.string(forKey: "soundNoticeStart") != start else { return }
+    clawLog("sound chip check: HDEF \(hdef), HDA controllers \(ctl), codecs \(codecs)")
+    guard ctl > 0 || hdef > 0, codecs == 0, UserDefaults.standard.string(forKey: "soundNoticeStart") != start else { return }
     UserDefaults.standard.set(start, forKey: "soundNoticeStart")
     let a = NSAlert()
     a.messageText = "The sound chip wasn't found at this start"

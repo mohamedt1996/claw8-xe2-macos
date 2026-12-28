@@ -426,16 +426,24 @@ for pass in 1 2; do
 		ba=$(sysctl -n kern.bootargs 2>/dev/null); sw=""
 		for k in -itlawdl -intelxefb_pipeb clawscreen2=1 -v; do case " $ba " in *" $k "*) sw="$sw $k";; esac; done
 		snd=found; [ "$codecs" -gt 0 ] || snd=MISSING
-		# how long HDEF took to start (IOKit's busy time) and the AirDrop sound delay: AppleALC writes alc-delay on HDEF
-		# only when its hook on the controller's start ran, so "reached" proves the delay was used at this start
+		# the sound controller's start: IOKit's busy time on HDEF and its power state, seconds from kernel start to the
+		# first kernel line about HDA and to powerd (how slow the start was), and S0ixStandby's -s0ixd3 with the
+		# functions it put in D3hot ("D3 devices"): with -s0ixd3, a function with no driver 60 s in goes to D3hot, and
+		# a sound controller whose driver came later found nothing (H3C MegaBook, same controller 8086:a828)
 		hbusy=$(ioreg -r -n HDEF -d1 2>/dev/null | sed -n 's/.*busy [0-9]* (\([0-9]*\) ms).*/\1/p' | head -1)
-		adly=""; for k in $ba; do case $k in alcdelay=*) adly=${k#alcdelay=};; esac; done
-		if [ -n "$adly" ]; then ioreg -r -n HDEF -l -d1 2>/dev/null | grep -q '"alc-delay"' && adly="$adly ms, reached the controller" || adly="$adly ms, NOT reached the controller"; fi
+		hpow=$(ioreg -r -n HDEF -l -d1 2>/dev/null | sed -n 's/.*"IOPowerManagement" = .*"CurrentPowerState"=\([0-9]*\).*/\1/p' | head -1)
+		secs() { [ -n "$1" ] && echo $(( $(date -j -f '%Y-%m-%d %H:%M:%S' "${1%.*}" +%s 2>/dev/null || echo $bt) - bt )) s || echo "?"; }
+		hts=$(CLAW_LIMIT=60 limit log show --start "@$bt" --end "@$((bt + 240))" --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS[c] "HDA"' 2>/dev/null | awk '/^20[0-9][0-9]-/ {print $1" "$2; exit}')
+		pdl=$(ps -o lstart= -p "$(pgrep -x powerd | head -1)" 2>/dev/null); pds="?"
+		[ -n "$pdl" ] && pds="$(( $(date -j -f '%a %b %d %T %Y' "$(echo $pdl)" +%s 2>/dev/null || echo $bt) - bt )) s"
+		s0=off; case " $ba " in *" -s0ixd3 "*) s0=on;; esac
+		d3=$(ioreg -lw0 2>/dev/null | grep -m1 '"D3 devices"' | sed 's/.*"D3 devices" = //' | cut -c1-160)
+		wcc=$(CLAW_LIMIT=30 limit system_profiler SPAirPortDataType 2>/dev/null | awk -F': *' '/Country Code:/ {print $2; exit}')
 		btusb=$(ioreg -r -c IOUSBHostDevice -l -w0 2>/dev/null | awk '/^\+-o/ {if (v && p) n++; v = p = 0} /"idVendor" = 32903$/ {v = 1} /"idProduct" = 55$/ {p = 1} END {if (v && p) n++; print n + 0}')
 		btfw=$(ioreg -lw0 2>/dev/null | grep -m1 '"FirmwareLoaded"' | sed 's/.*= *//')
 		btst=$(CLAW_LIMIT=30 limit system_profiler SPBluetoothDataType 2>/dev/null | awk -F': *' '/^ *State:/ {print $2; exit}')
 		flr=$(ioreg -lw0 2>/dev/null | awk -F'= *' '/"AirportItlwm-PcieFlrCount"/ {f=$2} /"AirportItlwm-FirmwareErrorCount"/ {e=$2} END {print "wifi resets " (f == "" ? 0 : f) ", wifi fw errors " (e == "" ? 0 : e)}')
-		echo "$(date '+%Y-%m-%d %H:%M') start $(sysctl -n kern.bootsessionuuid 2>/dev/null | cut -c1-8) build $(cat "$C/claw-build.txt" 2>/dev/null || echo ?) sound chip $snd (controller $hda, codecs $codecs, engines $engines, HDA start ${hbusy:-?} ms, sound delay ${adly:-none}) switches:${sw:- none} $flr, bluetooth $([ "$btusb" -gt 0 ] && echo found || echo MISSING) (usb $btusb, firmware ${btfw:-?}, state ${btst:-?})" >> $D/starts.txt
+		echo "$(date '+%Y-%m-%d %H:%M') start $(sysctl -n kern.bootsessionuuid 2>/dev/null | cut -c1-8) build $(cat "$C/claw-build.txt" 2>/dev/null || echo ?) sound chip $snd (controller $hda, codecs $codecs, engines $engines, HDA start ${hbusy:-?} ms, power state ${hpow:-?}, first HDA kernel line $(secs "$hts"), powerd $pds, s0ixd3 $s0${d3:+, D3 devices $d3}) switches:${sw:- none} $flr, wifi country ${wcc:-?}, bluetooth $([ "$btusb" -gt 0 ] && echo found || echo MISSING) (usb $btusb, firmware ${btfw:-?}, state ${btst:-?})" >> $D/starts.txt
 		tail -n 60 $D/starts.txt > $D/starts.tmp && mv -f $D/starts.tmp $D/starts.txt
 	fi
 	for f in usb graphics; do
@@ -764,10 +772,7 @@ apply_update() {   # <ClawMac-update folder>
 }
 # AirDrop (experimental in Eric-AirportItlwm: -itlawdl turns on AWDL; BE200 transfers observed upstream, BE201 not
 # confirmed): only the extra= options change, so the same mode, its boot-args otherwise, the Accel result and the
-# serials stay. The EFI is backed up first; "airdrop off" takes the option out again. With AirDrop on, the sound
-# chip's driver also starts 3 s later (AppleALC's alcdelay=3000, its maximum): the starts that lost the sound chip
-# all had AirDrop on (Dec 27; a correlation, not a proven cause). A drive's own alcdelay, if any, is left as it is.
-ALC_DELAY=3000   # ms; AppleALC ignores more than 3000 (adapt_wujie_efi.py ALC_DELAY, windows/ClawMacGui.ps1 the same)
+# serials stay. The EFI is backed up first; "airdrop off" takes the option out again.
 airdrop() {   # on|off|status
 	local want=$1 m ex new w ba0 ba1 st bk
 	efi_mount
@@ -782,9 +787,8 @@ airdrop() {   # on|off|status
 	esac
 	st=$(modes_get ladder); case $st in running*) die "an Accel test is running ($st): let it finish first";; esac
 	m=$(mode_of); case $m in safe|display|accel) ;; *) die "boot-args were edited by hand ($m): not changed";; esac
-	new=""; for w in $ex; do case $w in -itlawdl|-itlawdlcoex|alcdelay=$ALC_DELAY) ;; *) new="$new $w";; esac; done
+	new=""; for w in $ex; do case $w in -itlawdl|-itlawdlcoex) ;; *) new="$new $w";; esac; done
 	[ $want = on ] && new="$new -itlawdl"
-	[ $want = on ] && case " $new " in *" alcdelay="*) ;; *) new="$new alcdelay=$ALC_DELAY";; esac
 	if [ "$(echo $new)" = "$(echo $ex)" ]; then ok "AirDrop option already $want"; efi_unmount; return 0; fi
 	bk="$CLAWMAC_ROOT/efi-backups/$(date +%Y%m%d-%H%M%S)-before-airdrop-$want"
 	mkdir -p "$bk" && ditto "$MNT/EFI" "$bk/EFI" || die "could not back up the EFI: nothing changed"
@@ -794,14 +798,12 @@ airdrop() {   # on|off|status
 	local f="$MNT/EFI/$OCN/ClawModes.txt"
 	grep -q '^extra=' "$f" || printf 'extra=\n' >> "$f"
 	# our words out, wherever they stand (also right after "extra=", as a Windows-made or an updated line can have them)
-	perl -pi -e 's/(?<=[= ])(-itlawdl(coex)?|alcdelay='$ALC_DELAY')(?=[ \r\n]|$) ?//g if /^extra=/; s/ (?=[\r\n]|$)// if /^extra=/' "$f"
+	perl -pi -e 's/(?<=[= ])-itlawdl(coex)?(?=[ \r\n]|$) ?//g if /^extra=/; s/ (?=[\r\n]|$)// if /^extra=/' "$f"
 	[ $want = on ] && perl -pi -e 's/^(extra=[^\r\n]*)/$1 -itlawdl/' "$f"
-	[ $want = on ] && ! grep -Eq '^extra=(.* )?alcdelay=' "$f" && perl -pi -e 's/^(extra=[^\r\n]*)/$1 alcdelay='$ALC_DELAY'/' "$f"
 	set_mode "$m" >/dev/null
 	ba1=$($PB -c "Print :NVRAM:Add:$APPLE:boot-args" "$(CFG)")
 	[ "$(modes_get ladder)" = "$st" ] || warn "Accel test result was '$st', now '$(modes_get ladder)'"
 	ok "AirDrop option $want (mode $m kept); boot-args now: $ba1"
-	[ $want = on ] && echo "With AirDrop on, the sound chip's driver starts 3 seconds later (a test against the sound lost at some starts)."
 	echo "Restart the Claw to use it. With AirDrop on, Wi-Fi stays connected but can slow down during a transfer; if it drops, turn Wi-Fi off and on. 'airdrop off' (Claw Update) takes it out."
 	efi_unmount
 }

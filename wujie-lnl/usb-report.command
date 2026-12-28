@@ -90,10 +90,14 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	system_profiler SPAudioDataType 2>/dev/null | head -30
 	echo "-- Sound chip at each start (newest last; written about 3 minutes in)"
 	tail -n 15 /usr/local/share/claw/starts.txt 2>/dev/null || echo "(no starts logged yet)"
-	echo "-- HDA start time and the AirDrop sound delay (alc-delay on HDEF means AppleALC's delay ran at this start)"
+	echo "-- the sound controller's start: HDEF busy time and power state; S0ixStandby's -s0ixd3 and the functions it put in D3hot"
 	ioreg -r -n HDEF -d1 2>/dev/null | grep -o 'busy [0-9]* ([0-9]* ms)' | head -1
-	for k in $(sysctl -n kern.bootargs 2>/dev/null); do case $k in alcdelay=*) echo "boot-arg $k";; esac; done
-	ioreg -r -n HDEF -l -d1 2>/dev/null | grep '"alc-delay"' | sed 's/^[ |]*//' || echo "no alc-delay on HDEF"
+	ioreg -r -n HDEF -l -d1 2>/dev/null | grep '"IOPowerManagement"' | sed 's/^[ |]*//' | head -1
+	case " $(sysctl -n kern.bootargs 2>/dev/null) " in *" -s0ixd3 "*) echo "-s0ixd3 on";; *) echo "-s0ixd3 off";; esac
+	ioreg -lw0 2>/dev/null | grep -E '"(D3 devices|Version|HDA PCI power state)" = ' | grep -v CFBundle | sed 's/^[ |]*//' | cut -c1-600 | head -4
+	echo "-- seconds from kernel start: first kernel lines about HDA (driver attach, codec probe)"
+	b=$(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/')
+	log show --start "@$b" --end "@$((b + 240))" --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS[c] "HDA"' 2>/dev/null | grep '^20' | head -8 | cut -c1-200
 	echo "-- HDA: controller, codecs found (a missing codec means no sound), audio engines"
 	ioreg -lw0 -r -c AppleHDAController 2>/dev/null | grep -E '^\+-o|"IOName"|CodecAddress|"IOHDACodec|"State' | head -12
 	ioreg -lw0 -r -c IOHDACodecDevice 2>/dev/null | grep -E '^\+-o|"IOHDACodecVendorID"|"IOHDACodecAddress"|"IOHDACodecRevisionID"' | head -12 || true
@@ -106,6 +110,13 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	echo "-- AirDrop: awdl0, the driver's AWDL lines, sharingd's errors"
 	ifconfig awdl0 2>/dev/null | grep -E 'flags|status|inet6' | sed -E 's/([0-9a-f]{2}:){5}[0-9a-f]{2}/<address>/g' | head -4; [ -z "$(ifconfig awdl0 2>/dev/null)" ] && echo "no awdl0 interface"
 	log show --last boot --style compact --predicate '(senderImagePath CONTAINS[c] "Airport" AND eventMessage CONTAINS[c] "awdl") OR (process == "sharingd" AND messageType IN {16, 17})' 2>/dev/null | tail -30
+	# AirDrop on the BE201 (wqhqq1/Airportitlwm-BE201, macOS 26.7.3) failed while the country stayed unset (ZZ / 0) and
+	# worked once Wi-Fi off and on set it: the country now, the one logged at each start, the driver's country lines,
+	# and the 5 GHz channels macOS lists (AirDrop listens on 44 or 149)
+	echo "-- AirDrop: Wi-Fi country now, at each start, the driver's country lines, channels 44 and 149"
+	system_profiler SPAirPortDataType 2>/dev/null | awk -F': *' '/Country Code:/ && !c {print "country now: " $2; c=1} /Supported Channels:/ && !s {print "supported channels: " $2; s=1}' | cut -c1-400
+	grep -o 'start [0-9a-f]*\|wifi country [^,]*' /usr/local/share/claw/starts.txt 2>/dev/null | paste -d' ' - - | tail -5
+	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "Airport" AND (eventMessage CONTAINS[c] "country" OR eventMessage CONTAINS[c] "regdom" OR eventMessage CONTAINS[c] "IBSS")' 2>/dev/null | tail -12 | cut -c1-220
 	echo; echo "== touch (VoodooI2C)"
 	kx 'VoodooI2C|VoodooInput'
 	ioreg -lw0 -r -c VoodooI2CHIDDevice 2>/dev/null | grep -E '^\+-o|"IOName"|"VendorID"|"ProductID"' | head -10

@@ -51,7 +51,7 @@ BASE_ARGS = ("-v keepsyms=1 debug=0x100 "
              "idlehalt=0 tlbto_us=0 -xcpm_ipi "              # Lunar Lake CPU (Wujie: mandatory)
              "hpmd3npu=1 hpmd3ish=1 "                         # HybridPM: NPU and ISH to D3 when idle
              "-vi2c-force-polling "                           # VoodooI2C without GPIO interrupts (Wujie)
-             "-btlfxallowanyaddr -s0ixd3")                    # BlueToolFixup; S0ixStandby D3hot -> D0 rescue
+             "-btlfxallowanyaddr")                            # BlueToolFixup
 GFX_COMMON = "-intelxe_allow_lnl amfi_get_out_of_my_way=0x1 nmxheads=1 -intelxe_nodispboost"
 # -intelxefb_pipeb (Type-C screen, second framebuffer) only in display: in accel on a real Claw (2026-12-25) NMXAccel
 # found a framebuffer that "would not describe its scanout" (not lit) and WindowServer restarted every 10 s
@@ -66,7 +66,10 @@ DROPPED_ARGS = {"intelxefb_hidpi=1": "HiDPI for the Wujie's 2880x1800 panel; 192
                 "intelxefb_psr=2": "panel self refresh tuned for the TL140ADXP26",
                 "itlwm_cc=CN": "China Wi-Fi region",
                 "-s0ixecwake": "the Wujie EC GPE 6E wake SSDT",
-                "-s0ixpcidump": "debug dump"}
+                "-s0ixpcidump": "debug dump",
+                "-s0ixd3": "S0ixStandby: PCI functions with no driver 60 s after start go to D3hot; a slow start can put the "
+                           "sound controller there before its driver (SimpleHDA) attaches, and that start has no sound "
+                           "(H3C MegaBook, docs/AUDIO_ALC897_LNL.md). Sleep is off here; HybridPM handles the NPU and ISH"}
 
 # AppleALC layouts (acidanthera/AppleALC wiki, Supported codecs): first guess, then the others to try with alcid=
 ALC_LAYOUTS = {"10EC0256": (56, (11, 13, 21, 57, 66, 69, 97, 5, 14, 20, 28, 33, 38, 41, 67, 68, 70, 76, 77, 88, 95, 99))}
@@ -721,7 +724,6 @@ LADDER_TOKENS = {"nmxgamma=0", "-intelxefb_noscale", "-intelxefb_norates", "nmxf
                  "-intelxefb_novrr", "-intelxefb_nopsr", "intelxefb_hidpi=1", "-nvaccelverbose"}
 
 
-ALC_DELAY = 3000   # ms, with AirDrop on (claw-wujie-gfx.sh ALC_DELAY); AppleALC ignores more than 3000
 LADDER_GEN = "2"   # claw-wujie-gfx.sh LADDER_GEN: a "failed" from other graphics fixes is cleared, so the test is offered again
 
 
@@ -792,18 +794,11 @@ def update_drive(a):
             text += ("" if text.endswith("\n") else "\n") + "kext.RealtekCardReader.kext=\n"
         lines = text.split("\n")                    # accel without the second framebuffer (see GFX_COMMON)
         for i, ln in enumerate(lines):
-            # AirDrop on brings the sound chip's later start (alcdelay, see claw-wujie-gfx.sh airdrop); a drive's own
-            # alcdelay is kept, and ours goes when AirDrop is off
-            if ln.startswith("extra="):
+            # S0ixStandby's -s0ixd3 out of a made drive's base line (see DROPPED_ARGS); the rest of the line as it was
+            if ln.startswith("base=") and "-s0ixd3" in ln[5:].split():
                 cr = "\r" if ln.endswith("\r") else ""
-                w = ln[6:].rstrip("\r").split()
-                body = ln[6:].rstrip("\r")
-                if "-itlawdl" in w and not any(x.startswith("alcdelay=") for x in w):
-                    lines[i] = "extra=" + body + f" alcdelay={ALC_DELAY}" + cr   # appended, the rest as it was
-                    notes.append(f"AirDrop on: the sound chip's driver starts {ALC_DELAY} ms later (alcdelay)")
-                elif "-itlawdl" not in w and f"alcdelay={ALC_DELAY}" in w:
-                    lines[i] = "extra=" + " ".join(x for x in w if x != f"alcdelay={ALC_DELAY}") + cr
-                    notes.append("AirDrop off: the sound chip's later start taken out")
+                lines[i] = "base=" + " ".join(x for x in ln[5:].rstrip("\r").split() if x != "-s0ixd3") + cr
+                notes.append("boot-args: -s0ixd3 taken out (it could put the sound controller to sleep before its driver started)")
             if ln.startswith("accel=") and "-intelxefb_pipeb" in ln.split():
                 lines[i] = "accel=" + " ".join(x for x in ln[6:].split() if x != "-intelxefb_pipeb")
                 notes.append("accel mode: without the second framebuffer (-intelxefb_pipeb)")

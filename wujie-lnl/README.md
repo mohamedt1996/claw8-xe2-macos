@@ -44,7 +44,7 @@ them at the commits pinned in [`UPSTREAM`](UPSTREAM) on your PC and builds the E
 | `display` | on | `-intelxe_allow_lnl -intelxe_noaccel -intelxe_nometal …` | panel only, no Metal; fallback |
 | `accel` | on | the Wujie graphics args (`-nmxkeepmetal nmxgamma=1 intelxe_surfvram=2 intelxe_sys_flat_ccs=2 …`) | Metal 3 (works on the Claw); ClawPad on. The Accel test picks the settings |
 
-Always on: `-v keepsyms=1 debug=0x100 idlehalt=0 tlbto_us=0 -xcpm_ipi hpmd3npu=1 hpmd3ish=1 -vi2c-force-polling -btlfxallowanyaddr -s0ixd3`.
+Always on: `-v keepsyms=1 debug=0x100 idlehalt=0 tlbto_us=0 -xcpm_ipi hpmd3npu=1 hpmd3ish=1 -vi2c-force-polling -btlfxallowanyaddr`. `-s0ixd3` (S0ixStandby: driverless PCI functions to D3hot after 60 s) is left out: on a slow start it can put the sound controller to sleep before its driver attaches.
 
 ## Steps
 

@@ -152,7 +152,7 @@ function Set-IntelXeMode([string]$config, [string]$mode) {
 
 # wujie-lnl EFI mode: boot-args = base + the mode's line of EFI\OC\ClawModes.txt; kext.X lines enable Kernel > Add X
 function Merge-WifiArgs([string]$current, [string]$wifi) {   # replace only the Wi-Fi options in the extra boot-args
-    $keep = @("$current" -split '\s+' | Where-Object { $_ -and $_ -notmatch '^(itlbzcore|itlwm_log)=' -and $_ -notin '-itlawdl', '-itlawdlcoex', 'alcdelay=3000' })
+    $keep = @("$current" -split '\s+' | Where-Object { $_ -and $_ -notmatch '^(itlbzcore|itlwm_log)=' -and $_ -notin '-itlawdl', '-itlawdlcoex' })
     (@($keep) + @("$wifi" -split '\s+' | Where-Object { $_ })) -join ' '
 }
 function Set-WujieMode([string]$config, [string]$mode, [string]$extraArgs) {
