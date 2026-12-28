@@ -80,12 +80,14 @@ lib_safe() {
 	[ -f "$DRIVER" ] || { say "no Metal driver in $LIB"; return 1; }
 }
 
-# rule 2: Apple's rule file in the form we expect: (version 1) first, Apple's deny-by-default, file-map-executable
+# rule 2: Apple's rule file in the form we expect: (version 1 or 3) first, Apple's deny-by-default, file-map-executable
 # rules, balanced parentheses outside strings and comments, and nothing about /Library/GPUBundles yet
 sb_expected() {   # <rule file>
 	local f=$1
 	[ -f "$f" ] && [ ! -L "$f" ] || { say "no $SB"; return 1; }
-	[ "$(grep -v '^[[:space:]]*;' "$f" | grep -v '^[[:space:]]*$' | head -1 | tr -d '[:space:]')" = "(version1)" ] || { say "$SB does not start with (version 1)"; return 1; }
+	# (version 1) or (version 3) (WebKit's common.sb: version 3 where the OS has it), first after the comments
+	case $(awk '!/^[[:space:]]*;/ && !/^[[:space:]]*$/ {gsub(/[[:space:]]/, ""); print; exit}' "$f") in
+	"(version1)"|"(version3)") ;; *) say "$SB does not start with (version 1) or (version 3)"; return 1;; esac
 	grep -q '(deny default' "$f" || { say "$SB has no (deny default)"; return 1; }
 	grep -q 'file-map-executable' "$f" || { say "$SB has no file-map-executable rules"; return 1; }
 	grep -q 'GPUBundles' "$f" && { say "$SB already names GPUBundles (changed by someone else?)"; return 1; }

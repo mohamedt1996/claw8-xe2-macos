@@ -1128,7 +1128,7 @@ jobs:
           R=$(cd "$A/Contents/Frameworks/WebKit.framework/Versions/A/Resources" && pwd -P)
           sumres() { (cd "$1" && find . -type f -exec shasum {} + | sort | shasum | cut -c1-16); }
           r0=$(sumres "$R"); echo "Preview Resources $r0"
-          head -3 "$R/com.apple.WebKit.GPUProcess.sb"
+          for f in "$R/com.apple.WebKit.GPUProcess.sb" /System/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb; do echo "$f: $(grep -m1 -E '^\(version' "$f") $(grep -c 'deny default' "$f") deny-default"; done
           bash $S status; chk test ! -f $ST/on
 
           echo "== 1. the switch for Safari is locked before the Preview test"
