@@ -156,7 +156,13 @@ do_unmount() {   # <target> [wait]: never closes the app; with wait, until he ha
 		i=$((i + 1)); sleep 10
 		[ $i -lt 90 ] || { say "  still open after 15 minutes: Apple's rules come back at the next restart"; return 2; }
 	done
-	hdiutil detach -quiet "$R" 2>/dev/null || hdiutil detach -quiet "$R" 2>/dev/null || { say "  could not unmount $R yet: a restart does it"; return 2; }
+	# the helper may unmount it at the same moment (switched off, Safari closed): gone either way is fine
+	if ! hdiutil detach -quiet "$R" 2>/dev/null; then
+		sleep 2
+		if mounted "$t" && ! hdiutil detach -quiet "$R" 2>/dev/null && mounted "$t"; then
+			say "  could not unmount $R yet: a restart does it"; return 2
+		fi
+	fi
 	rm -f "$ST/mounted-$t"; note "unmounted $R"; ok "Apple's rules back for $(app_name "$t")"
 }
 

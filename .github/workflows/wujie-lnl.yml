@@ -1243,9 +1243,9 @@ jobs:
           for i in $(seq 1 100); do grep -q "the Safari check failed" f.log && break; sleep 2; done; cat f.log; chk grep -q "the Safari check failed" f.log
           sudo pkill -f "claw-safari-wk on"; sleep 2; chk test ! -f $ST/on; chk wkm "$SR"; chk pgrep -x Safari
           runq o3.log Safari sudo env $E CLAW_WK_TEST=1 bash $G safari-wk on
-          chk test "$RC" = 0; chk grep -q PASS o3.log; chk test -f $ST/on; chk wkm "$SR"; bash $S status | head -3
+          chk test "$RC" = 0; chk grep -q PASS o3.log; chk test -f $ST/on; chk wkm "$SR"; bash $S status 2>/dev/null | head -3
           echo "== 17. off with Safari open: it asks him to quit Safari, then Apple's rules are back"
-          runq off.log Safari sudo bash $S off; chk nowk; chk test ! -f $ST/on
+          runq off.log Safari sudo bash $S off; chk nowk; chk test ! -f $ST/on; chk sh -c "! grep -q 'could not unmount' off.log"
           bash $S status
           echo "RESULT: locked before the Preview test; unsafe folders and a changed rule file refused; the Preview test failed and passed with the rule in force; Safari's switch mounted after Safari was quit and allowed only our folders; other apps opened; the mount survived a helper update; a crash, Safari never closed, a stopped check, no check on file and an unfinished start each turned it off and left nothing mounted; on again over a live mount passed; off waited for Safari"
       - name: Graphics report lines
