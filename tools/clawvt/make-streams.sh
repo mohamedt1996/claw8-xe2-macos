@@ -23,5 +23,20 @@ ffmpeg -hide_banner -loglevel error -y "${SRC[@]}" -map 0:v -map 0:v \
   -c:v:1 libx265 -tag:v:1 hvc1 -b:v:1 3M -pix_fmt yuv420p -x265-params keyint=60:log-level=error -g 60 \
   -f hls -hls_time 2 -hls_playlist_type vod -hls_segment_type fmp4 -master_pl_name master.m3u8 \
   -var_stream_map "v:0,name:h264 v:1,name:hevc" -hls_segment_filename "var_%v/seg%d.m4s" -hls_fmp4_init_filename init.mp4 "var_%v/index.m3u8"
+# HEVC tries, one change at a time, to find what AVPlayer refuses in the streams above (-16170 on the Claw and the
+# build machine alike, while Apple's own HEVC example plays on both): x265 defaults to open GOPs (segments after the
+# first start on a CRA picture with leading pictures) and writes its settings as an SEI into the hvcC box.
+try() {  # name, x265 extra params, segment type, extra hls flags
+	ffmpeg -hide_banner -loglevel error -y "${SRC[@]}" -c:v libx265 -tag:v hvc1 -pix_fmt yuv420p -b:v 2500k \
+	  -x265-params "keyint=60:min-keyint=60:scenecut=0:log-level=error$2" -color_primaries bt709 -color_trc bt709 -colorspace bt709 \
+	  -f hls -hls_time 2 -hls_playlist_type vod -hls_segment_type "$3" ${4:+-hls_flags $4} -hls_fmp4_init_filename init.mp4 \
+	  -hls_segment_filename "$1/seg%d.$([ "$3" = mpegts ] && echo ts || echo m4s)" "$1/index.m3u8"
+}
+mkdir -p hevc_try1_closedgop hevc_try2_noinfo hevc_try3_closed_noinfo hevc_try4_closed_noinfo_nobframes hevc_try5_ts
+try hevc_try1_closedgop ":open-gop=0" fmp4 ""
+try hevc_try2_noinfo ":info=0" fmp4 ""
+try hevc_try3_closed_noinfo ":open-gop=0:info=0" fmp4 independent_segments
+try hevc_try4_closed_noinfo_nobframes ":open-gop=0:info=0:bframes=0" fmp4 independent_segments
+try hevc_try5_ts ":open-gop=0:info=0:repeat-headers=1" mpegts independent_segments
 cat master.m3u8
 find . -type f | sort | xargs ls -l | awk '{s+=$5} END {print s/1e6 " MB"}'

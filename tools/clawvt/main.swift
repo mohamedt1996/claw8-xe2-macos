@@ -113,7 +113,7 @@ let serverQueue = DispatchQueue(label: "http")
 let params = NWParameters.tcp
 params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)   // this Mac only
 let listener = try! NWListener(using: params)
-func mime(_ p: String) -> String { p.hasSuffix(".m3u8") ? "application/vnd.apple.mpegurl" : p.hasSuffix(".m4s") || p.hasSuffix(".mp4") ? "video/mp4" : "application/octet-stream" }
+func mime(_ p: String) -> String { p.hasSuffix(".m3u8") ? "application/vnd.apple.mpegurl" : p.hasSuffix(".m4s") || p.hasSuffix(".mp4") ? "video/mp4" : p.hasSuffix(".ts") ? "video/mp2t" : "application/octet-stream" }
 listener.newConnectionHandler = { conn in
     conn.start(queue: serverQueue)
     conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
