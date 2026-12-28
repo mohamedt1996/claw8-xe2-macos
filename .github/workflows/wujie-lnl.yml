@@ -253,10 +253,11 @@ jobs:
           # 33 ohm board), the code otherwise unchanged (otool -tV differs only in the two immediates), and back to the default
           cp "$P" dsbr.bin; test "$(python3 -I tools/ibt_dsbr.py state dsbr.bin)" = default
           python3 -I tools/ibt_dsbr.py patch dsbr.bin 1 15; test "$(python3 -I tools/ibt_dsbr.py state dsbr.bin)" = "patched 1 15"
-          strings dsbr.bin | grep -q 'enable=0x01 value=0x0f'
-          test "$(diff <(xcrun otool -tV "$P" | tail -n +2) <(xcrun otool -tV dsbr.bin | tail -n +2) | grep -c '^[<>]')" = 4
-          xcrun otool -tV dsbr.bin | grep -A1 'movl.*0x102fc0a' | grep -q 'movb.*0xf,'
-          python3 -I tools/ibt_dsbr.py patch dsbr.bin 0 0; cmp dsbr.bin "$P"; rm dsbr.bin
+          strings dsbr.bin > dsbr-strings.txt; grep -q 'enable=0x01 value=0x0f' dsbr-strings.txt   # no pipe into grep -q (pipefail)
+          xcrun otool -tV "$P" | tail -n +2 > dsbr-a.txt; xcrun otool -tV dsbr.bin | tail -n +2 > dsbr-b.txt
+          test "$(diff dsbr-a.txt dsbr-b.txt | grep -c '^[<>]' || true)" = 4
+          grep -A1 'movl.*0x102fc0a' dsbr-b.txt > dsbr-c.txt; grep -q 'movb.*0xf,' dsbr-c.txt; cat dsbr-c.txt
+          python3 -I tools/ibt_dsbr.py patch dsbr.bin 0 0; cmp dsbr.bin "$P"; rm dsbr.bin dsbr-*.txt
           # the kernel's own linker on the Wujie's and on ours (an auxiliary kernel collection, built to a file only)
           for k in wujie/EFI/OC/Kexts/IntelBluetoothFirmware.kext ibt-patched/IntelBluetoothFirmware.kext; do
             rm -rf kc && mkdir kc && cp -R "$k" kc/

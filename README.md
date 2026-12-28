@@ -18,10 +18,10 @@ a Lunar Lake laptop with the same GPU. Details: [`wujie-lnl/README.md`](wujie-ln
 | On-screen keyboard | ClawKeyboard.app: opens in text fields, full screen width; the quick-settings button shows or hides it |
 | Controller | stick moves the pointer (A click, B right click, right stick scrolls) or acts as an Xbox 360 controller in games ([`clawpad/`](clawpad/README.md)); switch in the ClawKeyboard menu (⌨). Lights around the sticks and buttons can be set there |
 | Wi-Fi | Intel BE201 (Killer BE1750) with a CI build of Eric-AirportItlwm and firmware 92 (`itlbzcore=92`, the default) |
-| Bluetooth | Intel BlazarI (8087:0037) with a patched IntelBluetoothFirmware |
-| Sound | built-in speakers, AppleALC layout 56 (ALC256) |
+| Sound | built-in speakers, AppleALC layout 56 (ALC256), built from source with the controller's wake fix; works with AirDrop on |
 | Brightness | slider in the ClawKeyboard menu; follows the level macOS sets |
-| Battery level | shown by macOS |
+| Battery | level and health in Settings, from the battery's own figures (a cycle count of 0 means not known) |
+| Fingerprint | test switch in Claw Update: Touch ID in apps, System Settings and `sudo`; the lock screen still asks for the password |
 | Shut down | `SSDT-PTSWAK` clears the USB controller's wake enable before power-off |
 | Updates | **Claw Update** app in macOS: downloads the newest build, checks it, updates the drive's EFI and tools, keeps the graphics mode, Accel result and serial numbers, and has Undo |
 | USB | `ClawUSBMap.kext`: the built-in controller, Bluetooth and the fingerprint reader |
@@ -30,6 +30,8 @@ a Lunar Lake laptop with the same GPU. Details: [`wujie-lnl/README.md`](wujie-ln
 
 | Part | Notes |
 |---|---|
+| Bluetooth | Intel BlazarI (8087:0037) with a patched IntelBluetoothFirmware. Some starts left it off when its firmware download stalled; the helper now resets it through the board's own power line and logs each step (not confirmed yet) |
+| AirDrop | test switch (`-itlawdl`), with Wi-Fi country (for AirDrop) as a second switch; not confirmed |
 | One-finger scrolling | in build 2339672 a swipe doesn't scroll on the Claw; a fix is in testing |
 | Screen off while asleep, power button | screen and backlight off during display sleep, and the power button for the screen, are built but not confirmed |
 | Game performance | not measured |
@@ -39,7 +41,6 @@ a Lunar Lake laptop with the same GPU. Details: [`wujie-lnl/README.md`](wujie-ln
 | Part | Notes |
 |---|---|
 | Sleep (S0ix / S3) | off, and not tried: macOS runs from a USB drive, and sleep can power down the USB-C port, which would take the system disk away. Only the screen goes off |
-| AirDrop, fingerprint | experimental; not in a released build |
 | USB tethering | iPhone and Android tethering didn't connect |
 | Apple-silicon-only apps | macOS sees an Intel Mac (SMBIOS MacBookPro16,2); Tahoe is the last macOS for Intel Macs |
 
