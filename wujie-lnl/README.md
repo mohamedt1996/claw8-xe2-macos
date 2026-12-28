@@ -29,7 +29,7 @@ them at the commits pinned in [`UPSTREAM`](UPSTREAM) on your PC and builds the E
 | Input | PS/2 keyboard, I²C touchpad on I2C1 (8086:a879) | `VoodooPS2Keyboard` kept for the volume buttons (Linux has an i8042 quirk for "Claw 8 AI+ A2VM"); VoodooI2C now matches all six LNL I²C controllers for the touchscreen (polling, as the Wujie) |
 | Gamepad | none | **[ClawPad.kext](../clawpad/README.md)**: the controller stays in XInput mode as on Windows and appears as an Xbox 360 controller (SDL, Steam, emulators; rumble). `clawpad desktop` / `clawpad xinput` switch to mouse-and-keyboard mode and back |
 | USB | Wujie port map (`UTBMap.kext`) | removed: Lunar Lake has fewer than 15 ports per controller, so no map is needed to boot. `USBToolBox` stays for a Claw map later |
-| USB4 / sleep | `LNLUSB4`, `S0ixStandby` | kept; `-s0ixecwake` dropped (Wujie EC). Sleep untested |
+| USB4 / sleep | `LNLUSB4`, `S0ixStandby` | kept; `-s0ixecwake` dropped (Wujie EC). Sleep stays off: macOS runs from a USB drive on the USB-C port, which S0 idle can power down, taking the system disk away |
 | Boot | `-v` off, 5 s picker | `-v` on, 10 s picker, Reset NVRAM visible |
 
 `CLAW-REPORT.txt` (next to the EFI) lists what the adapter changed for your Claw and what to check.

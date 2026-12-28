@@ -273,6 +273,23 @@ jobs:
           for x in ("DgAAvgIAAABIid8=", "DgAAuHCdAADrBpA="):
               assert base64.b64decode(x) in b, "AppleALC: Lunar Lake controller patch missing"
           PY
+          # the pin settings his sound uses (ALC256, layout 56) reach the kext's Info.plist only through the
+          # "Merge Pinconfigs" build phase: the same entry as the Wujie build he runs today, and the user client personality
+          python3 - "$k/Contents/Info.plist" wujie/EFI/OC/Kexts/Wujie/AppleALC.kext/Contents/Info.plist <<'PY'
+          import plistlib, sys
+          new, old = (plistlib.load(open(p, "rb"))["IOKitPersonalities"] for p in sys.argv[1:3])
+          def pin(pers):
+              e = [x for x in pers["as.vit9696.AppleALC"].get("HDAConfigDefault", [])
+                   if x.get("CodecID") == 283902550 and x.get("LayoutID") == 56]
+              assert len(e) == 1, f"ALC256 layout 56 pin entries: {len(e)}"
+              return e[0]
+          n, o = pin(new), pin(old)
+          for key in ("ConfigData", "WakeConfigData", "WakeVerbReinit", "AFGLowPowerState"):
+              assert n.get(key) == o.get(key), f"ALC256 layout 56 {key} differs from the Wujie build"
+          assert new.get("ALCUserClientProvider") == old.get("ALCUserClientProvider"), "ALCUserClientProvider personality differs"
+          print("ALC256 layout 56 pin settings and ALCUserClientProvider: same as the Wujie build;",
+                len(new["as.vit9696.AppleALC"]["HDAConfigDefault"]), "pin entries")
+          PY
           mkdir -p alc-out && cp -R "$k" alc-out/ && cp alc/LICENSE.txt alc-out/AppleALC-LICENSE.txt
           printf 'AppleALC.kext: %s @ %s + %s @ %s (Release); Lilu headers %s @ %s\n' "$APPLEALC_URL" "$APPLEALC_COMMIT" \
             "$APPLEALC_PATCH_URL" "$APPLEALC_PATCH_COMMITS" "$LILU_URL" "$LILU_COMMIT" > alc-out/AppleALC.txt

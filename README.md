@@ -38,7 +38,7 @@ a Lunar Lake laptop with the same GPU. Details: [`wujie-lnl/README.md`](wujie-ln
 
 | Part | Notes |
 |---|---|
-| Sleep (S0ix / S3) | turned off by Claw Setup; not shown to wake on this machine yet |
+| Sleep (S0ix / S3) | off, and not tried: macOS runs from a USB drive, and sleep can power down the USB-C port, which would take the system disk away. Only the screen goes off |
 | AirDrop, fingerprint | experimental; not in a released build |
 | USB tethering | iPhone and Android tethering didn't connect |
 | Apple-silicon-only apps | macOS sees an Intel Mac (SMBIOS MacBookPro16,2); Tahoe is the last macOS for Intel Macs |
