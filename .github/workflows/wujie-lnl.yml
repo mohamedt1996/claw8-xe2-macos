@@ -1189,25 +1189,64 @@ jobs:
           for a in Mail "App Store" Books Notes; do chk pgrep -x "$a"; done
           for a in Mail "App Store" Books Notes Safari; do pkill -x "$a"; done; sleep 5
 
-          echo "== 9. a crash of Safari's graphics process: the switch turns itself off, Apple's rules back when Safari is closed"
+          cp $ST/stage2.txt $T/stage2.pass
+
+          echo "== 9. the helper updated while our rules are mounted (as Claw Update's next update does): kept, still on"
+          echo '# changed' | sudo tee -a /usr/local/libexec/claw-safari-wk >/dev/null
+          sudo env CLAW_CLAWMAC=$T bash $G tools 2>&1 | grep -i safari; sleep 15
+          sudo tail -5 $ST/safari-wk.log; cat $ST/boot.txt
+          chk test -f $ST/on; chk wkm "$SR"; chk sh -c "tail -1 $ST/boot.txt | grep -q state=mounted"; chk sudo grep -q "kept after the helper restarted" $ST/safari-wk.log
+
+          echo "== 10. a crash of Safari's graphics process: the switch turns itself off, Apple's rules back when Safari is closed"
           mkdir -p ~/Library/Logs/DiagnosticReports; touch ~/Library/Logs/DiagnosticReports/com.apple.WebKit.GPU-2026-12-28-000000.ips
           for i in $(seq 1 30); do [ -f $ST/on ] || break; sleep 3; done; cat $ST/off.txt; chk test ! -f $ST/on; chk grep -q crashed $ST/off.txt
           for i in $(seq 1 40); do wkm "$SR" || break; sleep 3; done; chk nowk
           rm -f ~/Library/Logs/DiagnosticReports/com.apple.WebKit.GPU-*.ips
 
-          echo "== 10. a start that ended without a normal shutdown after the mount (stale marks): off, no mount"
+          echo "== 11. on while Safari is never closed: off again with the reason, nothing mounted"
+          open -a Safari "file://$PWD/README.md"; sleep 8
+          if sudo env $E CLAW_WK_TEST=1 CLAW_WK_WAIT_SECS=15 bash $G safari-wk on > o.log 2>&1; then cat o.log; fail "on stayed without Safari's check"; fi
+          cat o.log; chk test ! -f $ST/on; chk grep -q "wasn't closed" $ST/off.txt; sleep 5; chk nowk
+          bash $S status | head -2; pkill -x Safari; sleep 5
+
+          echo "== 12. the job stopped between the mount and Safari's check (Claw Update closed): off, Apple's rules back"
+          sudo env $E CLAW_WK_TEST=1 bash $G safari-wk on > o.log 2>&1 &
+          for i in $(seq 1 200); do wkm "$SR" && break; sleep 0.3; done; chk wkm "$SR"
+          sudo pkill -9 -f "claw-safari-wk on"; sleep 2; pkill -x Safari
+          for i in $(seq 1 30); do [ -f $ST/on ] || break; sleep 3; done; cat o.log; cat $ST/off.txt
+          chk test ! -f $ST/on; chk grep -q "didn't finish" $ST/off.txt
+          for i in $(seq 1 30); do wkm "$SR" || break; sleep 3; done; chk nowk
+
+          echo "== 13. a later start after a normal shutdown, with no Safari check on file: off, no mount"
+          echo "on=test" | sudo tee $ST/on >/dev/null; sudo rm -f $ST/stage2.txt
+          printf 'boot=00000000-OTHER\ndate=yesterday\nstate=mounted\nstate=shut-down\n' | sudo tee $ST/boot.txt >/dev/null
+          printf 'boot=00000000-OTHER\npid=1\n' | sudo tee $ST/checking >/dev/null
+          sudo launchctl kickstart -k system/com.claw.safariwk; sleep 8
+          cat $ST/off.txt; chk test ! -f $ST/on; chk grep -q "check" $ST/off.txt; chk nowk
+
+          echo "== 14. a start that ended without a normal shutdown after the mount (stale marks): off, no mount"
+          sudo cp $T/stage2.pass $ST/stage2.txt
           echo "on=test" | sudo tee $ST/on >/dev/null; printf 'boot=00000000-OTHER\ndate=yesterday\nstate=mounting\nstate=mounted\n' | sudo tee $ST/boot.txt >/dev/null
           sudo launchctl kickstart -k system/com.claw.safariwk; sleep 8
           cat $ST/off.txt; chk test ! -f $ST/on; chk grep -q "without a normal shutdown" $ST/off.txt; chk nowk
-          echo "== 11. after a normal shutdown it mounts again; launchd's stop marks shut-down"
+
+          echo "== 15. after a normal shutdown, with Safari's check on file, it mounts again; launchd's stop marks shut-down"
           echo "on=test" | sudo tee $ST/on >/dev/null; printf 'boot=00000000-OTHER\ndate=yesterday\nstate=mounted\nstate=shut-down\n' | sudo tee $ST/boot.txt >/dev/null
           sudo launchctl kickstart -k system/com.claw.safariwk
           for i in $(seq 1 20); do wkm "$SR" && break; sleep 3; done; chk wkm "$SR"; chk test -f $ST/on
           sudo launchctl kill TERM system/com.claw.safariwk; sleep 4; cat $ST/boot.txt; chk sh -c "tail -1 $ST/boot.txt | grep -q state=shut-down"
-          echo "== 12. off: Apple's rules back"
-          sudo bash $S off | tee off.log; chk nowk; chk test ! -f $ST/on
+          sudo bash $S off; chk nowk
+
+          echo "== 16. a failed Safari check with Safari left open (Claw Update closed), then on again while our rules are still mounted"
+          sudo env $E bash $G safari-wk on > f.log 2>&1 &
+          for i in $(seq 1 100); do grep -q FAIL f.log && break; sleep 2; done; cat f.log; chk grep -q FAIL f.log
+          sudo pkill -f "claw-safari-wk on"; sleep 2; chk test ! -f $ST/on; chk wkm "$SR"; chk pgrep -x Safari
+          runq o3.log Safari sudo env $E CLAW_WK_TEST=1 bash $G safari-wk on
+          chk test "$RC" = 0; chk grep -q PASS o3.log; chk test -f $ST/on; chk wkm "$SR"; bash $S status | head -3
+          echo "== 17. off with Safari open: it asks him to quit Safari, then Apple's rules are back"
+          runq off.log Safari sudo bash $S off; chk nowk; chk test ! -f $ST/on
           bash $S status
-          echo "RESULT: locked before the Preview test, unsafe folders and a changed rule file refused, the Preview test failed and passed with the rule in force, Safari's switch mounted after Safari was quit and allowed only our folders, other apps opened, a crash and an unfinished start turned it off, off unmounted"
+          echo "RESULT: locked before the Preview test; unsafe folders and a changed rule file refused; the Preview test failed and passed with the rule in force; Safari's switch mounted after Safari was quit and allowed only our folders; other apps opened; the mount survived a helper update; a crash, Safari never closed, a stopped check, no check on file and an unfinished start each turned it off and left nothing mounted; on again over a live mount passed; off waited for Safari"
       - name: Graphics report lines
         if: always()
         run: sed -n '/Safari graphics (safari-wk/,/system volume (read only)/p' wujie-lnl/graphics-report.command | head -5; sudo cat /usr/local/share/claw/safari/safari-wk.log 2>/dev/null | tail -40

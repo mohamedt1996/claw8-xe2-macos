@@ -18,7 +18,8 @@
 #           com.claw.safariwk daemon (never while Safari or anything using its WebKit runs: he quits Safari), then the
 #           same test page in Safari. Off by itself after a start that didn't finish, a graphics process crash,
 #           a failed check, or a new macOS or driver.
-#   off     the switch off; unmounted now, or as soon as Safari is closed (a restart does it too)
+#   off     the switch off; unmounted now, or as soon as Safari is closed (a restart does it too). Turn it off before
+#           a macOS update (a new macOS turns it off by itself and needs both checks again).
 #   status  read only
 #   daemon  run by launchd (com.claw.safariwk) at every start
 # Tests (GitHub's machine): CLAW_WK_STATE (state folder), CLAW_WK_SAFARI_RES / CLAW_WK_STP_APP (targets),
@@ -55,6 +56,11 @@ res_of() {   # the real path (a mount over a symlinked path would land elsewhere
 }
 app_name() { case $1 in safari) echo Safari;; stp) echo "Safari Technology Preview";; esac; }
 mounted() { local r; r=$(res_of "$1"); [ -n "$r" ] && mount | grep -qF " on $r (" ; }
+# a live mount that is ours: its rule file is exactly the one we built (Apple's text then our rule)
+ours() { local r; r=$(res_of "$1"); mounted "$1" && [ -f "$ST/wk-$1.sbsum" ] && [ "$(shasum -a 256 "$r/$SB" 2>/dev/null | cut -d' ' -f1)" = "$(cat "$ST/wk-$1.sbsum")" ]; }
+alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
+# a job (Preview test, or Safari's first check) that is running now in this start: <mark file>
+job_alive() { [ -f "$1" ] && [ "$(kv "$1" boot)" = "$(boot_id)" ] && alive "$(kv "$1" pid)"; }
 # the app and its WebKit processes (graphics, web content, networking: the XPC services inside this WebKit, which
 # read the rule file when they start). Helpers that only link WebKit and stay running after the app quits (the
 # Preview's SafariSyncService, measured) read no sandbox rules from it and don't hold the mount.
@@ -120,6 +126,7 @@ build_image() {   # <target> -> $IMG
 	done < "$W/a.txt"
 	head -c "$(stat -f %z "$R/$SB")" "$W/Resources/$SB" | cmp -s - "$R/$SB" || die "the copied rule file doesn't start with Apple's"
 	[ "$(tail -1 "$W/Resources/$SB")" = "$RULE" ] || die "the added rule isn't the last line"
+	shasum -a 256 "$W/Resources/$SB" | cut -d' ' -f1 > "$ST/wk-$t.sbsum"
 	IMG=$ST/wk-$t.dmg; rm -f "$IMG"
 	hdiutil create -quiet -srcfolder "$W/Resources" -format UDRO -fs HFS+ -volname "$VOL" "$IMG" || die "could not make the image"
 	chmod 600 "$IMG"; rm -rf "$W"
@@ -261,10 +268,14 @@ stage1() {
 	lib_safe || die "the driver folders aren't safe to allow (above): nothing done"
 	ok "the driver folders are root's alone"
 	mkdir -p "$ST"; chmod 755 "$ST"
+	{ echo "boot=$(boot_id)"; echo "pid=$$"; } > "$ST/testing"
+	# the helper removes this mount once the Preview is closed if this job ends without doing it (Claw Update closed)
+	launchctl kickstart system/com.claw.safariwk >/dev/null 2>&1
 	do_mount stp
 	if run_page stp "$ST/stage1.txt"; then say ""; say "PASS: the Preview drew everything with the Claw's driver. Safari's switch can be turned on now."
 	else say ""; say "FAIL: $(kv "$ST/stage1.txt" why). Safari stays as it is."; fi
 	do_unmount stp wait
+	rm -f "$ST/testing"; launchctl kickstart system/com.claw.safariwk >/dev/null 2>&1
 	[ "$(kv "$ST/stage1.txt" result)" = pass ]
 }
 
@@ -278,21 +289,31 @@ switch_off() {   # <reason>
 	rm -f "$ST/on"; echo "off=$(date '+%Y-%m-%d %H:%M:%S') $*" > "$ST/off.txt"; note "switch off: $*"
 	say "Safari graphics switched off: $*"
 }
+stage2_ok() {   # Safari's own check passed for this macOS build and this driver
+	[ "$(kv "$ST/stage2.txt" result)" = pass ] && [ "$(kv "$ST/stage2.txt" build)" = "$(os_build)" ] && [ "$(kv "$ST/stage2.txt" driver)" = "$(drv_sum)" ]
+}
 stage2_on() {
 	need_root
 	say "== Safari graphics, stage 2: Safari"
 	stage1_ok || die "locked until the Preview test passes for this macOS and driver"
 	lib_safe || die "the driver folders aren't safe to allow (above): nothing done"
-	sb_expected "$(res_of safari)/$SB" || die "Safari's rule file isn't in the form this expects: nothing done"
-	mkdir -p "$ST"; echo "on=$(date '+%Y-%m-%d %H:%M:%S')" > "$ST/on"; rm -f "$ST/off.txt" "$ST/stage2.txt" "$ST/boot.txt"
-	note "switch on"
-	launchctl kickstart -k system/com.claw.safariwk >/dev/null 2>&1 || { [ -n "${CLAW_WK_NODAEMON:-}" ] || die "the Safari graphics helper (com.claw.safariwk) isn't installed: run Claw Setup"; }
-	local i u
-	for i in $(seq 1 60); do mounted safari && break; [ -f "$ST/on" ] || die "switched off again: $(cat "$ST/off.txt" 2>/dev/null)"
+	ours safari || sb_expected "$(res_of safari)/$SB" || die "Safari's rule file isn't in the form this expects: nothing done"
+	mkdir -p "$ST"; rm -f "$ST/off.txt" "$ST/stage2.txt" "$ST/boot.txt"
+	# the first mount is allowed only while this job runs (this start, this process); later starts need stage2.txt
+	{ echo "boot=$(boot_id)"; echo "pid=$$"; } > "$ST/checking"
+	echo "on=$(date '+%Y-%m-%d %H:%M:%S')" > "$ST/on"
+	note "switch on (Safari's check running)"
+	launchctl kickstart -k system/com.claw.safariwk >/dev/null 2>&1 || { [ -n "${CLAW_WK_NODAEMON:-}" ] || { rm -f "$ST/on" "$ST/checking"; die "the Safari graphics helper (com.claw.safariwk) isn't installed: run Claw Setup"; }; }
+	local i u n=$(( ${CLAW_WK_WAIT_SECS:-180} / 3 ))
+	for i in $(seq 1 $n); do ours safari && break; [ -f "$ST/on" ] || { rm -f "$ST/checking"; die "switched off again: $(cat "$ST/off.txt" 2>/dev/null)"; }
 		u=$(users_text safari); [ $((i % 10)) = 1 ] && [ -n "$u" ] && say "Quit Safari now (Safari > Quit) so its rules can be swapped. Open: $u"; sleep 3; done
-	mounted safari || { say "Not mounted yet: it happens as soon as Safari is closed (the switch is on)."; return 0; }
-	if run_page safari "$ST/stage2.txt"; then say ""; say "PASS: Safari draws with the Claw's driver. It stays on after a restart."
-	else switch_off "the Safari check failed: $(kv "$ST/stage2.txt" why)"; say "Quit Safari: Apple's rules come back then."; do_unmount safari wait; return 1; fi
+	if ! ours safari; then
+		local w=$(( n * 3 )); [ $w -ge 60 ] && w="$((w / 60)) minutes" || w="$w seconds"
+		switch_off "Safari wasn't closed within $w, so its check couldn't run"; rm -f "$ST/checking"
+		say "Quit Safari, then turn it on again."; return 1
+	fi
+	if run_page safari "$ST/stage2.txt"; then rm -f "$ST/checking"; say ""; say "PASS: Safari draws with the Claw's driver. It stays on after a restart."
+	else rm -f "$ST/checking"; switch_off "the Safari check failed: $(kv "$ST/stage2.txt" why)"; say "Quit Safari: Apple's rules come back then."; do_unmount safari wait; return 1; fi
 }
 stage2_off() {
 	need_root
@@ -302,9 +323,12 @@ stage2_off() {
 
 # ---- launchd daemon (every start): checks the last start, then mounts after login while Safari is closed
 on_term() { [ -f "$ST/boot.txt" ] && [ "$(kv "$ST/boot.txt" boot)" = "$(boot_id)" ] && echo "state=shut-down" >> "$ST/boot.txt"; sync; exit 0; }
+sleepw() { sleep "$1" & wait $!; }
+set_now() { echo "$1" > "$ST/now"; }   # what Safari uses at this moment: waiting (Apple's rules, Safari open), mounted, off
 daemon() {
 	need_root; mkdir -p "$ST"
-	local b; b=$(boot_id)
+	local b t u s=0 since=$ST/mount-time; b=$(boot_id)
+	trap on_term TERM INT
 	# the last start: a mount that didn't end in a normal shutdown or restart (launchd's TERM writes shut-down) means a
 	# freeze, a crash or a forced power-off with our rules in place: off. "good" (10 minutes without trouble) is only
 	# a note in the report; it doesn't keep the switch on after such an end.
@@ -313,32 +337,52 @@ daemon() {
 		mounting|mounted|good) [ -f "$ST/on" ] && switch_off "the start of $(kv "$ST/boot.txt" date) ended without a normal shutdown after the mount (state $(kv "$ST/boot.txt" state))";;
 		esac
 	fi
-	for t in safari stp; do rm -f "$ST/mounted-$t"; done   # mounts don't outlive a restart
-	[ -f "$ST/on" ] || exit 0
-	trap on_term TERM INT
-	# after login only
-	while :; do u=$(console_user); [ -n "$u" ] && [ "$u" != root ] && [ "$u" != _mbsetupuser ] && break; sleep 5 & wait $!; done
-	stage1_ok >/dev/null || { switch_off "macOS or the graphics driver changed since the Preview test: run it again"; exit 0; }
-	lib_safe >/dev/null || { switch_off "the driver folders are no longer root's alone"; exit 0; }
-	while [ -n "$(users_text safari)" ]; do sleep 10 & wait $!; [ -f "$ST/on" ] || exit 0; done
-	[ -f "$ST/on" ] || exit 0
-	{ echo "boot=$b"; echo "date=$(date '+%Y-%m-%d %H:%M:%S')"; echo "state=mounting"; } > "$ST/boot.txt"; sync
-	if ! (do_mount safari) >> "$LOG" 2>&1; then switch_off "the mount failed (see $LOG)"; echo "state=failed" >> "$ST/boot.txt"; exit 0; fi
-	echo "state=mounted" >> "$ST/boot.txt"; sync
-	local since=$ST/mount-time s=0; : > "$since"
+	for t in safari stp; do mounted "$t" || rm -f "$ST/mounted-$t"; done
 	while :; do
-		sleep 30 & wait $!; s=$((s + 30))
+		# the Preview: a mount left by a test job that ended (Claw Update closed) goes once the Preview is closed
+		if mounted stp && ! job_alive "$ST/testing" && [ -z "$(users_text stp)" ]; then do_unmount stp >> "$LOG" 2>&1; fi
+		if [ ! -f "$ST/on" ]; then
+			set_now off
+			# switched off with our rules still mounted: removed as soon as Safari is closed (never closes it)
+			if mounted safari; then [ -z "$(users_text safari)" ] && do_unmount safari >> "$LOG" 2>&1
+			elif ! mounted stp; then exit 0; fi
+			sleepw 10; continue
+		fi
+		# on: Safari's first check runs (or ran in this start), or it passed for this macOS build and driver
+		if ! stage2_ok; then
+			if job_alive "$ST/checking"; then :
+			else switch_off "Safari's own check $( [ -f "$ST/checking" ] && echo "didn't finish (Claw Update closed or stopped)" || echo "hasn't passed for this macOS and driver")"; rm -f "$ST/checking"; continue; fi
+		fi
+		stage1_ok >/dev/null || { switch_off "macOS or the graphics driver changed since the Preview test: run it again"; continue; }
+		lib_safe >/dev/null || { switch_off "the driver folders are no longer root's alone"; continue; }
+		u=$(console_user); if [ -z "$u" ] || [ "$u" = root ] || [ "$u" = _mbsetupuser ]; then sleepw 5; continue; fi   # after login only
+		if mounted safari && ! ours safari; then   # not ours (or an older build of ours): fresh once Safari is closed
+			[ -z "$(users_text safari)" ] && do_unmount safari >> "$LOG" 2>&1; set_now waiting; sleepw 10; continue
+		fi
+		if ! mounted safari; then
+			if [ -n "$(users_text safari)" ]; then set_now waiting; sleepw 10; continue; fi
+			{ echo "boot=$b"; echo "date=$(date '+%Y-%m-%d %H:%M:%S')"; echo "state=mounting"; } > "$ST/boot.txt"; sync
+			if ! (do_mount safari) >> "$LOG" 2>&1; then switch_off "the mount failed (see $LOG)"; echo "state=failed" >> "$ST/boot.txt"; continue; fi
+			echo "state=mounted" >> "$ST/boot.txt"; sync; : > "$since"; s=0
+		elif [ "$(kv "$ST/boot.txt" boot)" != "$b" ] || [ "$(kv "$ST/boot.txt" state)" = shut-down ]; then
+			# ours, mounted already in this start (the helper was restarted, e.g. by an update): kept
+			{ echo "boot=$b"; echo "date=$(date '+%Y-%m-%d %H:%M:%S')"; echo "state=mounted"; } > "$ST/boot.txt"; sync
+			[ -f "$since" ] || : > "$since"; note "our mount kept after the helper restarted"
+		fi
+		set_now mounted
 		if [ -n "$(gpu_crashes "$since")" ]; then
 			switch_off "Safari's graphics process crashed ($(basename "$(gpu_crashes "$since" | head -1)"))"
-			echo "state=crashed" >> "$ST/boot.txt"; do_unmount safari wait >> "$LOG" 2>&1; exit 0
+			echo "state=crashed" >> "$ST/boot.txt"; continue
 		fi
-		if [ ! -f "$ST/on" ]; then do_unmount safari >> "$LOG" 2>&1 && exit 0; fi
 		[ $s -ge "$GOOD_SECS" ] && [ "$(kv "$ST/boot.txt" state)" = mounted ] && { echo "state=good" >> "$ST/boot.txt"; note "this start counts as finished"; }
+		sleepw 30; s=$((s + 30))
 	done
 }
 
 status() {
-	say "Safari graphics: $( [ -f "$ST/on" ] && echo "on" || echo "off")"
+	local sw=off; [ -f "$ST/on" ] && { sw=on; mounted safari || sw="on, waiting for Safari to be closed (Safari uses Apple's rules until then)"; }
+	say "Safari graphics: $sw"
+	[ -f "$ST/now" ] && say "  helper: $(cat "$ST/now")"
 	[ -f "$ST/off.txt" ] && say "  last off: $(cat "$ST/off.txt")"
 	for t in stp safari; do r=$(res_of "$t"); [ -n "$r" ] && { mounted "$t" && say "  $(app_name "$t"): our rules mounted over $r" || say "  $(app_name "$t"): Apple's rules"; }; done
 	[ -f "$ST/stage1.txt" ] && say "  Preview test: $(tr '\n' ' ' < "$ST/stage1.txt")" || say "  Preview test: not run"

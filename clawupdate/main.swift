@@ -209,6 +209,8 @@ func wkKV(_ file: String) -> [String: String] {
     return d
 }
 func wkOn() -> Bool { FileManager.default.fileExists(atPath: wkState + "/on") }
+/// our rules are mounted over Safari's now (else Safari still uses Apple's, e.g. it reopened by itself at login)
+func wkMounted() -> Bool { FileManager.default.fileExists(atPath: wkState + "/mounted-safari") }
 func previewInstalled() -> Bool { FileManager.default.fileExists(atPath: "/Applications/Safari Technology Preview.app") }
 func wkStage1Passed() -> Bool {
     let d = wkKV("stage1.txt")
@@ -611,7 +613,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let wc: String? = wccWanted ?? wifiCountryRunning()
         wccBtn.title = (wc.map { !$0.isEmpty } ?? false) ? "Wi-Fi country (for AirDrop): \(wc!), tap to turn off" : "Wi-Fi country (for AirDrop): off, tap to turn on"
         wccBtn.isEnabled = !busy && clawmacPresent()
-        safariBtn.title = wkOn() ? "Safari graphics (test): on, tap to turn off"
+        safariBtn.title = wkOn() ? (wkMounted() ? "Safari graphics (test): on, tap to turn off" : "Safari graphics (test): on, waiting for Safari to be closed")
             : wkStage1Passed() ? "Safari graphics (test): off, Preview test passed" : "Safari graphics (test): off, tap for the Preview test"
         safariBtn.isEnabled = !busy && clawmacPresent()
         let sd = sdWanted ?? sdcardRunning()
@@ -809,7 +811,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let a = NSAlert()
         if wkOn() {
             a.messageText = "Turn Safari graphics off?"
-            a.informativeText = "Safari gets Apple's own rules back as soon as it is closed (or at the next restart). Nothing else changes."
+            a.informativeText = (wkMounted() ? "" : "Right now Safari still uses Apple's own rules: the change happens when Safari is closed.\n\n") + "Safari gets Apple's own rules back as soon as it is closed (or at the next restart). Nothing else changes. Turn this off before a macOS update."
             a.addButton(withTitle: "Turn off"); a.addButton(withTitle: "Cancel")
             guard a.runModal() == .alertFirstButtonReturn else { return }
             safariJob("off", "Turning Safari graphics off…", "Safari graphics is off.", "See the lines below.")
@@ -824,7 +826,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let passed = wkStage1Passed()
         a.messageText = passed ? "Safari graphics (test)" : "Run the Safari graphics test?"
-        a.informativeText = (passed ? "The Preview test passed for this macOS and driver.\n\nTurn on for Safari: after each login, while Safari is closed, Safari gets a copy of its own rules with one added rule that lets it load the Claw's Metal driver, and nothing else. macOS itself isn't changed; a restart or Turn off gives Apple's rules back. It turns itself off after a start that doesn't finish, a crash of Safari's graphics part, or a macOS or driver update. Quit Safari first: a test page then opens in it.\n\n" : "")
+        a.informativeText = (passed ? "The Preview test passed for this macOS and driver.\n\nTurn on for Safari: after each login, while Safari is closed, Safari gets a copy of its own rules with one added rule that lets it load the Claw's Metal driver, and nothing else. macOS itself isn't changed; a restart or Turn off gives Apple's rules back. It turns itself off after a start that doesn't finish, a crash of Safari's graphics part, or a macOS or driver update; turn it off yourself before a macOS update. Quit Safari first: a test page then opens in it.\n\n" : "")
             + "The test: Safari Technology Preview opens a test page (a drawing, WebGL and a video) with the added rule. It passes when the Claw's driver draws all three without a crash. Quit the Preview first; quit it again when the test asks, and it gets Apple's rules back."
         if passed { a.addButton(withTitle: "Turn on for Safari") }
         a.addButton(withTitle: passed ? "Run the test again" : "Run the test"); a.addButton(withTitle: "Cancel")
