@@ -18,6 +18,7 @@ them at the commits pinned in [`UPSTREAM`](UPSTREAM) on your PC and builds the E
 | MADT | AMI x2APIC-only MADT replaced by `APIC-Type0.aml` | **rebuilt from the Claw's MADT** (`claw_acpi.py`); the H3C MegaBook (Insyde) has the same 216-byte x2APIC table, so this is Lunar Lake firmware, not one vendor |
 | Processors | PR08-PR47 hidden by renames keyed to its DSDT | **renames generated from the Claw's DSDT** for every processor the MADT doesn't enable |
 | VT-d | DMAR dropped, `DisableIoMapper` | kept |
+| Battery figures | `SMCBatteryManager` 1.3.9 built from source with `smcbattery-claw.patch` | the Claw's design capacity and full charge as its firmware gives them (no swap when the battery holds more than its rating). The firmware gives macOS no cycle count, so **a cycle count of 0 means "not known"**, not a new battery |
 | EC / lid / battery | `SSDT-HECR2`, `-LIDW6`, `-ECW4` + 8 H_EC/LID0/BAT0 renames | **dropped** (Wujie EC). `SSDT-EC-USBX` becomes `SSDT-USBX` when the Claw already has an `EC` device |
 | AWAC, SBUS/MCHC, GPI0 | loaded | loaded only if the Claw's DSDT has `STAS`, `SBUS` (no `MCHC`), the same GPI0 `_STA` |
 | Graphics | IntelXe (EFI) + IntelXeFB BL3 / NMXAccel / NMXAGDC (`/Library`) | IntelXe kept (identical binary in the H3C EFI); `/Library` part from the **H3C MegaBook** build: rotation support, no Wujie backlight patch (BL3 forces a 16-bit right-aligned AUX level that the Wujie notes may misbehave on other panels) |

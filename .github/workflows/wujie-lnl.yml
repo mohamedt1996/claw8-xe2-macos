@@ -724,6 +724,22 @@ jobs:
           chk test "$(sed -n 's/^accel=//p' "$M" | tail -1)" = "$acc0"
           b=$(ls -d "$D"/efi-backups/*/ | tail -1); chk diff -r "$T/before/EFI" "$b/EFI"
           chk grep -q '<integer>55</integer>' "$D/EFI/OC/Kexts/IntelBluetoothFirmware.kext/Contents/Info.plist"
+          # the update puts the from-source AppleALC and SMCBatteryManager in place of the Wujie builds, and the load
+          # order stays: Lilu, then VirtualSMC before SMCBatteryManager, AppleALC before SimpleHDA
+          for k in AppleALC SMCBatteryManager; do
+            chk cmp "$P/x/$k.kext/Contents/MacOS/$k" "$D/EFI/OC/Kexts/$k.kext/Contents/MacOS/$k"
+            if cmp -s "$T/before/EFI/OC/Kexts/$k.kext/Contents/MacOS/$k" "$D/EFI/OC/Kexts/$k.kext/Contents/MacOS/$k"; then echo "::error::$k not replaced"; exit 1; fi
+          done
+          chk grep -q 'kept as reported' <(strings -a "$D/EFI/OC/Kexts/SMCBatteryManager.kext/Contents/MacOS/SMCBatteryManager")
+          chk grep -q 'waking to D0 before start' <(strings -a "$D/EFI/OC/Kexts/AppleALC.kext/Contents/MacOS/AppleALC")
+          python3 - "$D/EFI/OC/config.plist" <<'PY'
+          import plistlib, sys
+          add = [e["BundlePath"] for e in plistlib.load(open(sys.argv[1], "rb"))["Kernel"]["Add"] if e["Enabled"]]
+          print("Kernel > Add (enabled):", ", ".join(add))
+          i = {b: add.index(b) for b in ("Lilu.kext", "VirtualSMC.kext", "SMCBatteryManager.kext", "AppleALC.kext", "SimpleHDA.kext")}
+          assert i["Lilu.kext"] < i["VirtualSMC.kext"] < i["SMCBatteryManager.kext"], i
+          assert i["Lilu.kext"] < i["AppleALC.kext"] < i["SimpleHDA.kext"], i
+          PY
           chk test -f "$D/Claw Update.command"; chk test -f "$D/Claw Update undo.command"; chk test "$(cat "$D/claw-build.txt")" = "${GITHUB_SHA::7}"
           echo | "$A" --cli-check "$F" | grep -q "installed: ${GITHUB_SHA::7}  latest: ${GITHUB_SHA::7}  needs Windows: no"
           chk cmp "$D/claw-gfx/claw-wujie-gfx.sh" wujie-lnl/claw-wujie-gfx.sh
