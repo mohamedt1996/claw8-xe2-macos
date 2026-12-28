@@ -55,13 +55,14 @@ res_of() {   # the real path (a mount over a symlinked path would land elsewhere
 }
 app_name() { case $1 in safari) echo Safari;; stp) echo "Safari Technology Preview";; esac; }
 mounted() { local r; r=$(res_of "$1"); [ -n "$r" ] && mount | grep -qF " on $r (" ; }
-# the app or anything that runs from or has loaded this WebKit (its XPC services, other apps' processes)
+# the app and its WebKit processes (graphics, web content, networking: the XPC services inside this WebKit, which
+# read the rule file when they start). Helpers that only link WebKit and stay running after the app quits (the
+# Preview's SafariSyncService, measured) read no sandbox rules from it and don't hold the mount.
 users_of() {
 	local f r p; f=$(fw_of "$1"); r=$(cd "$f" 2>/dev/null && pwd -P)
 	{ pgrep -x "$(app_name "$1")"
-	  [ -n "$r" ] && pgrep -f "$r/"
-	  [ -n "$f" ] && pgrep -f "$f/"
-	  [ -n "$r" ] && [ -f "$r/Versions/A/WebKit" ] && lsof -t "$r/Versions/A/WebKit" 2>/dev/null
+	  [ -n "$r" ] && pgrep -f "$r/Versions/A/XPCServices/"
+	  [ -n "$f" ] && pgrep -f "$f/Versions/A/XPCServices/"
 	} | sort -u | while read -r p; do [ -n "$p" ] && [ "$p" != $$ ] && echo "$p"; done
 }
 users_text() { local p; for p in $(users_of "$1"); do ps -o comm= -p "$p" 2>/dev/null; done | sed 's|.*/||' | sort -u | tr '\n' ',' | sed 's/,$//'; }
@@ -183,12 +184,13 @@ try { var gl = document.getElementById('g').getContext('webgl');
     var sh = function (t, s) { var o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return o; };
     var p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'));
     gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision mediump float;void main(){gl_FragColor=vec4(0.,1.,0.,1.);}'));
-    gl.linkProgram(p); gl.useProgram(p); var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bindAttribLocation(p, 0, 'a'); gl.linkProgram(p); gl.useProgram(p); var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.clearColor(0, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
     var px = new Uint8Array(4); gl.readPixels(32, 32, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    r.webgl = (px[1] > 200 && px[0] < 40 && px[2] < 40) ? 'ok' : 'bad'; } } catch (e) { r.webgl = 'error'; }
+    r.webgl = (px[1] > 200 && px[0] < 40 && px[2] < 40) ? 'ok' : 'bad:' + px.join('.');
+    var dbg = gl.getExtension('WEBGL_debug_renderer_info'); r.renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); } } catch (e) { r.webgl = 'error'; }
 function send() { document.getElementById('s').textContent = JSON.stringify(r);
   var q = Object.keys(r).map(function (k) { return k + '=' + encodeURIComponent(r[k]); }).join('&');
   new Image().src = 'http://127.0.0.1:PORT/claw-result?' + q; }
@@ -240,6 +242,7 @@ run_page() {   # <target> <result file>
 	{
 		echo "result=$res"; echo "why=${why# }"; echo "date=$(date '+%Y-%m-%d %H:%M:%S')"; echo "target=$t"
 		echo "build=$(os_build)"; echo "driver=$(drv_sum)"; echo "canvas=$canvas"; echo "webgl=$webgl"; echo "video=$video"; echo "driver_loaded=$drv"
+		echo "renderer=$(echo "$q" | tr '&' '\n' | sed -n 's/^renderer=//p')"
 		[ "$t" = stp ] && echo "preview=$(plutil -extract CFBundleShortVersionString raw "$STP/Contents/Info.plist" 2>/dev/null) ($(plutil -extract CFBundleVersion raw "$STP/Contents/Info.plist" 2>/dev/null))"
 		echo "webkit=$(plutil -extract CFBundleVersion raw "$(res_of "$t")/Info.plist" 2>/dev/null)"
 	} > "$out.tmp" && mv -f "$out.tmp" "$out"
