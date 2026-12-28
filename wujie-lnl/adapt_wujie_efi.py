@@ -797,13 +797,13 @@ def update_drive(a):
             if ln.startswith("extra="):
                 cr = "\r" if ln.endswith("\r") else ""
                 w = ln[6:].rstrip("\r").split()
+                body = ln[6:].rstrip("\r")
                 if "-itlawdl" in w and not any(x.startswith("alcdelay=") for x in w):
-                    w.append(f"alcdelay={ALC_DELAY}")
+                    lines[i] = "extra=" + body + f" alcdelay={ALC_DELAY}" + cr   # appended, the rest as it was
                     notes.append(f"AirDrop on: the sound chip's driver starts {ALC_DELAY} ms later (alcdelay)")
                 elif "-itlawdl" not in w and f"alcdelay={ALC_DELAY}" in w:
-                    w = [x for x in w if x != f"alcdelay={ALC_DELAY}"]
+                    lines[i] = "extra=" + " ".join(x for x in w if x != f"alcdelay={ALC_DELAY}") + cr
                     notes.append("AirDrop off: the sound chip's later start taken out")
-                lines[i] = "extra=" + " ".join(w) + cr
             if ln.startswith("accel=") and "-intelxefb_pipeb" in ln.split():
                 lines[i] = "accel=" + " ".join(x for x in ln[6:].split() if x != "-intelxefb_pipeb")
                 notes.append("accel mode: without the second framebuffer (-intelxefb_pipeb)")

@@ -793,7 +793,8 @@ airdrop() {   # on|off|status
 	# the extra line edited in place, line ending kept (a Windows-made drive has CRLF), so off gives back the same file
 	local f="$MNT/EFI/$OCN/ClawModes.txt"
 	grep -q '^extra=' "$f" || printf 'extra=\n' >> "$f"
-	perl -pi -e 's/ (-itlawdl(coex)?|alcdelay='$ALC_DELAY')(?=[ \r\n]|$)//g if /^extra=/' "$f"
+	# our words out, wherever they stand (also right after "extra=", as a Windows-made or an updated line can have them)
+	perl -pi -e 's/(?<=[= ])(-itlawdl(coex)?|alcdelay='$ALC_DELAY')(?=[ \r\n]|$) ?//g if /^extra=/; s/ (?=[\r\n]|$)// if /^extra=/' "$f"
 	[ $want = on ] && perl -pi -e 's/^(extra=[^\r\n]*)/$1 -itlawdl/' "$f"
 	[ $want = on ] && ! grep -Eq '^extra=(.* )?alcdelay=' "$f" && perl -pi -e 's/^(extra=[^\r\n]*)/$1 alcdelay='$ALC_DELAY'/' "$f"
 	set_mode "$m" >/dev/null
