@@ -9,7 +9,11 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: macOS and protection
         run: |
@@ -49,7 +53,7 @@ jobs:
           clang -o t t.c && ./t
       - name: Safari's GPU process switches and Metal's bundle lookup (strings in the shared cache)
         run: |
-          c=$(ls /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_x86_64h* /System/Library/dyld/dyld_shared_cache_x86_64h* 2>/dev/null | head -40)
+          c=$(ls /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_* /System/Library/dyld/dyld_shared_cache_* 2>/dev/null | grep -v -E '\.(map|atlas|symbols)$' | head -60)
           echo "caches: $(echo $c | wc -w)"
           LC_ALL=C grep -a -o -h -E 'UseGPUProcessFor[A-Za-z]*|GPUProcessFor[A-Za-z]*Enabled|useGPUProcessFor[A-Za-z]*' $c 2>/dev/null | sort | uniq -c | sort -rn | head -40
           echo "-- GPU bundle paths"
