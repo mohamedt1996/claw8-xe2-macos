@@ -685,11 +685,13 @@ jobs:
         timeout-minutes: 25   # under the job's 30, so the log below is still saved when this step stalls
         run: |
           set -euo pipefail
-          # a copy of everything this step prints, each command traced, and what runs after 18 minutes (a stall
-          # on Dec 28 left no log): saved by the next step even when this one times out
-          exec > >(tee -a "$RUNNER_TEMP/mac-update-step.log") 2>&1
-          export PS4='+ $(date +%H:%M:%S) '; set -x
-          ( sleep 1080; { echo "== still running after 18 minutes: processes"; ps axww -o pid,ppid,etime,command; } >> "$RUNNER_TEMP/mac-update-stall.txt" 2>&1 ) < /dev/null > /dev/null 2>&1 &
+          # /bin/bash here is 3.2: no xtrace or output redirection (with them the trial checks failed on Dec 28 and the
+          # end of the output was lost). Instead the failing command is named, the line running now is kept in a file,
+          # and after 18 minutes that line and the processes are saved (a stall on Dec 28 left no log); the next step
+          # keeps the file even when this one times out
+          L=$RUNNER_TEMP/mac-update-line; trap 'echo "$LINENO" > "$L"' DEBUG
+          trap 'rc=$?; echo "::error::failed (exit $rc) at line $LINENO of this step: $BASH_COMMAND"' ERR
+          ( sleep 1080; { echo "== still running after 18 minutes, at line $(cat "$L" 2>/dev/null) of the step: processes"; ps axww -o pid,ppid,etime,command; } >> "$RUNNER_TEMP/mac-update-stall.txt" 2>&1 ) < /dev/null > /dev/null 2>&1 &
           wd=$!; trap 'kill $wd 2>/dev/null || true' EXIT   # the watchdog holds no output pipe, and goes when the step ends
           T=$RUNNER_TEMP; (cd "$T/mu" && ditto -x -k ClawMac-update.zip .); P=$T/mu/ClawMac-update
           ls "$T/ut"; D=$T/drive; ditto "$T/ut/old-pristine" "$D"
@@ -960,7 +962,6 @@ jobs:
         with:
           name: mac-update-log
           path: |
-            ${{ runner.temp }}/mac-update-step.log
             ${{ runner.temp }}/mac-update-stall.txt
           if-no-files-found: ignore
           retention-days: 14
