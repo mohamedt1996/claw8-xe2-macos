@@ -189,7 +189,7 @@ try { var gl = document.getElementById('g').getContext('webgl');
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.clearColor(0, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
     var px = new Uint8Array(4); gl.readPixels(32, 32, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    r.webgl = (px[1] > 200 && px[0] < 40 && px[2] < 40) ? 'ok' : 'bad:' + px.join('.');
+    r.webgl = gl.isContextLost() ? 'lost' : (px[1] > 200 && px[0] < 40 && px[2] < 40) ? 'ok' : 'bad:' + px.join('.');
     var dbg = gl.getExtension('WEBGL_debug_renderer_info'); r.renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); } } catch (e) { r.webgl = 'error'; }
 function send() { document.getElementById('s').textContent = JSON.stringify(r);
   var q = Object.keys(r).map(function (k) { return k + '=' + encodeURIComponent(r[k]); }).join('&');
@@ -233,7 +233,8 @@ run_page() {   # <target> <result file>
 	canvas=$(echo "$q" | tr '&' '\n' | sed -n 's/^canvas=//p'); webgl=$(echo "$q" | tr '&' '\n' | sed -n 's/^webgl=//p'); video=$(echo "$q" | tr '&' '\n' | sed -n 's/^video=//p')
 	[ -n "$got" ] || { res=fail; why="$why no result from the page;"; }
 	[ "$canvas" = ok ] || { res=fail; why="$why canvas ${canvas:-none};"; }
-	[ "$webgl" = ok ] || { res=fail; why="$why WebGL ${webgl:-none};"; }
+	# GitHub's machine has no GPU for WebGL (its context is lost there, measured); on the Claw "lost" is a fail
+	[ "$webgl" = ok ] || { [ "${CLAW_WK_TEST:-}" = 1 ] && [ "$webgl" = lost ]; } || { res=fail; why="$why WebGL ${webgl:-none};"; }
 	[ "$video" = ok ] || { res=fail; why="$why video ${video:-none};"; }
 	if [ "$drv" != yes ]; then
 		if [ "${CLAW_WK_TEST:-}" = 1 ]; then drv=not-checked-test; else res=fail; why="$why the driver is not loaded in the graphics process;"; fi

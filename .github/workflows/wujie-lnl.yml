@@ -1126,6 +1126,9 @@ jobs:
           done
           A="/Applications/Safari Technology Preview.app"; chk test -d "$A"
           R=$(cd "$A/Contents/Frameworks/WebKit.framework/Versions/A/Resources" && pwd -P)
+          SR=$(cd /System/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/Resources && pwd -P)
+          wkm() { mount | grep -qF " on $1 ("; }   # mounted over that Resources folder (mount doesn't show the volume name)
+          nowk() { ! wkm "$R" && ! wkm "$SR"; }
           sumres() { (cd "$1" && find . -type f -exec shasum {} + | sort | shasum | cut -c1-16); }
           r0=$(sumres "$R"); echo "Preview Resources $r0"
           for f in "$R/com.apple.WebKit.GPUProcess.sb" /System/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb; do echo "$f: $(grep -m1 -E '^\(version' "$f") $(grep -c 'deny default' "$f") deny-default"; done
@@ -1138,20 +1141,20 @@ jobs:
           echo "== 2. a driver folder writable by others: refused, nothing mounted"
           sudo chmod g+w $D
           if sudo env $E bash $S test > o.log 2>&1; then cat o.log; fail "test with a group-writable driver"; fi; cat o.log; chk grep -q "not root's alone" o.log
-          chk sh -c "! mount | grep -q ClawWK"; sudo chmod g-w $D
+          chk nowk; sudo chmod g-w $D
 
           echo "== 3. the Preview test fails here (the stand-in driver is never loaded): Apple's rules back after he quits the Preview"
           runq t1.log "Safari Technology Preview" sudo env $E bash $S test
           chk test "$RC" = 1; chk grep -q "FAIL" t1.log; chk grep -q '^result=fail' $ST/stage1.txt; chk grep -q 'driver is not loaded' $ST/stage1.txt
           cat $ST/stage1.txt
-          chk sh -c "! mount | grep -q ClawWK"; chk test "$(sumres "$R")" = "$r0"
+          chk nowk; chk test "$(sumres "$R")" = "$r0"
 
           echo "== 4. the Preview test passes (CLAW_WK_TEST: no Arc GPU here), and the rule was in force in the Preview"
-          ( for i in $(seq 1 60); do mount | grep -q ClawWK && pgrep -f "Safari Technology Preview.app/Contents/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU" >/dev/null && { sleep 6; gpu_check stp > g1.txt; break; }; sleep 2; done ) &
+          ( for i in $(seq 1 60); do wkm "$R" && pgrep -f "Safari Technology Preview.app/Contents/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU" >/dev/null && { sleep 6; gpu_check stp > g1.txt; break; }; sleep 2; done ) &
           runq t2.log "Safari Technology Preview" sudo env $E CLAW_WK_TEST=1 bash $S test; wait
           cat g1.txt; chk test "$RC" = 0; chk grep -q '^result=pass' $ST/stage1.txt; cat $ST/stage1.txt
           chk grep -q "ALLOWED $D" g1.txt; chk grep -q "ALLOWED $L/nvmtl/libvulkan_intel.dylib" g1.txt; chk grep -q "denied $L/Other.bundle" g1.txt
-          chk sh -c "! mount | grep -q ClawWK"; chk test "$(sumres "$R")" = "$r0"
+          chk nowk; chk test "$(sumres "$R")" = "$r0"
           cp $ST/stage1.txt $T/stage1.pass
 
           echo "== 5. Apple's rule file in another form: nothing done"
@@ -1172,8 +1175,7 @@ jobs:
           runq o2.log Safari sudo env $E CLAW_WK_TEST=1 bash $G safari-wk on
           chk test "$RC" = 0; chk grep -q "PASS" o2.log; cat $ST/stage2.txt; chk test -f $ST/on
           chk launchctl print system/com.claw.safariwk > /dev/null
-          SR=$(cd /System/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/Resources && pwd -P)
-          mount | grep ClawWK; chk sh -c "mount | grep -qF ' on $SR ('"; cat $ST/boot.txt; chk grep -q '^state=mounted' $ST/boot.txt
+          mount | grep WebKit; chk wkm "$SR"; cat $ST/boot.txt; chk grep -q '^state=mounted' $ST/boot.txt
           open -a Safari "file://$PWD/README.md"; sleep 10; gpu_check safari | tee g2.txt
           chk grep -q "ALLOWED $D" g2.txt; chk grep -q "denied $L/Other.bundle" g2.txt
 
@@ -1188,20 +1190,20 @@ jobs:
           echo "== 9. a crash of Safari's graphics process: the switch turns itself off, Apple's rules back when Safari is closed"
           mkdir -p ~/Library/Logs/DiagnosticReports; touch ~/Library/Logs/DiagnosticReports/com.apple.WebKit.GPU-2026-12-28-000000.ips
           for i in $(seq 1 30); do [ -f $ST/on ] || break; sleep 3; done; cat $ST/off.txt; chk test ! -f $ST/on; chk grep -q crashed $ST/off.txt
-          for i in $(seq 1 40); do mount | grep -q ClawWK || break; sleep 3; done; chk sh -c "! mount | grep -q ClawWK"
+          for i in $(seq 1 40); do wkm "$SR" || break; sleep 3; done; chk nowk
           rm -f ~/Library/Logs/DiagnosticReports/com.apple.WebKit.GPU-*.ips
 
           echo "== 10. a start that ended without a normal shutdown after the mount (stale marks): off, no mount"
           echo "on=test" | sudo tee $ST/on >/dev/null; printf 'boot=00000000-OTHER\ndate=yesterday\nstate=mounting\nstate=mounted\n' | sudo tee $ST/boot.txt >/dev/null
           sudo launchctl kickstart -k system/com.claw.safariwk; sleep 8
-          cat $ST/off.txt; chk test ! -f $ST/on; chk grep -q "without a normal shutdown" $ST/off.txt; chk sh -c "! mount | grep -q ClawWK"
+          cat $ST/off.txt; chk test ! -f $ST/on; chk grep -q "without a normal shutdown" $ST/off.txt; chk nowk
           echo "== 11. after a normal shutdown it mounts again; launchd's stop marks shut-down"
           echo "on=test" | sudo tee $ST/on >/dev/null; printf 'boot=00000000-OTHER\ndate=yesterday\nstate=mounted\nstate=shut-down\n' | sudo tee $ST/boot.txt >/dev/null
           sudo launchctl kickstart -k system/com.claw.safariwk
-          for i in $(seq 1 20); do mount | grep -q ClawWK && break; sleep 3; done; chk sh -c "mount | grep -q ClawWK"; chk test -f $ST/on
+          for i in $(seq 1 20); do wkm "$SR" && break; sleep 3; done; chk wkm "$SR"; chk test -f $ST/on
           sudo launchctl kill TERM system/com.claw.safariwk; sleep 4; cat $ST/boot.txt; chk sh -c "tail -1 $ST/boot.txt | grep -q state=shut-down"
           echo "== 12. off: Apple's rules back"
-          sudo bash $S off | tee off.log; chk sh -c "! mount | grep -q ClawWK"; chk test ! -f $ST/on
+          sudo bash $S off | tee off.log; chk nowk; chk test ! -f $ST/on
           bash $S status
           echo "RESULT: locked before the Preview test, unsafe folders and a changed rule file refused, the Preview test failed and passed with the rule in force, Safari's switch mounted after Safari was quit and allowed only our folders, other apps opened, a crash and an unfinished start turned it off, off unmounted"
       - name: Graphics report lines
@@ -1243,7 +1245,7 @@ jobs:
           sudo env CLAW_CLAWMAC="$D" bash "$D/claw-gfx/claw-wujie-gfx.sh" tools | tee $T/t.log
           chk grep -q 'Safari graphics helper' $T/t.log; chk sudo launchctl print system/com.claw.safariwk > /dev/null
           chk cmp /usr/local/libexec/claw-safari-wk wujie-lnl/safari-wk.sh; chk test ! -f /usr/local/share/claw/safari/on
-          sleep 5; chk sh -c "! mount | grep -q ClawWK"
+          sleep 5; chk sh -c "! mount | grep -q WebKit.framework"
           bash "$D/claw-gfx/claw-wujie-gfx.sh" safari-wk status
           echo "RESULT: $pub -> $(cat "$D/claw-build.txt"): safari-wk.sh on the drive, its helper installed, Safari graphics off, nothing mounted"
   publish:
