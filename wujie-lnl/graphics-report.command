@@ -39,7 +39,10 @@ tmo() { s=$1; shift; "$@" & p=$!; ( sleep "$s"; kill $p 2>/dev/null ) & k=$!; wa
   if [ "$(id -u)" = 0 ]; then nvram "$NV=boot-${BS:-unknown}-written-$(date +%s)" && echo "  written: $(nvram "$NV" | awk '{print $2}')"; else echo "  (not written: run by the report job as root)"; fi
   echo "== video: what VideoToolbox offers here, and unprotected test streams (H.264, HEVC SDR, HEVC HDR10, a variant switch)"
   VT=""; for c in "${CLAW_CLAWMAC:-}" /Volumes/CLAWMAC; do [ -n "$c" ] && [ -x "$c/claw-gfx/clawvt" ] && [ -d "$c/claw-gfx/vt-streams" ] && { VT=$c/claw-gfx; break; }; done
-  if [ -n "$VT" ]; then tmo 150 "$VT/clawvt" "$VT/vt-streams" 2>&1 | head -120; else echo "  (clawvt or its streams not on CLAWMAC)"; fi
+  if [ -n "$VT" ]; then tmo 200 "$VT/clawvt" "$VT/vt-streams" --apple 2>&1 | head -150
+    echo "== the playback stack's own lines while clawvt played (errors, and what it said about HEVC, codecs and variants)"
+    log show --style compact --last 5m --predicate 'process == "clawvt" AND (messageType IN {16, 17} OR eventMessage CONTAINS[c] "hevc" OR eventMessage CONTAINS[c] "hvc1" OR eventMessage CONTAINS[c] "variant" OR eventMessage CONTAINS[c] "codec" OR eventMessage CONTAINS "16170")' 2>/dev/null | cut -c1-260 | tail -80
+  else echo "  (clawvt or its streams not on CLAWMAC)"; fi
   echo "== our video decoders: test switch (Claw Update, TV test) and where they registered"
   ls /Users/*/Library/LaunchAgents/com.claw.tvtest.plist >/dev/null 2>&1 && echo "  TV test: on (our decoders kept out for that user)" || echo "  TV test: off"
   log show --last 6h --style compact --predicate 'eventMessage CONTAINS "intelxedec:"' 2>/dev/null | grep -v WebKit | tail -20

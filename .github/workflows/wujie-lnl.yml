@@ -348,7 +348,8 @@ jobs:
           # the graphics trial ships only from wujie-lnl-next until it has been read and approved; normal builds leave it out
           if [ "$GITHUB_REF_NAME" != wujie-lnl ]; then cp clawtrial-out/ClawTrial.efi out/x/ClawTrial.efi; fi
           make -C tools/clawvt; cp tools/clawvt/build/clawvt out/x/clawvt; cp -R vt-streams out/x/vt-streams
-          tools/clawvt/build/clawvt out/x/vt-streams | tee clawvt-runner.txt || echo "::warning::clawvt on the build machine ended with $?"
+          tools/clawvt/build/clawvt out/x/vt-streams --apple | tee clawvt-runner.txt || echo "::warning::clawvt on the build machine ended with $?"
+          log show --style compact --last 5m --predicate 'process == "clawvt" AND (messageType IN {16, 17} OR eventMessage CONTAINS[c] "hevc" OR eventMessage CONTAINS[c] "hvc1" OR eventMessage CONTAINS[c] "variant" OR eventMessage CONTAINS[c] "codec" OR eventMessage CONTAINS "16170")' 2>/dev/null | cut -c1-260 | tail -80 || true
           cp -R eric/build/products/Release/Tahoe/AirportItlwm.kext clawpad/build/ClawPad.kext clawpad/build/clawpad \
             clawkeyboard/build/ClawKeyboard.app clawupdate/build/ClawUpdate.app clawpad/build/clawbright clawpad/build/clawpower out/x/
           if [ -d ibt-patched/IntelBluetoothFirmware.kext ]; then

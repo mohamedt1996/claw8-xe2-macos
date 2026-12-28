@@ -4,7 +4,8 @@
 // 3. each test file decoded straight through a VTDecompressionSession (default choice, then software only);
 // 4. each HLS test stream played through AVPlayer from a local HTTP server, as the TV app plays HLS, counting the
 //    frames it shows; the multi-variant stream switches from its H.264 variant to its HEVC one halfway.
-// Usage: clawvt <folder with the test streams>      (made by make-streams.sh; nothing here is protected content)
+// 5. with --apple, Apple's public HEVC example stream beside ours (a reference: is it our streams or the playback stack?).
+// Usage: clawvt <folder with the test streams> [--apple]   (made by make-streams.sh; nothing here is protected content)
 import AppKit
 import AVFoundation
 import CoreMedia
@@ -141,7 +142,9 @@ _ = ready.wait(timeout: .now() + 5)
 let port = listener.port?.rawValue ?? 0
 
 func play(_ name: String, seconds: Double, switchAt: Double?) {
-    let url = URL(string: "http://127.0.0.1:\(port)/\(name)")!
+    playURL(URL(string: "http://127.0.0.1:\(port)/\(name)")!, name, seconds: seconds, switchAt: switchAt)
+}
+func playURL(_ url: URL, _ name: String, seconds: Double, switchAt: Double?) {
     let item = AVPlayerItem(url: url)
     let out = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
     item.add(out)
@@ -179,3 +182,31 @@ if FileManager.default.fileExists(atPath: dir.appendingPathComponent("master.m3u
     play("master.m3u8", seconds: 12, switchAt: 5)
 }
 listener.cancel()
+
+// 5. Apple's own HEVC example stream (public and unprotected, from Apple's HLS examples page): with --apple. If it plays
+// here while ours fail, our streams are at fault; if its HEVC variants fail too (or are never picked), this Mac's
+// playback stack won't play HEVC over HLS, whatever the files hold. The runner, which has no hardware decoder, runs it too.
+if CommandLine.arguments.contains("--apple") {
+    let master = URL(string: "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_adv_example_hevc/master.m3u8")!
+    print("== Apple's example HEVC stream (bipbop_adv_example_hevc)")
+    if let data = try? Data(contentsOf: master), let text = String(data: data, encoding: .utf8) {
+        let lines = text.components(separatedBy: .newlines)
+        var hevc: URL?, avc: URL?, shown = 0
+        for (i, l) in lines.enumerated() where l.hasPrefix("#EXT-X-STREAM-INF:") && i + 1 < lines.count {
+            let attr = { (k: String) -> String in
+                guard let r = l.range(of: k + "=") else { return "" }
+                let rest = l[r.upperBound...]
+                if rest.hasPrefix("\"") { return String(rest.dropFirst().prefix { $0 != "\"" }) }
+                return String(rest.prefix { $0 != "," })
+            }
+            let codecs = attr("CODECS"), u = URL(string: lines[i + 1].trimmingCharacters(in: .whitespaces), relativeTo: master)
+            if shown < 12 { print("  variant \(attr("BANDWIDTH")) bit/s \(attr("RESOLUTION")) \(codecs) \(attr("VIDEO-RANGE"))"); shown += 1 }
+            if hevc == nil, codecs.contains("hvc1") || codecs.contains("hev1"), attr("VIDEO-RANGE") != "PQ" { hevc = u }
+            if avc == nil, codecs.contains("avc1") { avc = u }
+        }
+        playURL(master, "Apple master.m3u8 (it picks)", seconds: 12, switchAt: nil)
+        if let h = hevc { playURL(h, "Apple HEVC SDR variant alone (\(h.lastPathComponent))", seconds: 8, switchAt: nil) }
+        else { print("  (no HEVC SDR variant listed)") }
+        if let a = avc { playURL(a, "Apple H.264 variant alone", seconds: 6, switchAt: nil) }
+    } else { print("  (Apple's example didn't load: no network?)") }
+}
