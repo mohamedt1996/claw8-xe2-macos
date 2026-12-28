@@ -126,7 +126,10 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	pmset -g batt 2>/dev/null
 	ioreg -lw0 -r -c AppleSmartBattery 2>/dev/null | grep -E '"(CurrentCapacity|MaxCapacity|DesignCapacity|CycleCount|IsCharging|ExternalConnected|Voltage|InstantAmperage|Temperature)" =' | head -12
 	kx 'SMCBattery|ECEnabler|VirtualSMC'
-	echo; echo "== sleep"
+	# the firmware's own figures (ClawCharge reads _BIF and the EC's battery bytes; model and serial left out):
+	# _BIF = unit, design capacity, full charge, technology, design voltage, warning, low, granularity 1 and 2, type, OEM
+	ioreg -lw0 -r -c ClawCharge 2>/dev/null | grep -E '"ClawBattery(BIF|EC)"' | sed 's/^[ |]*//'
+		echo; echo "== sleep"
 	pmset -g 2>/dev/null | head -30
 	pmset -g log 2>/dev/null | grep -E ' (Sleep|Wake|DarkWake|Start|Shutdown) ' | tail -20
 	echo; echo "== kernel log (USB)"; log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "usb" OR eventMessage CONTAINS[c] "xhci"' 2>/dev/null | tail -200

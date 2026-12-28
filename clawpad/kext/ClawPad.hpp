@@ -184,6 +184,7 @@ class ClawCharge : public IOService {
 	IOReturn fanCurve(OSArray *curve);
 	void publish();
 	void publishFans(bool live);
+	void publishBattery();
 public:
 	IOService *probe(IOService *provider, SInt32 *score) override;
 	bool start(IOService *provider) override;

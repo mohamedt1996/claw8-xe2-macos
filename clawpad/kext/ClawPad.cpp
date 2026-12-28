@@ -962,6 +962,50 @@ void ClawCharge::publishFans(bool live)
 	if (!wmamBuf(kGetTemp, in, out)) setProperty("ClawCPUTemp", (uint64_t)out[1], 32);   // EC 0x68
 }
 
+// The battery as the firmware gives it, for the report: _BIF's numbers (BAT1, PNP0C0A; the model and serial strings left
+// out) and the EC's battery bytes the DSDT names at 0x38-0x4F (MDC design capacity, MDV design voltage, MFC full charge,
+// MCU rate, MRC remaining, MVO voltage, MTE temperature; MCA, MST, MCC, MPO and MCV are declared but no method reads
+// them: MCC may be the cycle count, to compare with Windows' battery report). Read only: _BIF reads the EC's memory
+// window, and the fields are read by name, as SMCBatteryManager's own _BIF and _BST calls do.
+void ClawCharge::publishBattery()
+{
+	if (IOService *s = IOService::copyMatchingService(IOService::nameMatching("PNP0C0A"))) {
+		if (IOACPIPlatformDevice *bat = OSDynamicCast(IOACPIPlatformDevice, s)) {
+			OSObject *res = nullptr;
+			if (bat->evaluateObject("_BIF", &res) == kIOReturnSuccess && res) {
+				if (OSArray *a = OSDynamicCast(OSArray, res)) {
+					OSArray *out = OSArray::withCapacity(10);
+					for (unsigned i = 0; out && i < a->getCount() && i < 13; i++) {
+						if (i == 9 || i == 10) continue;        // model number and serial number
+						if (OSNumber *n = OSDynamicCast(OSNumber, a->getObject(i))) out->setObject(n);
+						else if (OSString *t = OSDynamicCast(OSString, a->getObject(i))) out->setObject(t);
+					}
+					if (out) { setProperty("ClawBatteryBIF", out); out->release(); }
+				}
+				res->release();
+			}
+		}
+		s->release();
+	}
+	static const char *const names[] = {"MDC", "MDV", "MCA", "MST", "MCC", "MPO", "MFC", "MCU", "MRC", "MVO", "MTE", "MCV"};
+	if (IOService *s = IOService::copyMatchingService(IOService::nameMatching("PNP0C09"))) {
+		if (IOACPIPlatformDevice *ec = OSDynamicCast(IOACPIPlatformDevice, s)) {
+			OSDictionary *d = OSDictionary::withCapacity(12);
+			for (unsigned i = 0; d && i < sizeof names / sizeof names[0]; i++) {
+				char lo[5], hi[5]; UInt32 l = 0, h = 0;
+				snprintf(lo, sizeof lo, "%sL", names[i]); snprintf(hi, sizeof hi, "%sH", names[i]);
+				if (ec->evaluateInteger(lo, &l) != kIOReturnSuccess || ec->evaluateInteger(hi, &h) != kIOReturnSuccess)
+					continue;
+				if (OSNumber *n = OSNumber::withNumber((uint64_t)(((h & 0xFF) << 8) | (l & 0xFF)), 32)) {
+					d->setObject(names[i], n); n->release();
+				}
+			}
+			if (d) { setProperty("ClawBatteryEC", d); d->release(); }
+		}
+		s->release();
+	}
+}
+
 bool ClawCharge::start(IOService *provider)
 {
 	if (!IOService::start(provider))
@@ -970,6 +1014,7 @@ bool ClawCharge::start(IOService *provider)
 	if (!fAcpi)
 		return false;
 	publish();
+	publishBattery();
 	if (readFans() == kIOReturnSuccess) {
 		uint8_t sp0[6], sp1[6];
 		speedsOf(fRaw[0], sp0); speedsOf(fRaw[1], sp1);
@@ -998,6 +1043,7 @@ IOReturn ClawCharge::setProperties(OSObject *properties)
 	if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
 		return kIOReturnNotPrivileged;
 	if (d->getObject("ClawFanRefresh")) { publishFans(true); return kIOReturnSuccess; }
+	if (d->getObject("ClawBatteryRefresh")) { publishBattery(); return kIOReturnSuccess; }
 	if (OSString *m = OSDynamicCast(OSString, d->getObject("ClawFanMode"))) {
 		if (!m->isEqualTo("auto")) return kIOReturnBadArgument;
 		return fanAuto("automatic");

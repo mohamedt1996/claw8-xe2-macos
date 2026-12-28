@@ -44,3 +44,7 @@ APPLEALC_PATCH_URL=https://github.com/yuanshuai2017/AppleALC
 APPLEALC_PATCH_COMMITS=ec7bec704e2e85928bec5411e1f256aebd0d7f9c,0a192b2f7a3cc775aa5cfad4692a8d5a08d69036
 LILU_URL=https://github.com/acidanthera/Lilu
 LILU_COMMIT=05001c3997eb2d7f342ebf006068702732710e37
+# SMCBatteryManager (VirtualSMC, BSD-3-Clause) from source at 1.3.9 with wujie-lnl/smcbattery-claw.patch: the Claw's
+# full charge above its design capacity kept as reported, and no cycle count made up when _BIF has none.
+VIRTUALSMC_URL=https://github.com/acidanthera/VirtualSMC
+VIRTUALSMC_COMMIT=ebea72683642b3f15e25f7d6f73c73e29d39222f

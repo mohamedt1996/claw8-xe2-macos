@@ -155,6 +155,8 @@ static kern_return_t fan_set(io_service_t s, const char *key, CFTypeRef val) {
     return r;
 }
 static void fan_refresh(void) { io_service_t s = fan_svc(); if (s) { fan_set(s, "ClawFanRefresh", kCFBooleanTrue); IOObjectRelease(s); } }
+// ClawCharge reads the battery's firmware figures again (read only, for the report)
+static void battery_refresh(void) { io_service_t s = fan_svc(); if (s) { fan_set(s, "ClawBatteryRefresh", kCFBooleanTrue); IOObjectRelease(s); } }
 static int fan_auto(void) {
     io_service_t s = fan_svc(); if (!s) return -2;
     kern_return_t r = fan_set(s, "ClawFanMode", CFSTR("auto")); IOObjectRelease(s);
@@ -456,7 +458,7 @@ static int follow(void) {
     for (;;) {
         if (stop_now) { fan_auto(); return 0; }   // the helper stops (shutdown, unload, update): the firmware's curve
         if (!lstat(REQ, &st) && STAMP(st) != last) { last = STAMP(st); apply(); }
-        else if (++tick % 3 == 0) { fan_refresh(); write_status(""); }   // temperature and fan speed for the quick panel
+        else if (++tick % 3 == 0) { fan_refresh(); write_status(""); if (tick % 180 == 0) battery_refresh(); }   // temperature and fan speed for the quick panel; the battery's figures now and then
         // once per start, 2 minutes in: Bluetooth's driver gave up on its firmware: start it over (a few tries)
         if (!bt_checked && tick >= 120) {
             bt_checked = 1; char m[200];

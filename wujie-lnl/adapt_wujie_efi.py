@@ -358,6 +358,7 @@ def build_efi(a):
     add_usbmap(cfg, kexts, notes)
     add_cardreader(cfg, kexts, a.extra_kexts, notes)
     add_alc(cfg, kexts, a.extra_kexts, notes)
+    add_smcbattery(cfg, kexts, a.extra_kexts, notes)
     vi = os.path.join(kexts, "VoodooI2C.kext", "Contents", "Info.plist")
     vp = load_plist(vi)
     pers = vp["IOKitPersonalities"].get("VoodooI2CPCILunarLakeController")
@@ -575,6 +576,23 @@ def add_alc(cfg, kexts, extra, notes):
     for e in ent:
         e["Comment"] = ALC_COMMENT
     notes.append("audio: AppleALC.kext from source (Lunar Lake controller, HDA D3hot wake)")
+
+
+def add_smcbattery(cfg, kexts, extra, notes):
+    """SMCBatteryManager built from source in CI (wujie-lnl/UPSTREAM VIRTUALSMC_*, wujie-lnl/smcbattery-claw.patch):
+    keeps the Claw's full charge above its design capacity as reported (upstream swaps them) and makes up no cycle
+    count; replaces the Wujie binary of the same version (1.3.9). VirtualSMC.kext itself stays the Wujie's."""
+    src = os.path.join(extra, "SMCBatteryManager.kext") if extra else ""
+    if not src or not os.path.isdir(src):
+        return
+    ent = [e for e in cfg["Kernel"]["Add"] if e["BundlePath"] == "SMCBatteryManager.kext"]
+    if not ent:
+        return
+    shutil.rmtree(os.path.join(kexts, "SMCBatteryManager.kext"), ignore_errors=True)
+    shutil.copytree(src, os.path.join(kexts, "SMCBatteryManager.kext"))
+    for e in ent:
+        e["Comment"] = "SMCBatteryManager 1.3.9 ([claw] the battery's real design and full charge, no made-up cycle count)"
+    notes.append("battery: SMCBatteryManager.kext from source (real design and full charge, no made-up cycle count)")
 
 
 def add_cardreader(cfg, kexts, extra, notes):
@@ -796,6 +814,7 @@ def update_drive(a):
     add_usbmap(cfg, kexts, notes)
     add_cardreader(cfg, kexts, a.extra_kexts, notes)
     add_alc(cfg, kexts, a.extra_kexts, notes)
+    add_smcbattery(cfg, kexts, a.extra_kexts, notes)
     fp = os.path.join(a.extra_kexts, "fingerprint", "NativeTouchID.kext")   # only where the switch already put it on
     if os.path.isdir(fp) and any(e["BundlePath"] == "NativeTouchID.kext" for e in cfg["Kernel"]["Add"]):
         shutil.rmtree(os.path.join(kexts, "NativeTouchID.kext"), ignore_errors=True)

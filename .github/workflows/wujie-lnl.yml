@@ -276,6 +276,21 @@ jobs:
           mkdir -p alc-out && cp -R "$k" alc-out/ && cp alc/LICENSE.txt alc-out/AppleALC-LICENSE.txt
           printf 'AppleALC.kext: %s @ %s + %s @ %s (Release); Lilu headers %s @ %s\n' "$APPLEALC_URL" "$APPLEALC_COMMIT" \
             "$APPLEALC_PATCH_URL" "$APPLEALC_PATCH_COMMITS" "$LILU_URL" "$LILU_COMMIT" > alc-out/AppleALC.txt
+      - name: SMCBatteryManager 1.3.9 with the Claw's real battery figures (from source)
+        run: |
+          set -euo pipefail
+          git init -q vsmc; git -C vsmc fetch -q "$VIRTUALSMC_URL" "$VIRTUALSMC_COMMIT"; git -C vsmc checkout -q FETCH_HEAD
+          git -C vsmc apply "$PWD/wujie-lnl/smcbattery-claw.patch"
+          cp -R MacKernelSDK vsmc/MacKernelSDK; cp -R lilu/build/Debug/Lilu.kext vsmc/Lilu.kext
+          (cd vsmc && xcodebuild -jobs 3 -configuration Release -arch x86_64 -target SMCBatteryManager > ../vsmc-build.log 2>&1) || {
+            grep -n 'error:' vsmc-build.log | head -30; tail -20 vsmc-build.log; exit 1; }
+          k=$(find vsmc/build -maxdepth 3 -type d -name SMCBatteryManager.kext | head -1); test -n "$k"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$k/Contents/Info.plist" | grep -qx 1.3.9
+          strings -a "$k/Contents/MacOS/SMCBatteryManager" > vsmc-strings.txt
+          grep -q 'kept as reported' vsmc-strings.txt || { echo "::error::SMCBatteryManager without the Claw change"; exit 1; }
+          if grep -q 'reports lower design capacity than maximum charged' vsmc-strings.txt; then echo "::error::SMCBatteryManager still swaps"; exit 1; fi
+          mkdir -p alc-out/smc && cp -R "$k" alc-out/smc/ && cp vsmc/LICENSE.txt alc-out/smc/VirtualSMC-LICENSE.txt
+          printf 'SMCBatteryManager.kext: %s @ %s + wujie-lnl/smcbattery-claw.patch (Release)\n' "$VIRTUALSMC_URL" "$VIRTUALSMC_COMMIT" > alc-out/smc/SMCBatteryManager.txt
       - name: microSD driver (RealtekCardReader, pinned release)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -299,7 +314,7 @@ jobs:
           set -eu
           mkdir -p out/x
           cp -R rcr-out/* out/x/
-          cp -R alc-out/* out/x/
+          cp -R alc-out/AppleALC.kext alc-out/AppleALC-LICENSE.txt alc-out/AppleALC.txt alc-out/smc/* out/x/
           cp -R fp-out/ClawMac-fingerprint out/x/fingerprint
           # the graphics trial ships only from wujie-lnl-next until it has been read and approved; normal builds leave it out
           if [ "$GITHUB_REF_NAME" != wujie-lnl ]; then cp clawtrial-out/ClawTrial.efi out/x/ClawTrial.efi; fi

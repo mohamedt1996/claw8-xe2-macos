@@ -1,0 +1,46 @@
+claw8-xe2-macos: SMCBatteryManager (VirtualSMC, BSD-3-Clause) for the MSI Claw 8 AI+, applied to VIRTUALSMC_COMMIT in CI.
+
+diff --git a/Sensors/SMCBatteryManager/ACPIBattery.cpp b/Sensors/SMCBatteryManager/ACPIBattery.cpp
+index b6f555c..e148a01 100644
+--- a/Sensors/SMCBatteryManager/ACPIBattery.cpp
++++ b/Sensors/SMCBatteryManager/ACPIBattery.cpp
+@@ -164,11 +164,9 @@ bool ACPIBattery::getBatteryInfo(BatteryInfo &bi, bool extended) {
+ 	bi.validateData(id);
+ 
+ 	if (!extended) {
+-		// Assume battery designed for 1000 cycles
+-		if (bi.designCapacity && bi.state.lastFullChargeCapacity)
+-			bi.cycle = (bi.designCapacity - bi.state.lastFullChargeCapacity) * 1000 / bi.designCapacity;
+-		else
+-			bi.cycle = 0;
++		// claw8-xe2-macos: _BIF has no cycle count; none is made up (upstream estimates one from the capacity lost,
++		// assuming 1000 cycles, which shows a count that was never counted)
++		bi.cycle = 0;
+ 	}
+ 
+ 	return true;
+diff --git a/Sensors/SMCBatteryManager/BatteryManager.cpp b/Sensors/SMCBatteryManager/BatteryManager.cpp
+index 3991877..45b148d 100644
+--- a/Sensors/SMCBatteryManager/BatteryManager.cpp
++++ b/Sensors/SMCBatteryManager/BatteryManager.cpp
+@@ -29,15 +29,12 @@ void BatteryInfo::validateData(int32_t id) {
+ 		}
+ 	}
+ 
+-	if (designCapacity < state.lastFullChargeCapacity) {
+-		SYSLOG("binfo", "battery %d reports lower design capacity than maximum charged (%u/%u)", id,
++	// claw8-xe2-macos: a full charge above the design capacity is kept as it is (a battery that holds more than its
++	// rating, as the MSI Claw's EC reports: _BIF design 6560 mAh, full charge 6777-6819). Upstream swaps the two, which
++	// made the design capacity change with every charge and capped the charge at the rated figure.
++	if (designCapacity < state.lastFullChargeCapacity)
++		SYSLOG("binfo", "battery %d holds more than its design capacity (%u/%u), kept as reported", id,
+ 			   designCapacity, state.lastFullChargeCapacity);
+-		if (state.lastFullChargeCapacity < ValueMax) {
+-			auto temp = designCapacity;
+-			designCapacity = state.lastFullChargeCapacity;
+-			state.lastFullChargeCapacity = temp;
+-		}
+-	}
+ 
+ 	DBGLOG("binfo", "battery %d cycle count %u remaining capacity %u", id, cycle, state.lastFullChargeCapacity);
+ }
