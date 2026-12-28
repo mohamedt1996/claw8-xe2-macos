@@ -115,6 +115,7 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	# and the 5 GHz channels macOS lists (AirDrop listens on 44 or 149)
 	echo "-- AirDrop: Wi-Fi country now, at each start, the driver's country lines, channels 44 and 149"
 	system_profiler SPAirPortDataType 2>/dev/null | awk -F': *' '/Country Code:/ && !c {print "country now: " $2; c=1} /Supported Channels:/ && !s {print "supported channels: " $2; s=1}' | cut -c1-400
+	ioreg -lw0 2>/dev/null | grep -m1 '"ItlwmBssCountry"' | sed 's/^[ |]*/joined network'"'"'s country (driver): /' || echo "joined network's country (driver): none yet"
 	grep -o 'start [0-9a-f]*\|wifi country [^,]*' /usr/local/share/claw/starts.txt 2>/dev/null | paste -d' ' - - | tail -5
 	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "Airport" AND (eventMessage CONTAINS[c] "country" OR eventMessage CONTAINS[c] "regdom" OR eventMessage CONTAINS[c] "IBSS")' 2>/dev/null | tail -12 | cut -c1-220
 	echo; echo "== touch (VoodooI2C)"

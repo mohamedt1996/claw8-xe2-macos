@@ -19,6 +19,7 @@ OPENCORE_ZIP_SHA256=2011e8b7216ecb2645d97ea710df965947edd406846e92050b9bc4190be6
 # it yet), built for Tahoe 26.4+ by .github/workflows/wujie-lnl.yml. MacKernelSDK pinned as in its own CI.
 ERIC_URL=https://github.com/Ersiter/Eric-AirportItlwm
 ERIC_COMMIT=4b7d6679748931cb10c20a804ce435a7b6ee0bbb
+# + wujie-lnl/eric-bss-country.patch (the joined network's country while the firmware reports none)
 MACKERNELSDK_COMMIT=3f750085caa17ec3a7880f11c11bf4f48cd6a164
 # CI output that the Windows USB maker downloads: AirportItlwm.kext, ClawPad.kext, clawpad, ClawKeyboard.app
 # (release wujie-lnl-latest).

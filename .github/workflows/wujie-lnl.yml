@@ -207,6 +207,8 @@ jobs:
           git init -q eric
           git -C eric fetch -q --depth 50 "$ERIC_URL" "$ERIC_COMMIT"
           git -C eric checkout -q FETCH_HEAD
+          # the joined network's country while the firmware reports none (as wqhqq1/Airportitlwm-BE201 1.4.4)
+          git -C eric apply -p1 "$PWD/wujie-lnl/eric-bss-country.patch"
           cp -R MacKernelSDK eric/MacKernelSDK   # its prepare script edits the SDK in place
           cd eric
           python3 scripts/prepare_tahoe_sdk.py
@@ -218,6 +220,7 @@ jobs:
           grep 'iwlwifi-bz-b0-fm-c0' ../eric-strings.txt | sort -u || { echo "::error::no bz-b0-fm firmware"; exit 1; }
           plutil -extract IOKitPersonalities xml1 -o ../eric-pers.xml "$k/Contents/Info.plist"
           grep -qi 0xa8408086 ../eric-pers.xml
+          grep -q 'ItlwmBssCountry' ../eric-strings.txt || { echo "::error::AirportItlwm without the joined network's country"; exit 1; }
       - name: IntelBluetoothFirmware with the Claw's BlazarI firmware (ibt-0190-0291)
         run: |
           set -euo pipefail
@@ -310,7 +313,7 @@ jobs:
             cp wujie/LICENSES/* out/x/ 2>/dev/null || true
           fi
           cp eric/LICENSE out/x/AirportItlwm-LICENSE.txt; cp eric/iwlwifi-firmware-license out/x/iwlwifi-firmware-license.txt
-          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
+          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release, with wujie-lnl/eric-bss-country.patch)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
             "$ERIC_URL" "$ERIC_COMMIT" "$GITHUB_SHA" > out/x/SOURCES.txt
           (cd out/x && zip -qry ../ClawMac-extra-kexts.zip .)
           unzip -l out/ClawMac-extra-kexts.zip | tail -3

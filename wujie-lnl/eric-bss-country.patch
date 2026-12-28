@@ -1,0 +1,133 @@
+Eric-AirportItlwm (GPL-2.0, as the code it changes): the joined network's country (its beacon's 802.11d country IE)
+while the firmware reports none (ZZ, or 00 for the world domain), as wqhqq1/Airportitlwm-BE201 Wi-Fi 1.4.4 does
+(GPL-2.0, commit b71049cf1a650f2a2fce6bfa5f4e2830f0dff50a). The firmware's own country still wins; itlwm_cc isn't used.
+Applied to ERIC_COMMIT by .github/workflows/wujie-lnl.yml before the build.
+
+diff -ru a/AirportItlwm/AirportItlwmV2.cpp
+--- a/AirportItlwm/AirportItlwmV2.cpp	2026-12-28 01:43:12.322363368 +0000
++++ b/AirportItlwm/AirportItlwmV2.cpp	2026-12-28 01:44:17.492591825 +0000
+@@ -187,6 +187,7 @@
+     sleepRadioGeneration = 0;
+ #endif
+     memset(geo_location_cc, 0, sizeof(geo_location_cc));
++    memset(bss_cc, 0, sizeof(bss_cc));
+     return ret;
+ }
+ 
+@@ -1819,12 +1820,41 @@
+      * firmware has not answered, which is what lets it start resolving.
+      */
+     const char *countryCode = cc_fw;
+-    if (cc_fw[0] == 'Z' && cc_fw[1] == 'Z' && geo_location_cc[0])
++    /*
++     * While the firmware has no country (ZZ, or 00 for the world domain): the
++     * framework's value, then the joined network's (its beacon's country IE).
++     * AWDL on the BE201 stayed unusable while the country was unset
++     * (wqhqq1/Airportitlwm-BE201, docs/BE201-TAHOE-PREP.md, 1.4.3 / 1.4.4).
++     * The firmware's own answer still wins once it has one.
++     */
++    const bool fwUnknown = (cc_fw[0] == 'Z' && cc_fw[1] == 'Z') ||
++        (cc_fw[0] == '0' && cc_fw[1] == '0') || !cc_fw[0];
++    if (fwUnknown && geo_location_cc[0])
+         countryCode = geo_location_cc;
++    else if (fwUnknown && bss_cc[0])
++        countryCode = bss_cc;
+     strncpy((char*)cd->cc, countryCode, sizeof(cd->cc));
+     return kIOReturnSuccess;
+ }
+ 
++// true when the joined network's country is new and is now what getCOUNTRY_CODE reports
++bool AirportItlwm::learnBssCountry(const uint8_t *cc)
++{
++    if (!cc || cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z' ||
++        (bss_cc[0] == cc[0] && bss_cc[1] == cc[1]))
++        return false;
++    bss_cc[0] = cc[0];
++    bss_cc[1] = cc[1];
++    bss_cc[2] = 0;
++    setProperty("ItlwmBssCountry", bss_cc);
++    const char *cc_fw = fHalService->getDriverInfo()->getFirmwareCountryCode();
++    const bool fwUnknown = (cc_fw[0] == 'Z' && cc_fw[1] == 'Z') ||
++        (cc_fw[0] == '0' && cc_fw[1] == '0') || !cc_fw[0];
++    XYLog("%s: joined network's country %s (firmware %s, framework %s)\n", __FUNCTION__, bss_cc, cc_fw,
++          geo_location_cc[0] ? geo_location_cc : "none");
++    return fwUnknown && !geo_location_cc[0];
++}
++
+ IOReturn AirportItlwm::
+ setCOUNTRY_CODE(OSObject *object, struct apple80211_country_code_data *data)
+ {
+diff -ru a/AirportItlwm/AirportItlwmV2.hpp
+--- a/AirportItlwm/AirportItlwmV2.hpp	2026-12-28 01:43:12.322363368 +0000
++++ b/AirportItlwm/AirportItlwmV2.hpp	2026-12-28 01:44:17.492153482 +0000
+@@ -276,6 +276,8 @@
+     UInt32 currentStatus;
+     bool disassocIsVoluntary;
+     char geo_location_cc[3];
++    char bss_cc[3];   // the joined network's country (claw8-xe2-macos, as Airportitlwm-BE201 1.4.4)
++    bool learnBssCountry(const uint8_t *cc);
+     
+     //pm
+     thread_call_t powerOnThreadCall;
+diff -ru a/AirportItlwm/WCL/WCL.cpp
+--- a/AirportItlwm/WCL/WCL.cpp	2026-12-28 01:43:12.325055204 +0000
++++ b/AirportItlwm/WCL/WCL.cpp	2026-12-28 01:44:17.492908897 +0000
+@@ -1862,6 +1862,9 @@
+             }
+             break;
+         case IEEE80211_EVT_STA_ASSOC_DONE:
++            // the joined network's country while the firmware has none; AWDL reads the country again
++            if (!ic->ic_assoc_status && ic->ic_bss && instance->learnBssCountry(ic->ic_bss->ni_cc))
++                deferWCLCountryUpdate();
+             if (joinPending && !assocNotified) {
+                 AirportWCL::AssociationEvent event = {};
+                 event.status = ic->ic_assoc_status;
+diff -ru a/itl80211/openbsd/net80211/ieee80211_input.c
+--- a/itl80211/openbsd/net80211/ieee80211_input.c	2026-12-28 01:43:12.332259405 +0000
++++ b/itl80211/openbsd/net80211/ieee80211_input.c	2026-12-28 01:44:17.491963484 +0000
+@@ -2549,6 +2549,7 @@
+     const uint8_t *mle = NULL;
+     const uint8_t *ehtcap = NULL;
+     const uint8_t *ehtop = NULL;
++    const uint8_t *country = NULL;
+     uint8_t mle_data[MCLBYTES];
+     size_t mle_len = 0;
+     u_int16_t capinfo, bintval;
+@@ -2616,6 +2617,9 @@
+             break;
+         }
+         switch (frm[0]) {
++            case IEEE80211_ELEMID_COUNTRY:
++                country = frm;
++                break;
+             case IEEE80211_ELEMID_SSID:
+                 ssid = frm;
+                 break;
+@@ -2903,6 +2907,16 @@
+     ni->ni_dtimperiod = dtim_period;
+ #ifdef AIRPORT
+     ni->ni_age_ts = airport_up_time();
++    /*
++     * The AP's country IE (802.11d), for the country code while the firmware
++     * reports none (ZZ / 00): as wqhqq1/Airportitlwm-BE201 1.4.4 does.
++     */
++    if (country && country[1] >= 2 && country[2] >= 'A' && country[2] <= 'Z' &&
++        country[3] >= 'A' && country[3] <= 'Z') {
++        ni->ni_cc[0] = country[2];
++        ni->ni_cc[1] = country[3];
++        ni->ni_cc[2] = 0;
++    }
+ #endif
+     
+     /*
+diff -ru a/itl80211/openbsd/net80211/ieee80211_node.h
+--- a/itl80211/openbsd/net80211/ieee80211_node.h	2026-12-28 01:43:12.332259405 +0000
++++ b/itl80211/openbsd/net80211/ieee80211_node.h	2026-12-28 01:44:17.490739240 +0000
+@@ -397,6 +397,7 @@
+ 	u_int8_t		ni_erp;		/* 11g only */
+ #ifdef AIRPORT
+     u_int64_t       ni_age_ts;
++    u_int8_t        ni_cc[3];       /* alpha-2 of the AP's country IE, "" if none (claw8-xe2-macos) */
+ #endif
+ 
+ 	/* DTIM and contention free period (CFP) */
