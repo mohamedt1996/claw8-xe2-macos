@@ -322,6 +322,7 @@ function Update-WujieDrive([string]$root) {   # keeps SMBIOS, mode and boot-args
     $g = Join-Path $root 'claw-gfx'
     if (Test-Path (Join-Path $g 'claw-wujie-gfx.sh')) {      # newer graphics installer; checksum list with macOS paths
         Copy-Item (Join-Path $WujieDir 'claw-wujie-gfx.sh') $g
+        Copy-Item (Join-Path $WujieDir 'safari-wk.sh') $g   # Safari graphics (Claw Update's switch, off by default)
         foreach ($t in 'clawpad', 'clawbright', 'clawpower', 'ClawTrial.efi', 'clawvt') { if (Test-Path (Join-Path $x $t)) { Copy-Item (Join-Path $x $t) $g -Force } }   # 'Claw Setup' installs newer ones
         $fp = Join-Path $x 'fingerprint'   # Claw Update's Fingerprint (test) switch takes it from here
         if (Test-Path $fp) { Remove-Item (Join-Path $g 'fingerprint') -Recurse -Force -ErrorAction SilentlyContinue; Copy-Item $fp $g -Recurse }

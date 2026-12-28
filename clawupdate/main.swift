@@ -199,6 +199,25 @@ func setWifiCountry(_ on: Bool, password: String, log: @escaping (String) -> Voi
     run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" wificc \"$1\"", [on ? "on" : "off"]),
         stdin: (password + "\n").data(using: .utf8), onLine: log).0
 }
+/// Safari graphics (test, off by default): a copy of Safari's WebKit rules with one added rule, mounted over the
+/// original while on (safari-wk.sh). Stage 1 runs in Safari Technology Preview (he downloads it from Apple); the switch
+/// for Safari stays locked until that test passed for this macOS build and driver.
+let wkState = "/usr/local/share/claw/safari"
+func wkKV(_ file: String) -> [String: String] {
+    var d: [String: String] = [:]
+    for l in (readText(wkState + "/" + file) ?? "").split(separator: "\n") { let kv = l.split(separator: "=", maxSplits: 1); if kv.count == 2 { d[String(kv[0])] = String(kv[1]) } }
+    return d
+}
+func wkOn() -> Bool { FileManager.default.fileExists(atPath: wkState + "/on") }
+func previewInstalled() -> Bool { FileManager.default.fileExists(atPath: "/Applications/Safari Technology Preview.app") }
+func wkStage1Passed() -> Bool {
+    let d = wkKV("stage1.txt")
+    return d["result"] == "pass" && d["build"] == run("/usr/bin/sw_vers", ["-buildVersion"]).1.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+func runSafariWK(_ cmd: String, password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" safari-wk \"$1\"", [cmd]),
+        stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
 /// microSD reader (beta driver): its ClawModes.txt line on for display and accel; loaded after a restart.
 func sdcardRunning() -> Bool { run("/usr/sbin/kextstat", []).1.contains("RealtekCardReader") }
 func setSdcard(_ on: Bool, password: String, log: @escaping (String) -> Void) -> Int32 {
@@ -432,11 +451,14 @@ func cli(_ a: [String]) -> Int32 {
             guard a.count >= 2, ["on", "off", "preview"].contains(a[1]) else { print("usage: --cli-wificc on|off|preview"); return 2 }
             if a[1] == "preview" { let p = wifiCountryPreview(); print("country: \(p.country)"); print("network channel now: \(p.channel)"); return 0 }
             return setWifiCountry(a[1] == "on", password: pw, log: say)
+        case "--cli-safari":
+            guard a.count >= 2, ["test", "on", "off"].contains(a[1]) else { print("usage: --cli-safari test|on|off"); return 2 }
+            return runSafariWK(a[1], password: pw, log: say)
         case "--cli-airdrop":
             guard a.count >= 2, a[1] == "on" || a[1] == "off" else { print("usage: --cli-airdrop on|off"); return 2 }
             return setAirdrop(a[1] == "on", password: pw, log: say)
         default:
-            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-wificc on|off|preview | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off | --cli-fingerprint on|off|sudo-on|sudo-off | --cli-gfx-install FEED ZIP | --cli-gfx-undo | --cli-report FOLDER | --cli-webapps add|remove (password on stdin)"); return 2
+            print("usage: ClawUpdate --cli-check FEED | --cli-update FEED ZIP | --cli-undo | --cli-airdrop on|off | --cli-safari test|on|off | --cli-wificc on|off|preview | --cli-sdcard on|off | --cli-backup FOLDER | --cli-bootlog on|off | --cli-screen2 on|off | --cli-reclaim | --cli-tvtest on|off | --cli-fingerprint on|off|sudo-on|sudo-off | --cli-gfx-install FEED ZIP | --cli-gfx-undo | --cli-report FOLDER | --cli-webapps add|remove (password on stdin)"); return 2
         }
     } catch {
         print("NOT UPDATED: \(error)"); return 1
@@ -490,7 +512,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, wccBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, fpBtn: NSButton!, fpSudoBtn: NSButton!, reportBtn: NSButton!, gfxBtn: NSButton!, webBtn: NSButton!
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, wccBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, fpBtn: NSButton!, fpSudoBtn: NSButton!, reportBtn: NSButton!, gfxBtn: NSButton!, webBtn: NSButton!, safariBtn: NSButton!
     var wccWanted: String??   // the country set in this session ("" for off), the drive's state until the next restart
     var airdropWanted: Bool?, sdWanted: Bool?, logWanted: Bool?, screenWanted: Bool?, fpWanted: Bool?, fpSudoWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
@@ -534,7 +556,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let sw3 = NSStackView(views: [gfxBtn, tvBtn, webBtn]); sw3.distribution = .fillEqually; sw3.spacing = 16
         fpBtn = bigButton("Fingerprint (test): off", self, #selector(toggleFingerprint))
         fpSudoBtn = bigButton("Touch ID for sudo: off", self, #selector(toggleFpSudo))
-        let sw4 = pair(fpBtn, fpSudoBtn), sw5 = pair(sdBtn, NSView())
+        safariBtn = bigButton("Safari graphics (test): off", self, #selector(safariTapped))
+        let sw4 = pair(fpBtn, fpSudoBtn), sw5 = pair(sdBtn, safariBtn)
         restartRow = NSStackView(views: [restartBtn, laterBtn]); restartRow.distribution = .fillEqually; restartRow.spacing = 16; restartRow.isHidden = true
         bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar; bar.isHidden = true
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -576,7 +599,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.wccBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.fpBtn, self.fpSudoBtn, self.reportBtn, self.gfxBtn, self.webBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.wccBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.fpBtn, self.fpSudoBtn, self.reportBtn, self.gfxBtn, self.webBtn, self.safariBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
@@ -588,6 +611,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let wc: String? = wccWanted ?? wifiCountryRunning()
         wccBtn.title = (wc.map { !$0.isEmpty } ?? false) ? "Wi-Fi country (for AirDrop): \(wc!), tap to turn off" : "Wi-Fi country (for AirDrop): off, tap to turn on"
         wccBtn.isEnabled = !busy && clawmacPresent()
+        safariBtn.title = wkOn() ? "Safari graphics (test): on, tap to turn off"
+            : wkStage1Passed() ? "Safari graphics (test): off, Preview test passed" : "Safari graphics (test): off, tap for the Preview test"
+        safariBtn.isEnabled = !busy && clawmacPresent()
         let sd = sdWanted ?? sdcardRunning()
         sdBtn.title = sd ? "microSD reader (test): on, tap to turn off" : "microSD reader (test): off, tap to turn on"
         sdBtn.isEnabled = !busy && clawmacPresent()
@@ -765,6 +791,48 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.setStatus(on ? "AirDrop is on from the next restart. Turn on Bluetooth and Wi-Fi, then look for AirDrop in the Finder." : "AirDrop is off from the next restart.", .systemGreen)
                 self.setBusy(false)
             }
+        }
+    }
+    func safariJob(_ cmd: String, _ working: String, _ done: String, _ fail: String) {
+        askPassword("Your Mac password, for Safari graphics") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true); self.setStatus(working, .labelColor)
+            DispatchQueue.global().async {
+                let rc = runSafariWK(cmd, password: pw, log: self.log)
+                self.setStatus(rc == 0 ? done : fail, rc == 0 ? .systemGreen : .systemRed)
+                self.setBusy(false)
+            }
+        }
+    }
+    @objc func safariTapped() {
+        guard !busy else { return }
+        let a = NSAlert()
+        if wkOn() {
+            a.messageText = "Turn Safari graphics off?"
+            a.informativeText = "Safari gets Apple's own rules back as soon as it is closed (or at the next restart). Nothing else changes."
+            a.addButton(withTitle: "Turn off"); a.addButton(withTitle: "Cancel")
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+            safariJob("off", "Turning Safari graphics off…", "Safari graphics is off.", "See the lines below.")
+            return
+        }
+        if !previewInstalled() {
+            a.messageText = "First, a test in Safari Technology Preview"
+            a.informativeText = "Safari graphics is tested first in Safari Technology Preview, Apple's free second Safari, so your normal Safari isn't touched until the test passes.\n\n1. Tap Open Apple's page, download Safari Technology Preview for macOS 26 and install it.\n2. Open Claw Update again and tap this button."
+            a.addButton(withTitle: "Open Apple's page"); a.addButton(withTitle: "Cancel")
+            if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(URL(string: "https://developer.apple.com/safari/download/")!) }
+            return
+        }
+        let passed = wkStage1Passed()
+        a.messageText = passed ? "Safari graphics (test)" : "Run the Safari graphics test?"
+        a.informativeText = (passed ? "The Preview test passed for this macOS and driver.\n\nTurn on for Safari: after each login, while Safari is closed, Safari gets a copy of its own rules with one added rule that lets it load the Claw's Metal driver, and nothing else. macOS itself isn't changed; a restart or Turn off gives Apple's rules back. It turns itself off after a start that doesn't finish, a crash of Safari's graphics part, or a macOS or driver update. Quit Safari first: a test page then opens in it.\n\n" : "")
+            + "The test: Safari Technology Preview opens a test page (a drawing, WebGL and a video) with the added rule. It passes when the Claw's driver draws all three without a crash. Quit the Preview first; quit it again when the test asks, and it gets Apple's rules back."
+        if passed { a.addButton(withTitle: "Turn on for Safari") }
+        a.addButton(withTitle: passed ? "Run the test again" : "Run the test"); a.addButton(withTitle: "Cancel")
+        let r = a.runModal()
+        if passed && r == .alertFirstButtonReturn {
+            safariJob("on", "Turning Safari graphics on (quit Safari if asked)…", "Safari graphics is on.", "Safari graphics is off (the reason is below).")
+        } else if (passed && r == .alertSecondButtonReturn) || (!passed && r == .alertFirstButtonReturn) {
+            safariJob("test", "Testing in Safari Technology Preview…", "The Preview test passed.", "The Preview test didn't pass (the reason is below). Safari is unchanged.")
         }
     }
     @objc func toggleWifiCountry() {

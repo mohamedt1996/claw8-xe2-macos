@@ -526,6 +526,7 @@ def build_gfx(a):
     lic = os.path.join(out, "LICENSES")
     shutil.copytree(os.path.join(a.wujie, "LICENSES"), lic)
     shutil.copy2(os.path.join(HERE, "claw-wujie-gfx.sh"), out)
+    shutil.copy2(os.path.join(HERE, "safari-wk.sh"), out)     # Safari graphics (Claw Update's switch, off by default)
     for t in ("clawpad", "clawbright", "clawpower", "ClawTrial.efi", "clawvt"):
         tool = os.path.join(a.extra_kexts, t) if a.extra_kexts else ""
         if tool and os.path.isfile(tool):

@@ -99,12 +99,25 @@ tmo() { s=$1; shift; "$@" & p=$!; ( sleep "$s"; kill $p 2>/dev/null ) & k=$!; wa
     echo "  $(ls -ld "$f" 2>&1 | awk '{print $1, $3, $4}')  $r  $f"
   done
   echo "== Safari's graphics process sandbox on this macOS: where it may map code (read only)"
-  for sb in /System/Cryptexes/App/System/Library/Frameworks/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb \
+  for sb in /System/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb \
+            /System/Cryptexes/App/System/Library/Frameworks/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb \
             /System/Library/Frameworks/WebKit.framework/Versions/A/Resources/com.apple.WebKit.GPUProcess.sb; do
     [ -f "$sb" ] || continue; echo "-- $sb"
     awk '/\(allow file-map-executable/ {on=1} on {print NR": "$0} on && /\)\)[ \t]*$/ {on=0}' "$sb" | head -60
     grep -n -i 'GPUBundles' "$sb" | head -10
   done
+  echo "== Safari graphics (safari-wk: the Preview test, the switch, the mounts; read only)"
+  W=/usr/local/libexec/claw-safari-wk; [ -f "$W" ] || W=$(dirname "$O")/../claw-gfx/safari-wk.sh
+  [ -f "$W" ] && bash "$W" status 2>&1 | head -20
+  mount | grep -i -e ClawWK -e "WebKit.framework" | head
+  tail -20 /usr/local/share/claw/safari/safari-wk.log 2>/dev/null
+  echo "-- graphics process: sandbox and library refusals, last 6 h"
+  log show --last 6h --style compact --predicate 'process BEGINSWITH "com.apple.WebKit.GPU" AND (eventMessage CONTAINS[c] "deny" OR eventMessage CONTAINS[c] "sandbox" OR eventMessage CONTAINS[c] "library validation" OR eventMessage CONTAINS[c] "NVMTL" OR eventMessage CONTAINS[c] "not valid for use")' 2>/dev/null | tail -60
+  ls -lt /Library/Logs/DiagnosticReports/com.apple.WebKit.GPU* /Users/*/Library/Logs/DiagnosticReports/com.apple.WebKit.GPU* 2>/dev/null | head -5
+  echo "-- system volume (read only)"
+  diskutil info / 2>/dev/null | grep -i -e sealed -e "APFS Snapshot Name"
+  csrutil authenticated-root status 2>&1
+  diskutil apfs listSnapshots / 2>&1 | grep -E "Name:|XID:|Purgeable"
   echo "== Accel test (ladder)"; cat "$(dirname "$O")/accel-ladder.txt" 2>/dev/null | tail -40
   echo "== accelerator (IOAccelerator, NMXAccel)"; ioreg -lw0 -r -c IOAccelerator 2>/dev/null | grep -i -e '"IOClass"' -e nmx -e NVAccel -e '"PerformanceStatistics"' -e Metal | cut -c1-400 | head -60
   echo "== display pipe and framebuffer state"; ioreg -lw0 -c IntelXeFramebuffer 2>/dev/null | grep -e IntelXeFB -e IOFBCurrentPixel -e IOFBScalerInfo | cut -c1-300 | head -40

@@ -35,7 +35,7 @@ MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
 GFXN_DIR=""; [ "$CMD" = gfx-next ] && [ "${1:-}" = install ] && GFXN_DIR=${2:-}
-POS=""; case $CMD in apply-update|efi-restore|airdrop|wificc|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim|gfx-next|reports-zip) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop|wificc|safari-wk|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim|gfx-next|reports-zip) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 [ "$CMD" = gfx-next ] && [ "$POS" = install ] && [ -n "$GFXN_DIR" ] && shift
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
@@ -191,7 +191,7 @@ aux_kc() {
 
 TOOLS_STAMP=/usr/local/share/claw/tools.sha
 gfx_sum() { cat "$HERE/SOURCES.txt" "$HERE/claw-wujie-gfx.sh" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
-tools_sum() { cat "$HERE/clawpad" "$HERE/clawbright" "$HERE/clawpower" "$HERE/claw-wujie-gfx.sh" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" "$HERE/ClawUpdate.app/Contents/MacOS/ClawUpdate" "$HERE/../graphics-report.command" "$HERE/../usb-report.command" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
+tools_sum() { cat "$HERE/clawpad" "$HERE/clawbright" "$HERE/clawpower" "$HERE/claw-wujie-gfx.sh" "$HERE/safari-wk.sh" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" "$HERE/ClawUpdate.app/Contents/MacOS/ClawUpdate" "$HERE/../graphics-report.command" "$HERE/../usb-report.command" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
 install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" only when the stick has newer ones than the last install
 	local sum; sum=$(tools_sum)
 	fix_modes; [ -d /Library/GPUBundles/NVMTLDriverLib.bundle ] && { gfx_readable || true; }
@@ -210,6 +210,7 @@ install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" o
 	install_updater || fail=1
 	install_brightness
 	install_power
+	install_safariwk
 	install_reports
 	[ "${1:-}" = force ] || warn "if the on-screen keyboard stops typing: Privacy & Security > Accessibility, turn ClawKeyboard off and on"
 	[ $fail = 0 ] || { warn "not every app was installed (above): run Claw Setup on CLAWMAC"; return 1; }   # stamp left old: tried again next time
@@ -268,6 +269,35 @@ PL
 	chown root:wheel "$PW_DAEMON"; chmod 644 "$PW_DAEMON"
 	launchctl bootstrap system "$PW_DAEMON" >/dev/null 2>&1 || true
 	ok "/usr/local/bin/clawpower (power limit and speed mode from the ClawKeyboard menu; firmware values after a restart)"
+}
+# Safari graphics (safari-wk.sh, see there): its helper, run by launchd at every start. It does nothing while the
+# switch is off (the default); turning it on is his own step in Claw Update, after the Safari Technology Preview test.
+WK_DAEMON=/Library/LaunchDaemons/com.claw.safariwk.plist
+WK_BIN=/usr/local/libexec/claw-safari-wk
+install_safariwk() {
+	[ -f "$HERE/safari-wk.sh" ] || return 0
+	if [ -f "$WK_DAEMON" ] && cmp -s "$HERE/safari-wk.sh" "$WK_BIN"; then return 0; fi
+	launchctl bootout system/com.claw.safariwk >/dev/null 2>&1
+	mkdir -p /usr/local/libexec; install -o root -g wheel -m 755 "$HERE/safari-wk.sh" "$WK_BIN"
+	cat > "$WK_DAEMON" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.claw.safariwk</string>
+<key>ProgramArguments</key><array><string>/bin/bash</string><string>$WK_BIN</string><string>daemon</string></array>
+<key>RunAtLoad</key><true/><key>ExitTimeOut</key><integer>10</integer>
+<key>ProcessType</key><string>Background</string>
+</dict></plist>
+PL
+	chown root:wheel "$WK_DAEMON"; chmod 644 "$WK_DAEMON"
+	launchctl bootstrap system "$WK_DAEMON" >/dev/null 2>&1 || true
+	ok "Safari graphics helper (off until you turn it on in Claw Update, after the Safari Technology Preview test)"
+}
+safariwk() {   # test|on|off|status
+	case $1 in test|on|off|status) ;; *) die "safari-wk test|on|off|status";; esac
+	[ -f "$HERE/safari-wk.sh" ] || die "no safari-wk.sh in claw-gfx: install the update first"
+	[ "$1" = status ] || { need_root; install_safariwk; }
+	CLAW_CLAWMAC="$CLAWMAC_ROOT" bash "$( [ -f "$WK_BIN" ] && cmp -s "$HERE/safari-wk.sh" "$WK_BIN" && echo "$WK_BIN" || echo "$HERE/safari-wk.sh")" "$1"
 }
 install_updater() {   # Claw Update.app in Applications: updates this drive from macOS (see ClawUpdate.app on CLAWMAC)
 	[ -d "$HERE/ClawUpdate.app" ] || return 0
@@ -751,6 +781,7 @@ apply_update() {   # <ClawMac-update folder>
 	[ -f "$P/x/clawpower" ] && cp "$P/x/clawpower" "$CLAWMAC_ROOT/claw-gfx/clawpower"
 	[ -f "$P/x/ClawTrial.efi" ] && cp "$P/x/ClawTrial.efi" "$CLAWMAC_ROOT/claw-gfx/ClawTrial.efi"
 	[ -f "$P/x/clawvt" ] && cp "$P/x/clawvt" "$CLAWMAC_ROOT/claw-gfx/clawvt"
+	cp "$L/safari-wk.sh" "$CLAWMAC_ROOT/claw-gfx/safari-wk.sh"
 	[ -d "$P/x/vt-streams" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/vt-streams"; cp -R "$P/x/vt-streams" "$CLAWMAC_ROOT/claw-gfx/vt-streams"; }
 	[ -d "$P/x/ClawKeyboard.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawKeyboard.app"; cp -R "$P/x/ClawKeyboard.app" "$CLAWMAC_ROOT/claw-gfx/"; }
 	[ -d "$P/x/ClawUpdate.app" ] && { rm -rf "$CLAWMAC_ROOT/claw-gfx/ClawUpdate.app"; cp -R "$P/x/ClawUpdate.app" "$CLAWMAC_ROOT/claw-gfx/"; }
@@ -1466,6 +1497,7 @@ ladder) need_root; case ${MODE_ARG:-start} in
 	*) die "ladder start|check|state|health";; esac;;
 apply-update) need_root; apply_update "${POS:?update folder}";;
 airdrop) [ "${POS:-status}" = status ] || need_root; airdrop "${POS:-status}";;
+safari-wk) safariwk "${POS:-status}";;
 wificc) case "${POS:-status}" in status|preview) ;; *) need_root;; esac; wificc "${POS:-status}";;
 fingerprint) [ "${POS:-status}" = status ] || need_root; fingerprint "${POS:-status}";;
 sdcard) [ "${POS:-status}" = status ] || need_root; sdcard "${POS:-status}";;
@@ -1480,6 +1512,7 @@ gfx-current) [ -f "$GN/.installed" ] || { [ -f /usr/local/share/claw/gfx.sha ] &
 gfx-next) case ${POS:-status} in status) gfxn_status;; check) need_root; gfxn_check;; undo) need_root; gfxn_undo_manual;;
 	install) need_root; gfxn_install "${GFXN_DIR:?folder}";; *) die "gfx-next status|install <folder>|check|undo";; esac;;
 uninstall) need_root; launchctl bootout system/com.claw.reports >/dev/null 2>&1; rm -f /Library/LaunchDaemons/com.claw.reports.plist
+	[ -f "$WK_BIN" ] && bash "$WK_BIN" off >/dev/null 2>&1; launchctl bootout system/com.claw.safariwk >/dev/null 2>&1; rm -f "$WK_DAEMON" "$WK_BIN"
 	launchctl bootout system/com.claw.brightness >/dev/null 2>&1; rm -f "$BR_DAEMON" /usr/local/bin/clawbright;
 	launchctl bootout system/com.claw.power >/dev/null 2>&1; rm -f "$PW_DAEMON" /usr/local/bin/clawpower; rm -rf /var/run/claw /var/run/claw-power; uninstall_lib; efi_mount; set_mode safe; efi_unmount;;
 *) sed -n '2,18p' "$0"; exit 2;;

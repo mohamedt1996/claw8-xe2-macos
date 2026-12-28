@@ -712,6 +712,7 @@ jobs:
           done
           for f in wujie-lnl/usb-report.command wujie-lnl/graphics-report.command; do /bin/sh -n "$f" || { echo "::error::$f does not parse with macOS sh (the report job runs it with sh)"; bad=1; }; done
           /bin/bash -n wujie-lnl/claw-wujie-gfx.sh || { echo "::error::claw-wujie-gfx.sh does not parse with bash 3.2"; bad=1; }
+          /bin/bash -n wujie-lnl/safari-wk.sh || { echo "::error::safari-wk.sh does not parse with bash 3.2"; bad=1; }
           awk "/claw-reports.sh\" <<'JOB'/{f=1;next} /^JOB\$/{f=0} f" wujie-lnl/claw-wujie-gfx.sh > /tmp/job.sh
           /bin/bash -n /tmp/job.sh || { echo "::error::the start job does not parse with bash 3.2"; bad=1; }
           exit $bad
@@ -1065,8 +1066,187 @@ jobs:
           diskutil apfs list | grep -A6 "$S" | head -20
           hdiutil detach "$D" -force >/dev/null
           echo "RESULT: unexpected file refused, failed resize left free space, second run grew APFS, third run did nothing"
+  safari-wk:
+    # Safari graphics (wujie-lnl/safari-wk.sh) on GitHub's Intel macOS 26 machine: the Safari Technology Preview test
+    # (stage 1) failing and passing, the Safari switch (stage 2) locked until then, on, off, other apps with the mount,
+    # a graphics process crash, a start that didn't finish (stale marks), a changed macOS build or driver, Apple's
+    # rule file in another form. There is no Arc GPU here, so the driver is a stand-in and CLAW_WK_TEST=1 lets a pass
+    # skip "the driver is loaded"; everything else is the real thing.
+    needs: [vtstreams]
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: vt-streams
+          path: ${{ runner.temp }}/vt
+      - name: Stage 1 and stage 2 on a throwaway Mac
+        timeout-minutes: 35
+        run: |
+          set -uo pipefail
+          sw_vers; csrutil status
+          T=$RUNNER_TEMP; S=wujie-lnl/safari-wk.sh; G=wujie-lnl/claw-wujie-gfx.sh; ST=/usr/local/share/claw/safari
+          fail() { echo "::error::$*"; exit 1; }
+          chk() { "$@" || fail "check failed: $*"; }
+          V=$T/vt/h264_sdr_1080p30.mp4; chk test -f "$V"
+          E="CLAW_WK_VIDEO=$V"
+          # the graphics process's sandbox, read from outside (sandbox_check)
+          cat > $T/sbc.c <<'C'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+          int sandbox_check(pid_t pid, const char *operation, int type, ...);
+          int main(int c, char **v) { pid_t p = atoi(v[1]); for (int i = 2; i < c; i++) { int r = sandbox_check(p, "file-map-executable", 1 | 0x40000000, v[i]); printf("%s %s\n", r == 0 ? "ALLOWED" : r == 1 ? "denied" : "error", v[i]); } return 0; }
+          C
+          clang $T/sbc.c -o $T/sbc
+          printf 'int claw_probe(void){return 42;}\n' > $T/t.c; clang -shared $T/t.c -o $T/t.dylib
+          L=/Library/GPUBundles; D=$L/NVMTLDriverLib.bundle/Contents/MacOS/NVMTLDriver
+          for f in $D $L/nvmtl/libvulkan_intel.dylib $L/Other.bundle/Contents/MacOS/x; do sudo mkdir -p "$(dirname $f)"; sudo cp $T/t.dylib $f; done
+          sudo chown -R root:wheel $L; sudo chmod -R go-w $L
+          gpu_check() {   # <app>: the newest graphics process of that app's WebKit
+            local fw p; case $1 in stp) fw="Safari Technology Preview.app/Contents/Frameworks/WebKit.framework";; *) fw="StagedFrameworks/Safari/WebKit.framework";; esac
+            p=$(pgrep -f "$fw/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc" | tail -1); [ -n "$p" ] || { echo "no graphics process"; return; }
+            sudo $T/sbc $p $D $L/nvmtl/libvulkan_intel.dylib $L/Other.bundle/Contents/MacOS/x; }
+          # run a command; quit <app> each time it asks (a new "Quit <app>" line), as he would
+          runq() {   # <log> <app> <cmd...>
+            local log=$1 app=$2 n0=0 n; shift 2; : > "$log"
+            ( "$@" > "$log" 2>&1; echo "rc=$?" >> "$log" ) & local p=$!
+            while kill -0 $p 2>/dev/null; do
+              n=$(grep -c "Quit $app" "$log"); if [ "$n" -gt "$n0" ]; then n0=$n; sleep 2; pkill -x "$app"; fi; sleep 2; done
+            cat "$log"; RC=$(sed -n 's/^rc=//p' "$log" | tail -1)
+          }
+          echo "== Safari Technology Preview from Apple's page (the macOS 26 one)"
+          for u in $(curl -fsSL -A Mozilla/5.0 https://developer.apple.com/safari/download/ | grep -o 'https://secure-appldnld.apple.com/STP/[^"]*\.dmg' | sort -u); do
+            curl -fsSL -o $T/stp.dmg "$u" || continue; mp=$T/stpm; mkdir -p $mp; hdiutil attach -quiet -nobrowse -readonly -mountpoint $mp $T/stp.dmg
+            pk=$(ls $mp/*.pkg | head -1); rm -rf $T/x; pkgutil --expand-full "$pk" $T/x >/dev/null
+            a=$(find $T/x -maxdepth 4 -name "Safari Technology Preview.app" -type d | head -1)
+            m=$(plutil -extract LSMinimumSystemVersion raw "$a/Contents/Info.plist"); echo "$u: min $m"
+            case $m in 26*) sudo installer -pkg "$pk" -target / | tail -1; hdiutil detach -quiet $mp; break;; esac; hdiutil detach -quiet $mp
+          done
+          A="/Applications/Safari Technology Preview.app"; chk test -d "$A"
+          R=$(cd "$A/Contents/Frameworks/WebKit.framework/Versions/A/Resources" && pwd -P)
+          sumres() { (cd "$1" && find . -type f -exec shasum {} + | sort | shasum | cut -c1-16); }
+          r0=$(sumres "$R"); echo "Preview Resources $r0"
+          head -3 "$R/com.apple.WebKit.GPUProcess.sb"
+          bash $S status; chk test ! -f $ST/on
+
+          echo "== 1. the switch for Safari is locked before the Preview test"
+          if sudo env $E bash $S on > o.log 2>&1; then cat o.log; fail "on without a Preview test"; fi; cat o.log; chk grep -q locked o.log
+
+          echo "== 2. a driver folder writable by others: refused, nothing mounted"
+          sudo chmod g+w $D
+          if sudo env $E bash $S test > o.log 2>&1; then cat o.log; fail "test with a group-writable driver"; fi; cat o.log; chk grep -q "not root's alone" o.log
+          chk sh -c "! mount | grep -q ClawWK"; sudo chmod g-w $D
+
+          echo "== 3. the Preview test fails here (the stand-in driver is never loaded): Apple's rules back after he quits the Preview"
+          runq t1.log "Safari Technology Preview" sudo env $E bash $S test
+          chk test "$RC" = 1; chk grep -q "FAIL" t1.log; chk grep -q '^result=fail' $ST/stage1.txt; chk grep -q 'driver is not loaded' $ST/stage1.txt
+          cat $ST/stage1.txt
+          chk sh -c "! mount | grep -q ClawWK"; chk test "$(sumres "$R")" = "$r0"
+
+          echo "== 4. the Preview test passes (CLAW_WK_TEST: no Arc GPU here), and the rule was in force in the Preview"
+          ( for i in $(seq 1 60); do mount | grep -q ClawWK && pgrep -f "Safari Technology Preview.app/Contents/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU" >/dev/null && { sleep 6; gpu_check stp > g1.txt; break; }; sleep 2; done ) &
+          runq t2.log "Safari Technology Preview" sudo env $E CLAW_WK_TEST=1 bash $S test; wait
+          cat g1.txt; chk test "$RC" = 0; chk grep -q '^result=pass' $ST/stage1.txt; cat $ST/stage1.txt
+          chk grep -q "ALLOWED $D" g1.txt; chk grep -q "ALLOWED $L/nvmtl/libvulkan_intel.dylib" g1.txt; chk grep -q "denied $L/Other.bundle" g1.txt
+          chk sh -c "! mount | grep -q ClawWK"; chk test "$(sumres "$R")" = "$r0"
+          cp $ST/stage1.txt $T/stage1.pass
+
+          echo "== 5. Apple's rule file in another form: nothing done"
+          F=$T/fakeres; rm -rf $F; cp -R "$(cd /System/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/Resources && pwd -P)" $F
+          chmod -R u+w $F; echo '(allow file-map-executable (subpath "/Library/GPUBundles"))' >> $F/com.apple.WebKit.GPUProcess.sb
+          if sudo env $E CLAW_WK_SAFARI_RES=$F CLAW_WK_NODAEMON=1 bash $S on > o.log 2>&1; then cat o.log; fail "on with a changed rule file"; fi; cat o.log; chk grep -q "isn't in the form" o.log
+          sudo rm -f $ST/on
+
+          echo "== 6. a Preview pass from another macOS build or driver doesn't unlock the switch"
+          sudo sed -i '' 's/^build=.*/build=00A000/' $ST/stage1.txt
+          if sudo env $E bash $S on > o.log 2>&1; then fail "on after a macOS change"; fi; cat o.log; chk grep -q "run it again" o.log
+          sudo cp $T/stage1.pass $ST/stage1.txt; echo x | sudo tee -a $D >/dev/null
+          if sudo env $E bash $S on > o.log 2>&1; then fail "on after a driver change"; fi; cat o.log; chk grep -q "another graphics driver" o.log
+          sudo cp $T/t.dylib $D
+
+          echo "== 7. stage 2 on, with Safari open first: it waits until he quits Safari, mounts after that, then the Safari check"
+          open -a Safari "file://$PWD/README.md"; sleep 8
+          runq o2.log Safari sudo env $E CLAW_WK_TEST=1 bash $G safari-wk on
+          chk test "$RC" = 0; chk grep -q "PASS" o2.log; cat $ST/stage2.txt; chk test -f $ST/on
+          chk launchctl print system/com.claw.safariwk > /dev/null
+          SR=$(cd /System/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/Resources && pwd -P)
+          mount | grep ClawWK; chk sh -c "mount | grep -qF ' on $SR ('"; cat $ST/boot.txt; chk grep -q '^state=mounted' $ST/boot.txt
+          open -a Safari "file://$PWD/README.md"; sleep 10; gpu_check safari | tee g2.txt
+          chk grep -q "ALLOWED $D" g2.txt; chk grep -q "denied $L/Other.bundle" g2.txt
+
+          echo "== 8. other apps with Safari's rules mounted: which WebKit they use, and that they open"
+          for a in Mail "App Store" Books Notes; do open -a "$a" 2>/dev/null; done; sleep 15
+          for a in Mail "App Store" Books Notes; do echo "$a: $(pgrep -x "$a" >/dev/null && echo running || echo NOT-running)"; done
+          ps axww -o pid,command | grep "com.apple.WebKit.GPU" | grep -v grep | sed 's|/Contents/MacOS/.*||' | sort | uniq -c
+          lsof 2>/dev/null | grep -F "$SR" | awk '{print $1}' | sort -u | head
+          for a in Mail "App Store" Books Notes; do chk pgrep -x "$a"; done
+          for a in Mail "App Store" Books Notes Safari; do pkill -x "$a"; done; sleep 5
+
+          echo "== 9. a crash of Safari's graphics process: the switch turns itself off, Apple's rules back when Safari is closed"
+          mkdir -p ~/Library/Logs/DiagnosticReports; touch ~/Library/Logs/DiagnosticReports/com.apple.WebKit.GPU-2026-12-28-000000.ips
+          for i in $(seq 1 30); do [ -f $ST/on ] || break; sleep 3; done; cat $ST/off.txt; chk test ! -f $ST/on; chk grep -q crashed $ST/off.txt
+          for i in $(seq 1 40); do mount | grep -q ClawWK || break; sleep 3; done; chk sh -c "! mount | grep -q ClawWK"
+          rm -f ~/Library/Logs/DiagnosticReports/com.apple.WebKit.GPU-*.ips
+
+          echo "== 10. a start that ended without a normal shutdown after the mount (stale marks): off, no mount"
+          echo "on=test" | sudo tee $ST/on >/dev/null; printf 'boot=00000000-OTHER\ndate=yesterday\nstate=mounting\nstate=mounted\n' | sudo tee $ST/boot.txt >/dev/null
+          sudo launchctl kickstart -k system/com.claw.safariwk; sleep 8
+          cat $ST/off.txt; chk test ! -f $ST/on; chk grep -q "without a normal shutdown" $ST/off.txt; chk sh -c "! mount | grep -q ClawWK"
+          echo "== 11. after a normal shutdown it mounts again; launchd's stop marks shut-down"
+          echo "on=test" | sudo tee $ST/on >/dev/null; printf 'boot=00000000-OTHER\ndate=yesterday\nstate=mounted\nstate=shut-down\n' | sudo tee $ST/boot.txt >/dev/null
+          sudo launchctl kickstart -k system/com.claw.safariwk
+          for i in $(seq 1 20); do mount | grep -q ClawWK && break; sleep 3; done; chk sh -c "mount | grep -q ClawWK"; chk test -f $ST/on
+          sudo launchctl kill TERM system/com.claw.safariwk; sleep 4; cat $ST/boot.txt; chk sh -c "tail -1 $ST/boot.txt | grep -q state=shut-down"
+          echo "== 12. off: Apple's rules back"
+          sudo bash $S off | tee off.log; chk sh -c "! mount | grep -q ClawWK"; chk test ! -f $ST/on
+          bash $S status
+          echo "RESULT: locked before the Preview test, unsafe folders and a changed rule file refused, the Preview test failed and passed with the rule in force, Safari's switch mounted after Safari was quit and allowed only our folders, other apps opened, a crash and an unfinished start turned it off, off unmounted"
+      - name: Graphics report lines
+        if: always()
+        run: sed -n '/Safari graphics (safari-wk/,/system volume (read only)/p' wujie-lnl/graphics-report.command | head -5; sudo cat /usr/local/share/claw/safari/safari-wk.log 2>/dev/null | tail -40
+  safari-wk-update:
+    # his drive's path: c8719ac, then the published 622b8ce update, then this build's update; Safari graphics arrives off
+    needs: [kexts, exe]
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClawMac-update
+          path: ${{ runner.temp }}/mu
+      - uses: actions/download-artifact@v4
+        with:
+          name: upgrade-test
+          path: ${{ runner.temp }}/ut
+      - name: Update over the published build (622b8ce), then this one; Safari graphics installed and off
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          chk() { "$@" || { echo "::error::check failed: $*"; exit 1; }; }
+          T=$RUNNER_TEMP; D=$T/drive; ditto "$T/ut/old-pristine" "$D"
+          mkdir -p $T/pub; gh release download wujie-lnl-latest -R "$GITHUB_REPOSITORY" -p ClawMac-update.zip -p ClawMac-update.json -D $T/pub
+          (cd $T/pub && ditto -x -k ClawMac-update.zip .); pub=$(cat $T/pub/ClawMac-update/claw-build.txt); echo "published build: $pub"
+          export CLAW_DSDT="$T/ut/acpi/DSDT.aml" CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 CLAW_NO_TOOLS=1
+          echo | "$T/pub/ClawMac-update/x/ClawUpdate.app/Contents/MacOS/ClawUpdate" --cli-update $T/pub/ClawMac-update.json $T/pub/ClawMac-update.zip | tail -5
+          chk test "$(cat "$D/claw-build.txt")" = "$pub"; chk test ! -e "$D/claw-gfx/safari-wk.sh"
+          (cd "$T/mu" && ditto -x -k ClawMac-update.zip .); P=$T/mu/ClawMac-update
+          echo | "$P/x/ClawUpdate.app/Contents/MacOS/ClawUpdate" --cli-update $T/mu/ClawMac-update.json $T/mu/ClawMac-update.zip | tee $T/u.log | tail -8
+          chk grep -q 'updated EFI complete' $T/u.log; chk test "$(cat "$D/claw-build.txt")" = "$(cat "$P/claw-build.txt")"
+          chk cmp "$D/claw-gfx/safari-wk.sh" wujie-lnl/safari-wk.sh
+          unset CLAW_NO_TOOLS
+          sudo env CLAW_CLAWMAC="$D" bash "$D/claw-gfx/claw-wujie-gfx.sh" tools | tee $T/t.log
+          chk grep -q 'Safari graphics helper' $T/t.log; chk sudo launchctl print system/com.claw.safariwk > /dev/null
+          chk cmp /usr/local/libexec/claw-safari-wk wujie-lnl/safari-wk.sh; chk test ! -f /usr/local/share/claw/safari/on
+          sleep 5; chk sh -c "! mount | grep -q ClawWK"
+          bash "$D/claw-gfx/claw-wujie-gfx.sh" safari-wk status
+          echo "RESULT: $pub -> $(cat "$D/claw-build.txt"): safari-wk.sh on the drive, its helper installed, Safari graphics off, nothing mounted"
   publish:
-    needs: [check, kexts, exe, mac-update, reclaim, clawtrial-qemu]
+    needs: [check, kexts, exe, mac-update, reclaim, clawtrial-qemu, safari-wk, safari-wk-update]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/wujie-lnl')
     runs-on: ubuntu-24.04
     permissions:
