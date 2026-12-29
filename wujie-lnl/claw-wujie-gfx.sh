@@ -1394,7 +1394,7 @@ reports_zip() {   # <folder>: both reports made now, with the saved ones from CL
 			s/\b[\w.-]+(?:\x27|\xe2\x80\x99)s\s+(?:iPhone|iPad|iMac|Mac(?:Book)?(?:\s+(?:Pro|Air))?|Apple Watch|AirPods\w*)\b/<device>/g;
 			s/\+\d[\d ()-]{7,}\d/<number>/g;
 			s/\b(?:[0-9a-f]{40}|[0-9a-f]{64})\b/<hash>/gi if $ARGV =~ /airdrop-recording/;
-			s/\b[\w-]+\.local\b/<host>.local/g;
+			s/(?<![\w.-])(?!_)[\w-]+(?:\.[\w-]+)*?\.local\b/<host>.local/g;   # not a service type (_tcp.local)
 			s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<account>/g;
 			s/[a-z]+:\/\/[^\s"<>]+/<link>/g;
 			s/("?\b(?:USB Serial Number|kUSBSerialNumberString|IOPlatformSerialNumber|IOPlatformUUID|Serial Number(?: \(system\))?|Hardware UUID|Provisioning UDID|MLB|ROM)"?\s*[=:]\s*)"?[^",\n]+"?/$1<left out>/g;
