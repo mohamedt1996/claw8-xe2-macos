@@ -1201,6 +1201,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc func recordAirdropTapped() {
         guard !busy, clawmacPresent() else { return }
+        // the start's own boot-args: the drive's switch may be on and not yet restarted into
+        let on = run("/usr/sbin/sysctl", ["-n", "kern.bootargs"]).1.split(whereSeparator: { $0 == " " || $0 == "\n" }).contains("-itlawdl")
+        if !on {
+            let b = NSAlert(); b.messageText = "AirDrop is off in this start"
+            b.informativeText = "Turn on AirDrop (test) here, restart the Claw, then record the try."
+            b.addButton(withTitle: "OK"); b.runModal(); return
+        }
         let a = NSAlert()
         a.messageText = "Record an AirDrop try?"
         a.informativeText = "For 3 minutes the Claw records what AirDrop and the Wi-Fi driver do (no file contents). Start, then send a photo from your iPhone to the Claw. If the iPhone asks for a code, click Get AirDrop Code in the notification on the Claw (or in Notification Center, under the clock) and type that code on the iPhone. Afterwards a report is saved on your Desktop, with your serial number, names, addresses and device names left out."

@@ -1275,10 +1275,25 @@ jobs:
           set +e -uo pipefail; F=0; chk() { "$@" || { echo "::error::failed: $*"; F=1; }; }
           T=$(mktemp -d); mkdir -p $T/cm/reports $T/out; echo test01 > $T/cm/claw-build.txt
           printf 'peer 11:22:33:44:55:66 at fe80::1c2b:3d4e:5f60:7182%%awdl0 again 11:22:33:44:55:66, other 66:55:44:33:22:11\nsender Somebody\xe2\x80\x99s iPhone (Somebodys-iPhone.local) somebody@example.com +20 100 123 4567\nbuild sha %s\n' $(printf 'a%.0s' {1..64}) > $T/cm/reports/planted.txt
-          sudo env CLAW_CLAWMAC=$T/cm CLAW_AD_SECS=10 bash wujie-lnl/claw-wujie-gfx.sh airdrop-record $T/out 2>&1 | tail -6
+          # without -itlawdl in this start it records nothing and says so
+          if sudo env CLAW_CLAWMAC=$T/cm bash wujie-lnl/claw-wujie-gfx.sh airdrop-record $T/out > off.log 2>&1; then cat off.log; chk false; fi; cat off.log; chk grep -q "AirDrop is off in this start" off.log
+          # the driver's values from a made-up ioreg: all at +0s, an unchanged one not again, a changed one again
+          printf '    "AWDLListener" = "chan=44 tries=1"\n    "AWDLQueues" = "up=1 dropba=0/0/0/0"\n' > $T/io0.txt
+          printf 'cat %s\n' $T/io0.txt > $T/io.sh; chmod 755 $T/io.sh
+          ( sleep 7; printf '    "AWDLListener" = "chan=44 tries=1"\n    "AWDLQueues" = "up=1 dropba=1/1/0/0"\n' > $T/io0.txt ) &
+          sudo env CLAW_CLAWMAC=$T/cm CLAW_AD_SECS=15 CLAW_AD_ANY=1 CLAW_AD_IOREG="sh $T/io.sh" bash wujie-lnl/claw-wujie-gfx.sh airdrop-record $T/out 2>&1 | tail -6
           z=$(ls $T/out/ClawMac-report-*.zip | head -1); chk test -n "$z"; unzip -q -o "$z" -d $T/u
-          r=$(ls $T/u/*/saved-airdrop-recording.txt | head -1); chk test -n "$r"; head -12 "$r"
-          for w in '== AirDrop recording' 'build test01' 'pf / netagent:' '== counters every 5 s' '-- +5s awdl0' '== awdl0 TCP and UDP headers' '== AirDrop daemons'; do chk grep -qF -- "$w" "$r"; done
+          r=$(ls $T/u/*/saved-airdrop-recording.txt | head -1); chk test -n "$r"; sed -n '1,/== AirDrop daemons/p' "$r"
+          for w in '== AirDrop recording' 'build test01' 'pf / netagent:' '== counters every 5 s' '-- +5s awdl0' '== awdl0 TCP and UDP headers' '== AirDrop daemons' "== the driver's AWDL"; do chk grep -qF -- "$w" "$r"; done
+          chk test "$(grep -c '"AWDLListener" = "chan=44 tries=1"' "$r")" = 1
+          chk sh -c "sed -n '/-- +0s/,/-- +5s/p' '$r' | grep -q 'dropba=0/0/0/0'"
+          chk grep -q 'dropba=1/1/0/0' "$r"
+          # nothing left running or behind
+          chk sh -c "! pgrep -f 'tcpdump -p -n -i awdl0'"; chk sh -c "! ls -d /tmp/claw-airdrop.* 2>/dev/null"
+          # stopped midway: the log streams and tcpdump end with it, its folder goes
+          sudo env CLAW_CLAWMAC=$T/cm CLAW_AD_SECS=120 CLAW_AD_ANY=1 bash wujie-lnl/claw-wujie-gfx.sh airdrop-record $T/out > mid.log 2>&1 &
+          sleep 12; chk sh -c "ls -d /tmp/claw-airdrop.* >/dev/null 2>&1"; sudo pkill -TERM -f "[c]law-wujie-gfx.sh airdrop-record"; sleep 9; cat mid.log
+          chk sh -c "! pgrep -f 'tcpdump -p -n -i awdl0'"; chk sh -c "! pgrep -f 'log stream --style compact'"; chk sh -c "! ls -d /tmp/claw-airdrop.* 2>/dev/null"
           p=$(ls $T/u/*/saved-planted.txt); cat "$p"
           chk grep -q '<address 1> at <peer 3>%awdl0 again <address 1>, other <address 2>' "$p"
           chk grep -q 'sender <device> (<host>.local) <account> <number>' "$p"

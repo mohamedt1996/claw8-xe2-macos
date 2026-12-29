@@ -1275,10 +1275,18 @@ gfxn_undo_manual() {   # Claw Update's "go back": today's files back, used from 
 # 5 seconds awdl0's counters and the driver's AWDL values that changed. Then the report zip as Save report makes it,
 # with the recording in it (addresses become peer numbers there; names, accounts and device names are left out).
 airdrop_record() {   # <folder>
-	local dest=$1 R W secs=${CLAW_AD_SECS:-180} t p1 p2 prev cur u
+	local dest=$1 R W secs=${CLAW_AD_SECS:-180} t prev cur u
 	[ -d "$dest" ] || die "no folder $dest"
+	# nothing to record while the driver's AirDrop part is off (CLAW_AD_ANY: the CI runner has no such driver)
+	case " $(sysctl -n kern.bootargs 2>/dev/null) " in *" -itlawdl "*) ;;
+	*) [ -n "${CLAW_AD_ANY:-}" ] || die "AirDrop is off in this start: turn on AirDrop (test) in Claw Update, restart, then record";; esac
 	R="$CLAWMAC_ROOT/reports"; mkdir -p "$R" 2>/dev/null || R=/var/tmp/claw-reports; mkdir -p "$R"
 	W=$(mktemp -d /tmp/claw-airdrop.XXXXXX)
+	AD_W=$W AD_P1="" AD_P2=""
+	# stopped midway (Claw Update closed, Ctrl-C): the log stream and tcpdump end with it and its folder goes
+	ad_stop() { [ -n "$AD_P1$AD_P2" ] && kill $AD_P1 $AD_P2 2>/dev/null; AD_P1="" AD_P2=""; }
+	trap 'ad_stop; rm -rf "$AD_W"' EXIT
+	trap 'ad_stop; rm -rf "$AD_W"; exit 130' INT TERM HUP
 	{
 		echo "== AirDrop recording $(date '+%Y-%m-%d %H:%M:%S') for $secs s, build $(cat "$CLAWMAC_ROOT/claw-build.txt" 2>/dev/null || echo ?)"
 		echo "macOS $(sw_vers -productVersion 2>/dev/null) ($(sw_vers -buildVersion 2>/dev/null))"
@@ -1290,26 +1298,34 @@ airdrop_record() {   # <folder>
 		[ -n "$u" ] && [ "$u" != root ] && echo "AirDrop receiving: $(sudo -u "$u" defaults read com.apple.sharingd DiscoverableMode 2>/dev/null || echo "not set (Contacts Only)")"
 		ifconfig awdl0 2>/dev/null | grep -E 'flags|status' | head -2 || echo "no awdl0"
 	} > "$W/head.txt"
-	/usr/bin/log stream --style compact --info --predicate 'process IN {"sharingd","rapportd","wifip2pd","nearbyd"} OR (process == "kernel" AND (eventMessage CONTAINS[c] "awdl" OR eventMessage CONTAINS[c] "itlwm")) OR (process == "mDNSResponder" AND eventMessage CONTAINS[c] "awdl0")' > "$W/log.txt" 2>&1 & p1=$!
-	/usr/sbin/tcpdump -p -n -i awdl0 -tttt -l -q -s 96 'tcp or (udp and not port 5353)' > "$W/tcp.txt" 2>&1 & p2=$!
+	# the daemons and the driver each in a stream of their own, so the driver's lines can't crowd out the daemons'
+	/usr/bin/log stream --style compact --info --predicate 'process IN {"sharingd","rapportd","wifip2pd","nearbyd"} OR (process == "mDNSResponder" AND eventMessage CONTAINS[c] "awdl0")' > "$W/daemons.txt" 2>&1 & AD_P1=$!
+	/usr/bin/log stream --style compact --predicate 'process == "kernel" AND (eventMessage CONTAINS[c] "awdl" OR eventMessage CONTAINS[c] "itlwm")' > "$W/driver.txt" 2>&1 & AD_P2="$! "
+	/usr/sbin/tcpdump -p -n -i awdl0 -tttt -l -q -s 96 'tcp or (udp and not port 5353)' > "$W/tcp.txt" 2>&1 & AD_P2="$AD_P2$!"
 	echo "  recording for $secs seconds: send from the iPhone now; if it asks for a code, click Get AirDrop Code in the notification on the Claw"
-	t=0; prev="$W/a0"; : > "$prev"
+	t=0; prev="$W/none"; : > "$prev"   # the first sample prints every value; later ones only what changed
 	while [ $t -lt $secs ]; do
 		cur="$W/a$t"
 		{ echo "-- +${t}s awdl0: $(netstat -nI awdl0 -b 2>/dev/null | awk '/Link#/ {print "in", $5, "pkts", $7, "bytes, out", $8, "pkts", $10, "bytes"; exit}')"
 		  netstat -an -p tcp 2>/dev/null | grep -c '\.8770 ' | sed 's/^/   AirDrop connections (8770): /'
-		  ioreg -rw0 -c AirportItlwm -d1 2>/dev/null | grep -E '^ *"AWDL' | sed 's/^ *//' | sort > "$cur"
+		  ${CLAW_AD_IOREG:-ioreg -rw0 -c AirportItlwm -d1} 2>/dev/null | grep -E '^ *"AWDL' | sed 's/^ *//' | sort > "$cur"
 		  comm -13 "$prev" "$cur" | cut -c1-400 | sed 's/^/   /'
 		} >> "$W/samples.txt"
-		[ "$prev" = "$W/a0" ] || rm -f "$prev"; prev=$cur
+		rm -f "$prev"; prev=$cur
 		sleep 5; t=$((t + 5))
 	done
-	kill $p1 $p2 2>/dev/null; wait $p1 $p2 2>/dev/null
-	{ cat "$W/head.txt"; echo; echo "== counters every 5 s, and the driver's AWDL values that changed"; cat "$W/samples.txt"
-	  echo; echo "== awdl0 TCP and UDP headers (5353 left out)"; tail -3000 "$W/tcp.txt"
-	  echo; echo "== AirDrop daemons and the driver's AWDL lines (quoted text left out)"
-	  tail -8000 "$W/log.txt" | sed -E "s/\"[^\"]*\"/\"<q>\"/g; s/'[^']*'/'<q>'/g" | cut -c1-400; } > "$R/airdrop-recording.txt"
-	rm -rf "$W"
+	kill $AD_P1 $AD_P2 2>/dev/null; wait $AD_P1 $AD_P2 2>/dev/null; AD_P1="" AD_P2=""
+	# a long file keeps its start and its end (the try is usually in the first minute, the stall at the end)
+	ends() {   # <file> <lines at each end>
+		local n; n=$(wc -l < "$1" | tr -d ' ')
+		if [ "$n" -le $(($2 * 2)) ]; then cat "$1"; else head -n "$2" "$1"; echo "   ... $((n - $2 * 2)) lines left out ..."; tail -n "$2" "$1"; fi
+	}
+	q() { sed -E "s/\"[^\"]*\"/\"<q>\"/g; s/'[^']*'/'<q>'/g" | cut -c1-400; }
+	{ cat "$W/head.txt"; echo; echo "== counters every 5 s, and the driver's AWDL values (all at +0s, then what changed)"; cat "$W/samples.txt"
+	  echo; echo "== AirDrop daemons (sharingd, rapportd, nearbyd, wifip2pd; quoted text left out)"; ends "$W/daemons.txt" 12000 | q
+	  echo; echo "== awdl0 TCP and UDP headers (5353 left out)"; ends "$W/tcp.txt" 2000
+	  echo; echo "== the driver's AWDL and itlwm lines"; ends "$W/driver.txt" 3000 | q; } > "$R/airdrop-recording.txt"
+	rm -rf "$W"; trap - EXIT INT TERM HUP
 	ok "AirDrop try recorded ($(wc -l < "$R/airdrop-recording.txt" | tr -d ' ') lines); making the report"
 	reports_zip "$dest"
 }
