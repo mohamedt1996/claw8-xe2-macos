@@ -1297,11 +1297,16 @@ airdrop_record() {   # <folder>
 		u=$(stat -f %Su /dev/console 2>/dev/null)
 		[ -n "$u" ] && [ "$u" != root ] && echo "AirDrop receiving: $(sudo -u "$u" defaults read com.apple.sharingd DiscoverableMode 2>/dev/null || echo "not set (Contacts Only)")"
 		ifconfig awdl0 2>/dev/null | grep -E 'flags|status' | head -2 || echo "no awdl0"
+		# interface numbers, for the "if" column of the AirDrop services below
+		for i in awdl0 en0 llw0; do echo "$i: index $(ifconfig "$i" 2>/dev/null | sed -n 's/.*scopeid 0x\([0-9a-f]*\).*/\1/p' | head -1)"; done | tr '\n' ' '; echo
 	} > "$W/head.txt"
 	# the daemons and the driver each in a stream of their own, so the driver's lines can't crowd out the daemons'
 	/usr/bin/log stream --style compact --info --predicate 'process IN {"sharingd","rapportd","wifip2pd","nearbyd"} OR (process == "mDNSResponder" AND eventMessage CONTAINS[c] "awdl0")' > "$W/daemons.txt" 2>&1 & AD_P1=$!
 	/usr/bin/log stream --style compact --predicate 'process == "kernel" AND (eventMessage CONTAINS[c] "awdl" OR eventMessage CONTAINS[c] "itlwm")' > "$W/driver.txt" 2>&1 & AD_P2="$! "
 	/usr/sbin/tcpdump -p -n -i awdl0 -tttt -l -q -s 96 'tcp or (udp and not port 5353)' > "$W/tcp.txt" 2>&1 & AD_P2="$AD_P2$!"
+	# the AirDrop services seen, each with its interface (the iPhone listing the Claw twice: one Claw on two interfaces,
+	# or an old instance beside a new one); instance names are random, not device names
+	/usr/bin/dns-sd -B _airdrop._tcp local. > "$W/dnssd.txt" 2>&1 & AD_P2="$AD_P2 $!"
 	echo "  recording for $secs seconds: send from the iPhone now; if it asks for a code, click Get AirDrop Code in the notification on the Claw"
 	t=0; prev="$W/none"; : > "$prev"   # the first sample prints every value; later ones only what changed
 	while [ $t -lt $secs ]; do
@@ -1323,6 +1328,7 @@ airdrop_record() {   # <folder>
 	q() { sed -E "s/\"[^\"]*\"/\"<q>\"/g; s/'[^']*'/'<q>'/g" | cut -c1-400; }
 	{ cat "$W/head.txt"; echo; echo "== counters every 5 s, and the driver's AWDL values (all at +0s, then what changed)"; cat "$W/samples.txt"
 	  echo; echo "== AirDrop daemons (sharingd, rapportd, nearbyd, wifip2pd; quoted text left out)"; ends "$W/daemons.txt" 12000 | q
+	  echo; echo "== AirDrop services seen (dns-sd -B _airdrop._tcp: Add or Rmv, interface index, instance)"; ends "$W/dnssd.txt" 500
 	  echo; echo "== awdl0 TCP and UDP headers (5353 left out)"; ends "$W/tcp.txt" 2000
 	  echo; echo "== the driver's AWDL and itlwm lines"; ends "$W/driver.txt" 3000 | q; } > "$R/airdrop-recording.txt"
 	rm -rf "$W"; trap - EXIT INT TERM HUP
