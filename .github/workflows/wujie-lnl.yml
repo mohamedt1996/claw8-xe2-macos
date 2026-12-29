@@ -1304,7 +1304,7 @@ jobs:
         with:
           name: upgrade-test
           path: ${{ runner.temp }}/ut
-      - name: Update over the published build (622b8ce), then this one; Safari graphics installed and off
+      - name: Update over the published build, then this one; Safari graphics installed and off
         timeout-minutes: 25
         run: |
           set -euo pipefail
@@ -1314,7 +1314,9 @@ jobs:
           (cd $T/pub && ditto -x -k ClawMac-update.zip .); pub=$(cat $T/pub/ClawMac-update/claw-build.txt); echo "published build: $pub"
           export CLAW_DSDT="$T/ut/acpi/DSDT.aml" CLAW_CLAWMAC="$D" CLAW_EFI_DIR="$D" CLAW_NO_SETUP=1 CLAW_NO_TOOLS=1
           echo | "$T/pub/ClawMac-update/x/ClawUpdate.app/Contents/MacOS/ClawUpdate" --cli-update $T/pub/ClawMac-update.json $T/pub/ClawMac-update.zip | tail -5
-          chk test "$(cat "$D/claw-build.txt")" = "$pub"; chk test ! -e "$D/claw-gfx/safari-wk.sh"
+          chk test "$(cat "$D/claw-build.txt")" = "$pub"
+          # the published build has safari-wk.sh since 6ec7940; before that the drive had none
+          if [ -e "$T/pub/ClawMac-update/wujie-lnl/safari-wk.sh" ]; then chk cmp "$D/claw-gfx/safari-wk.sh" "$T/pub/ClawMac-update/wujie-lnl/safari-wk.sh"; else chk test ! -e "$D/claw-gfx/safari-wk.sh"; fi
           (cd "$T/mu" && ditto -x -k ClawMac-update.zip .); P=$T/mu/ClawMac-update
           echo | "$P/x/ClawUpdate.app/Contents/MacOS/ClawUpdate" --cli-update $T/mu/ClawMac-update.json $T/mu/ClawMac-update.zip | tee $T/u.log | tail -8
           chk grep -q 'updated EFI complete' $T/u.log; chk test "$(cat "$D/claw-build.txt")" = "$(cat "$P/claw-build.txt")"
