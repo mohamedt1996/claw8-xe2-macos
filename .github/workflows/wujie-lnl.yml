@@ -166,6 +166,10 @@ jobs:
           grep -q 'latest: abcdef1  needs Windows: yes' /tmp/cc.txt
           printf '{"build":"abcdef1","zip":"../x.zip","sha256":"00","size":5}' > /tmp/bad.json
           if echo | clawupdate/build/ClawUpdate.app/Contents/MacOS/ClawUpdate --cli-check /tmp/bad.json; then echo "::error::bad feed accepted"; exit 1; fi
+          # every button inside the window with its whole title on the Claw's scaled screen (1680x1050 less the menu bar
+          # and Dock) and a small one; what doesn't fit in height scrolls
+          for sz in 1680x980 1280x760; do echo "-- $sz"
+            perl -e 'alarm 60; exec @ARGV' clawupdate/build/ClawUpdate.app/Contents/MacOS/ClawUpdate --layout-check $sz || { echo "::error::Claw Update layout at $sz"; exit 1; }; done
       - name: ClawKeyboard.app
         run: |
           make -C clawkeyboard

@@ -494,12 +494,16 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
     }
 }
 
+final class FlippedView: NSView { override var isFlipped: Bool { true } }
 func bigButton(_ title: String, _ target: AnyObject, _ action: Selector, primary: Bool = false) -> NSButton {
     let b = NSButton(title: title, target: target, action: action)
     b.bezelStyle = .regularSquare
     b.isBordered = true
-    b.font = NSFont.systemFont(ofSize: primary ? 24 : 20, weight: primary ? .semibold : .regular)
+    b.font = NSFont.systemFont(ofSize: primary ? 24 : 18, weight: primary ? .semibold : .regular)
     b.translatesAutoresizingMaskIntoConstraints = false
+    // a long title wraps onto a second line instead of widening its row past the window
+    b.cell?.lineBreakMode = .byWordWrapping; b.cell?.wraps = true
+    b.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     b.heightAnchor.constraint(equalToConstant: primary ? 72 : 60).isActive = true
     if primary { b.bezelColor = NSColor.systemBlue; b.keyEquivalent = "\r" }
     return b
@@ -536,7 +540,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 700), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        // as tall as the screen allows; the buttons scroll (touch drag scrolls too) when they don't all fit
+        let vis = layoutTest ?? NSScreen.main?.visibleFrame.size ?? NSSize(width: 1280, height: 800)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: min(920, vis.width - 20), height: min(1000, vis.height - 40)),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.contentMinSize = NSSize(width: 600, height: 480)
         window.title = "Claw Update"
         window.delegate = self
         let root = NSView(); window.contentView = root
@@ -558,7 +566,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         gfxBtn = bigButton("Graphics update (test)…", self, #selector(gfxUpdate))
         webBtn = bigButton("TV apps in the Dock…", self, #selector(toggleWebApps))
         let row = NSStackView(views: [undoBtn, checkBtn, reportBtn, recordBtn]); row.distribution = .fillEqually; row.spacing = 16
-        // two to a row, so the window fits a 1280x800 screen
+        // two or three to a row; the window scrolls when the rows don't all fit
         func pair(_ a: NSView, _ b: NSView) -> NSStackView { let r = NSStackView(views: [a, b]); r.distribution = .fillEqually; r.spacing = 16; return r }
         let sw0 = pair(backupBtn, reclaimBtn), sw1 = pair(airdropBtn, wccBtn), sw2 = pair(screenBtn, logBtn)
         let sw3 = NSStackView(views: [gfxBtn, tvBtn, webBtn]); sw3.distribution = .fillEqually; sw3.spacing = 16
@@ -576,19 +584,54 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainStack = NSStackView(views: [title, versions, status, bar, updateBtn, row, sw0, sw1, sw5, sw2, sw3, sw4, restartRow, scroll])
         mainStack.orientation = .vertical; mainStack.alignment = .leading; mainStack.spacing = 18
         mainStack.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(mainStack)
-        for v in [updateBtn!, row, sw0, sw1, sw2, sw3, sw4, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
+        // everything in a scroll view: on a scaled screen the rows can be taller than the window
+        let outer = NSScrollView(); outer.hasVerticalScroller = true; outer.drawsBackground = false
+        outer.translatesAutoresizingMaskIntoConstraints = false
+        let doc = FlippedView(); doc.translatesAutoresizingMaskIntoConstraints = false
+        outer.documentView = doc
+        root.addSubview(outer)
+        doc.addSubview(mainStack)
+        for v in [updateBtn!, row, sw0, sw1, sw5, sw2, sw3, sw4, restartRow!, bar, scroll, status, versions] as [NSView] { v.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true }
         NSLayoutConstraint.activate([
-            mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 36),
-            mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -36),
-            mainStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 28),
-            mainStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -28),
-            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
+            outer.leadingAnchor.constraint(equalTo: root.leadingAnchor), outer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            outer.topAnchor.constraint(equalTo: root.topAnchor), outer.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            doc.leadingAnchor.constraint(equalTo: outer.contentView.leadingAnchor), doc.topAnchor.constraint(equalTo: outer.contentView.topAnchor),
+            doc.widthAnchor.constraint(equalTo: outer.contentView.widthAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 36),
+            mainStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -36),
+            mainStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 28),
+            mainStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -28),
+            scroll.heightAnchor.constraint(equalToConstant: 160),
         ])
         buildPasswordPanel(root)
+        if layoutTest != nil { DispatchQueue.main.async { exit(self.layoutReport(doc: doc, outer: outer)) }; return }
         window.center(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         updateBtn.isEnabled = false
         check()
+    }
+    /// --layout-check WxH (CI): every button inside the window's width with its whole title, the rest reachable by scrolling
+    func layoutReport(doc: NSView, outer: NSScrollView) -> Int32 {
+        window.layoutIfNeeded(); doc.layoutSubtreeIfNeeded()
+        // the longest titles each button can show
+        safariBtn.title = "Safari graphics (test): on, waiting for Safari to be closed"
+        wccBtn.title = "Wi-Fi country (for AirDrop): EG, tap to turn off"
+        airdropBtn.title = "AirDrop (test): off, tap to turn on"
+        window.layoutIfNeeded(); doc.layoutSubtreeIfNeeded()
+        var bad = 0
+        func walk(_ v: NSView) {
+            if let b = v as? NSButton, !b.isHiddenOrHasHiddenAncestor {
+                let f = b.convert(b.bounds, to: doc)
+                let need = b.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: f.width, height: 10000)).height ?? 0
+                let ok = f.minX >= 0 && f.maxX <= doc.bounds.width + 0.5 && need <= f.height + 0.5
+                print("\(ok ? "ok  " : "BAD ") \(Int(f.minX))..\(Int(f.maxX)) of \(Int(doc.bounds.width)), title needs \(Int(need)) of \(Int(f.height)): \(b.title)")
+                if !ok { bad += 1 }
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(doc)
+        let content = outer.contentView.bounds.height
+        print("window \(Int(window.frame.width))x\(Int(window.frame.height)), content \(Int(doc.bounds.height)) tall, \(doc.bounds.height > content ? "scrolls" : "fits") in \(Int(content))")
+        return bad == 0 && window.frame.height <= (layoutTest?.height ?? 0) + 0.5 ? 0 : 1
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
     func windowShouldClose(_ s: NSWindow) -> Bool {
@@ -1275,6 +1318,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 signal(SIGPIPE, SIG_IGN)   // sudo may not read the password (no password needed): writing it must not end the app
 let args = Array(CommandLine.arguments.dropFirst())
 if let a = args.first, a.hasPrefix("--cli-") { exit(cli(args)) }
+/// --layout-check WxH: lay the window out for a screen of that size (points), report, quit
+let layoutTest: NSSize? = {
+    guard args.first == "--layout-check", args.count >= 2 else { return nil }
+    let p = args[1].split(separator: "x").compactMap { Double($0) }
+    return p.count == 2 ? NSSize(width: p[0], height: p[1]) : nil
+}()
 let app = NSApplication.shared
 let controller = Controller()
 app.delegate = controller
