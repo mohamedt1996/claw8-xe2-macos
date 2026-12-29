@@ -1281,7 +1281,10 @@ jobs:
           printf '    "AWDLListener" = "chan=44 tries=1"\n    "AWDLQueues" = "up=1 dropba=0/0/0/0"\n' > $T/io0.txt
           printf 'cat %s\n' $T/io0.txt > $T/io.sh; chmod 755 $T/io.sh
           ( sleep 7; printf '    "AWDLListener" = "chan=44 tries=1"\n    "AWDLQueues" = "up=1 dropba=1/1/0/0"\n' > $T/io0.txt ) &
+          # an AirDrop service on this Mac for the list to show (dns-sd prints when it sees one)
+          dns-sd -R ClawCITest _airdrop._tcp local. 8770 > /dev/null 2>&1 & RP=$!
           sudo env CLAW_CLAWMAC=$T/cm CLAW_AD_SECS=15 CLAW_AD_ANY=1 CLAW_AD_IOREG="sh $T/io.sh" bash wujie-lnl/claw-wujie-gfx.sh airdrop-record $T/out 2>&1 | tail -6
+          kill $RP
           z=$(ls $T/out/ClawMac-report-*.zip | head -1); chk test -n "$z"; unzip -q -o "$z" -d $T/u
           r=$(ls $T/u/*/saved-airdrop-recording.txt | head -1); chk test -n "$r"; sed -n '1,/== AirDrop daemons/p' "$r"
           for w in '== AirDrop recording' 'build test01' 'pf / netagent:' '== counters every 5 s' '-- +5s awdl0' '== awdl0 TCP and UDP headers' '== AirDrop daemons' "== the driver's AWDL" '== AirDrop services seen' 'awdl0: index'; do chk grep -qF -- "$w" "$r"; done
@@ -1289,6 +1292,7 @@ jobs:
           # interface numbers in dns-sd's (decimal) form, as the system gives them; dns-sd's own lines kept after it was stopped
           chk grep -q "en0: index $(python3 -c 'import socket; print(socket.if_nametoindex("en0"))') " "$r"
           chk sh -c "sed -n '/== AirDrop services seen/,/== awdl0 TCP/p' '$r' | grep -q 'Browsing for _airdrop._tcp'"
+          chk sh -c "sed -n '/== AirDrop services seen/,/== awdl0 TCP/p' '$r' | grep -q 'Add .*ClawCITest'"
           chk sh -c "sed -n '/-- +0s/,/-- +5s/p' '$r' | grep -q 'dropba=0/0/0/0'"
           chk grep -q 'dropba=1/1/0/0' "$r"
           # nothing left running or behind

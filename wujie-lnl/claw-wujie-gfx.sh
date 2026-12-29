@@ -1357,7 +1357,7 @@ airdrop_record() {   # <folder>
 	q() { sed -E "s/\"[^\"]*\"/\"<q>\"/g; s/'[^']*'/'<q>'/g" | cut -c1-400; }
 	{ cat "$W/head.txt"; echo; echo "== counters every 5 s, and the driver's AWDL values (all at +0s, then what changed)"; cat "$W/samples.txt"
 	  echo; echo "== AirDrop daemons (sharingd, rapportd, nearbyd, wifip2pd; quoted text left out)"; ends "$W/daemons.txt" 12000 | q
-	  echo; echo "== AirDrop services seen (dns-sd -B _airdrop._tcp: Add or Rmv, interface index, instance)"; ends "$W/dnssd.txt" 500
+	  echo; echo "== AirDrop services seen (dns-sd -B _airdrop._tcp: Add or Rmv, interface index, instance)"; { [ -s "$W/dnssd.txt" ] && ends "$W/dnssd.txt" 500 || echo "(none seen)"; }
 	  echo; echo "== awdl0 TCP and UDP headers (5353 left out)"; ends "$W/tcp.txt" 2000
 	  echo; echo "== the driver's AWDL and itlwm lines"; ends "$W/driver.txt" 3000 | q; } > "$R/airdrop-recording.txt"
 	rm -rf "$W"; trap - EXIT INT TERM HUP
