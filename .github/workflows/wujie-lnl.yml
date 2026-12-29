@@ -1359,6 +1359,8 @@ jobs:
           }
           SWIFT
           sed -i '' 's/^          //' ua.swift; swiftc -O -o ua ua.swift || { echo "::error::helper didn't build"; exit 1; }
+          # the keyboard's process takes a moment to quit: up to 10 tries
+          settle() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do ./ua > "$1"; grep -q "$2" "$1" && break; done; cat "$1"; }
           ./ua off | tee s0.txt; chk grep -q "keyboard=off" s0.txt
           if [ "${{ matrix.setting }}" = on ]; then
             sudo bash wujie-lnl/claw-wujie-gfx.sh login-keyboard | tee lk.log; chk grep -q "turned on" lk.log
@@ -1372,14 +1374,14 @@ jobs:
             # a start after a crash while locked puts his setting back: saved "off", the keyboard left on
             defaults write $D lockKeyboardPrior -bool false; ./ua on | tee c1.txt; chk grep -q "keyboard=on" c1.txt
             $K --lock-keyboard-only > kb0.log 2>&1 & P0=$!; sleep 3; kill $P0; cat kb0.log
-            ./ua | tee c2.txt; chk grep -q "keyboard=off running=no" c2.txt
+            settle c2.txt "keyboard=off running=no"; chk grep -q "keyboard=off running=no" c2.txt
             chk test "$(defaults read $D lockKeyboardPrior 2>&1 | grep -c 'does not exist')" = 1
           fi
           ./ua lock | tee st.txt; sleep 8; ./ua | tee st2.txt
           if grep -q 'locked=yes' st2.txt; then
             if [ "${{ matrix.setting }}" = on ]; then
               chk grep -q "running=yes" st2.txt
-              ./ua unlock | tee st3.txt; sleep 3; ./ua | tee st4.txt   # the unlock: his setting (off) comes back
+              ./ua unlock | tee st3.txt; settle st4.txt "keyboard=off running=no"   # the unlock: his setting (off) comes back
               chk grep -q "keyboard=off running=no" st4.txt
               chk test "$(defaults read $D lockKeyboardPrior 2>&1 | grep -c 'does not exist')" = 1
               # his setting on: left on after the unlock
