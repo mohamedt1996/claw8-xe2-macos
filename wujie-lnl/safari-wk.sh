@@ -275,9 +275,11 @@ stage1() {
 	ok "the driver folders are root's alone"
 	mkdir -p "$ST"; chmod 755 "$ST"
 	{ echo "boot=$(boot_id)"; echo "pid=$$"; } > "$ST/testing"
-	# the helper removes this mount once the Preview is closed if this job ends without doing it (Claw Update closed)
-	launchctl kickstart system/com.claw.safariwk >/dev/null 2>&1
+	# the helper removes this mount once the Preview is closed if this job ends without doing it (Claw Update closed):
+	# started after the mount (before it, a helper with the switch off saw nothing mounted and ended at once), and it
+	# stays while this job runs
 	do_mount stp
+	launchctl kickstart system/com.claw.safariwk >/dev/null 2>&1
 	if run_page stp "$ST/stage1.txt"; then say ""; say "PASS: the Preview drew everything with the Claw's driver. Safari's switch can be turned on now."
 	else say ""; say "FAIL: $(kv "$ST/stage1.txt" why). Safari stays as it is."; fi
 	do_unmount stp wait
@@ -351,7 +353,7 @@ daemon() {
 			set_now off
 			# switched off with our rules still mounted: removed as soon as Safari is closed (never closes it)
 			if mounted safari; then [ -z "$(users_text safari)" ] && do_unmount safari >> "$LOG" 2>&1
-			elif ! mounted stp; then exit 0; fi
+			elif ! mounted stp && ! job_alive "$ST/testing"; then exit 0; fi
 			sleepw 10; continue
 		fi
 		# on: Safari's first check runs (or ran in this start), or it passed for this macOS build and driver

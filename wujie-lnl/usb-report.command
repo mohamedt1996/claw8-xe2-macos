@@ -155,6 +155,12 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	echo "-- AirDrop: awdl0, the driver's AWDL lines, sharingd's errors"
 	ifconfig awdl0 2>/dev/null | grep -E 'flags|status|inet6' | sed -E 's/([0-9a-f]{2}:){5}[0-9a-f]{2}/<address>/g' | head -4; [ -z "$(ifconfig awdl0 2>/dev/null)" ] && echo "no awdl0 interface"
 	log show --last boot --style compact --predicate '(senderImagePath CONTAINS[c] "Airport" AND eventMessage CONTAINS[c] "awdl") OR (process == "sharingd" AND messageType IN {16, 17})' 2>/dev/null | tail -30
+	# pf and the user-space network path ("pf" and 0: AirDrop's QUIC runs without pacing; OpenCore's
+	# PowerTimeoutKernelPanic can cause it), and the driver's AirDrop queues (dropba=: receive sessions dropped when
+	# the listener moved / DELBAs sent / renewed by the iPhone / given up)
+	echo "pf / netagent: $(sysctl -n net.filter_state 2>/dev/null | tr '\n' ' ')/ $(sysctl -n net.link.generic.system.enable_netagent 2>/dev/null)"
+	ioreg -lw0 2>/dev/null | grep -m1 -E '"AWDLQueues"' | sed -E 's/^[ |]*//; s/([0-9a-f]{2}:){5}[0-9a-f]{2}/<address>/g' | cut -c1-700
+	ioreg -lw0 2>/dev/null | grep -E '"AWDL(Listener|ListenerPick|AdvertisedChanSeq|PeerChanSeq|ListenByChan|PeerSocialMap|RxUcChan44|RxUcChan149|RxUcChan6|RxUcData|DataRxUnicast|DataTxUnicast|BaRespSent|BaRespErr|MldTxBa)"' | sed -E 's/^[ |]*//; s/([0-9a-f]{2}:){5}[0-9a-f]{2}/<address>/g' | cut -c1-300 | head -20
 	# AirDrop on the BE201 (wqhqq1/Airportitlwm-BE201, macOS 26.7.3) failed while the country stayed unset (ZZ / 0) and
 	# worked once Wi-Fi off and on set it: the country now, the one logged at each start, the driver's country lines,
 	# and the 5 GHz channels macOS lists (AirDrop listens on 44 or 149)
@@ -162,6 +168,7 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	system_profiler SPAirPortDataType 2>/dev/null | awk -F': *' '/Country Code:/ && !c {print "country now: " $2; c=1} /Supported Channels:/ && !s {print "supported channels: " $2; s=1} /AirDrop Channel:/ && !a {print "AirDrop channel: " $2; a=1} /Current Network Information:/ {n=1} n && /Channel:/ && !h {print "joined network channel: " $2; h=1}' | cut -c1-400
 	echo "-- Wi-Fi country: what the driver told macOS and its three sources (firmware, macOS, joined network), each change with its time; the switch"
 	ioreg -lw0 2>/dev/null | grep -m1 '"ItlwmCountry"' | sed 's/^[ |]*//'
+	ioreg -lw0 2>/dev/null | grep -m1 '"ClawCountryTestMode"' | sed 's/^[ |]*//' || echo "country test mode: not used"
 	case " $(sysctl -n kern.bootargs 2>/dev/null) " in *" itlwm_cc="*) echo "Wi-Fi country switch: on ($(sysctl -n kern.bootargs | tr ' ' '\n' | grep '^itlwm_cc='))";; *) echo "Wi-Fi country switch: off";; esac
 	log show --last boot --style compact --predicate '(process == "kernel" AND eventMessage BEGINSWITH "itlwm: country") OR (process == "airportd" AND (eventMessage CONTAINS[c] "country" OR eventMessage CONTAINS[c] "awdl"))' 2>/dev/null | grep -v -i 'ssid' | sed -E "s/\"[^\"]*\"/\"<name>\"/g; s/'[^']*'/'<name>'/g" | cut -c1-220 | tail -60
 	ioreg -lw0 2>/dev/null | grep -m1 '"ItlwmBssCountry"' | sed 's/^[ |]*/joined network'"'"'s country (driver): /' || echo "joined network's country (driver): none yet"

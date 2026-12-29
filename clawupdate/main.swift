@@ -393,6 +393,11 @@ func setWebApps(_ on: Bool, log: (String) -> Void) -> Int32 {
     return 0
 }
 
+/// Record an AirDrop try: 3 minutes of the AirDrop daemons' and the driver's lines, then the report zip with it in it
+func recordAirdrop(to dir: String, password: String, log: @escaping (String) -> Void) -> Int32 {
+    run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" airdrop-record \"$1\"", [dir]),
+        stdin: (password + "\n").data(using: .utf8), onLine: log).0
+}
 /// Save report: both reports made now plus the saved ones, one zip on the Desktop, private details left out
 func saveReport(to dir: String, password: String, log: @escaping (String) -> Void) -> Int32 {
     run("/usr/bin/sudo", sudoArgs("bash \"$CLAW_CLAWMAC/claw-gfx/claw-wujie-gfx.sh\" reports-zip \"$1\"", [dir]),
@@ -514,7 +519,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let status = label("Checking for updates…", size: 18, color: .secondaryLabelColor)
     let bar = NSProgressIndicator()
     let logView = NSTextView()
-    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, wccBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, fpBtn: NSButton!, fpSudoBtn: NSButton!, reportBtn: NSButton!, gfxBtn: NSButton!, webBtn: NSButton!, safariBtn: NSButton!
+    var updateBtn: NSButton!, undoBtn: NSButton!, checkBtn: NSButton!, restartBtn: NSButton!, laterBtn: NSButton!, airdropBtn: NSButton!, wccBtn: NSButton!, sdBtn: NSButton!, backupBtn: NSButton!, logBtn: NSButton!, screenBtn: NSButton!, reclaimBtn: NSButton!, tvBtn: NSButton!, fpBtn: NSButton!, fpSudoBtn: NSButton!, reportBtn: NSButton!, recordBtn: NSButton!, gfxBtn: NSButton!, webBtn: NSButton!, safariBtn: NSButton!
     var wccWanted: String??   // the country set in this session ("" for off), the drive's state until the next restart
     var airdropWanted: Bool?, sdWanted: Bool?, logWanted: Bool?, screenWanted: Bool?, fpWanted: Bool?, fpSudoWanted: Bool?   // set by the switch in this session: the drive's state until the next restart
     var mainStack: NSStackView!, restartRow: NSStackView!
@@ -539,6 +544,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         undoBtn = bigButton("Undo last update", self, #selector(undo))
         checkBtn = bigButton("Check again", self, #selector(check))
         reportBtn = bigButton("Save report", self, #selector(saveReportTapped))
+        recordBtn = bigButton("Record an AirDrop try", self, #selector(recordAirdropTapped))
         restartBtn = bigButton("Restart now", self, #selector(restart), primary: true)
         laterBtn = bigButton("Later", self, #selector(later))
         airdropBtn = bigButton("AirDrop (test): off", self, #selector(toggleAirdrop))
@@ -551,7 +557,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         tvBtn = bigButton("Apple TV test: off", self, #selector(toggleTvTest))
         gfxBtn = bigButton("Graphics update (test)…", self, #selector(gfxUpdate))
         webBtn = bigButton("TV apps in the Dock…", self, #selector(toggleWebApps))
-        let row = NSStackView(views: [undoBtn, checkBtn, reportBtn]); row.distribution = .fillEqually; row.spacing = 16
+        let row = NSStackView(views: [undoBtn, checkBtn, reportBtn, recordBtn]); row.distribution = .fillEqually; row.spacing = 16
         // two to a row, so the window fits a 1280x800 screen
         func pair(_ a: NSView, _ b: NSView) -> NSStackView { let r = NSStackView(views: [a, b]); r.distribution = .fillEqually; r.spacing = 16; return r }
         let sw0 = pair(backupBtn, reclaimBtn), sw1 = pair(airdropBtn, wccBtn), sw2 = pair(screenBtn, logBtn)
@@ -601,7 +607,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setBusy(_ b: Bool) {
         DispatchQueue.main.async {
             self.busy = b
-            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.wccBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.fpBtn, self.fpSudoBtn, self.reportBtn, self.gfxBtn, self.webBtn, self.safariBtn] { x?.isEnabled = !b }
+            for x in [self.updateBtn, self.undoBtn, self.checkBtn, self.airdropBtn, self.wccBtn, self.sdBtn, self.backupBtn, self.logBtn, self.screenBtn, self.reclaimBtn, self.tvBtn, self.fpBtn, self.fpSudoBtn, self.reportBtn, self.recordBtn, self.gfxBtn, self.webBtn, self.safariBtn] { x?.isEnabled = !b }
             if !b { self.refreshButtons() }
         }
     }
@@ -846,7 +852,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let a = NSAlert()
         a.messageText = on ? "Set the Wi-Fi country to \(cc)?" : "Turn off Wi-Fi country (for AirDrop)?"
         a.informativeText = on
-            ? "For AirDrop: the Claw's Wi-Fi uses the channels of \(cc), the country of this Mac's time zone (\(p.country)), instead of the one its Wi-Fi chip picks from nearby networks. AirDrop's channel follows the country, so a phone and the Claw can meet on the same one. A 5 GHz network on a high channel may disappear while this is on; it isn't turned on while yours is on 5 GHz above channel 48 (yours now: \(p.channel)). If Wi-Fi can't find your network after a restart, a notice says so: turn this off again here. Only one boot option changes; graphics, the Accel result and your serials stay. The EFI is backed up first. It takes effect after a restart."
+            ? "For AirDrop: the Claw's Wi-Fi uses the channels of \(cc), the country of this Mac's time zone (\(p.country)), instead of the one its Wi-Fi chip picks from nearby networks. AirDrop's channel follows the country, so a phone and the Claw can meet on the same one. A 5 GHz network on a high channel may disappear while this is on; it isn't turned on while yours is on 5 GHz above channel 48 (yours now: \(p.channel)). If Wi-Fi can't find your network after a restart, a notice says so: turn this off again here. Some Intel Wi-Fi chips take a set country only in a timed test mode, which can drop Wi-Fi after about 2 hours until it comes back about 15 minutes later (seen on another Intel card, not known yet for the Claw's): if that happens, turn this off here. Only one boot option changes; graphics, the Accel result and your serials stay. The EFI is backed up first. It takes effect after a restart."
             : "The Wi-Fi chip chooses its country again, as before. Only one boot option changes. It takes effect after a restart."
         a.addButton(withTitle: on ? "Set \(cc)" : "Turn off"); a.addButton(withTitle: "Cancel")
         if on && !(p.country.count >= 2 && p.country.prefix(2).allSatisfy({ $0.isUppercase })) {
@@ -1144,6 +1150,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.global().async {
                 let rc = saveReport(to: desk, password: pw, log: self.log)
                 self.setStatus(rc == 0 ? "Report saved on your Desktop as ClawMac-report-….zip. Your serial number, names, addresses and device names are left out." : "The report wasn't saved (reason in the list below).",
+                               rc == 0 ? .systemGreen : .systemRed)
+                if rc == 0 { DispatchQueue.main.async { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: desk) } }
+                self.setBusy(false)
+            }
+        }
+    }
+    @objc func recordAirdropTapped() {
+        guard !busy, clawmacPresent() else { return }
+        let a = NSAlert()
+        a.messageText = "Record an AirDrop try?"
+        a.informativeText = "For 3 minutes the Claw records what AirDrop and the Wi-Fi driver do (no file contents). Start, then send a photo from your iPhone to the Claw. If the iPhone asks for a code, click Get AirDrop Code in the notification on the Claw (or in Notification Center, under the clock) and type that code on the iPhone. Afterwards a report is saved on your Desktop, with your serial number, names, addresses and device names left out."
+        a.addButton(withTitle: "Start"); a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let desk = NSHomeDirectory() + "/Desktop"
+        askPassword("Your Mac password, to record the AirDrop try") { pw in
+            guard let pw = pw else { return }
+            self.setBusy(true); self.setStatus("Recording for 3 minutes: send from your iPhone now. Then the report is made (up to 5 minutes)…", .labelColor)
+            DispatchQueue.global().async {
+                let rc = recordAirdrop(to: desk, password: pw, log: self.log)
+                self.setStatus(rc == 0 ? "Recorded. Report saved on your Desktop as ClawMac-report-….zip." : "The recording wasn't saved (reason in the list below).",
                                rc == 0 ? .systemGreen : .systemRed)
                 if rc == 0 { DispatchQueue.main.async { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: desk) } }
                 self.setBusy(false)

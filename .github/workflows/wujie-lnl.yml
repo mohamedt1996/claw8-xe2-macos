@@ -214,6 +214,10 @@ jobs:
           git -C eric apply -p1 "$PWD/wujie-lnl/eric-bt-flr.patch"
           # each change of the country macOS is told is logged, with its three sources (AirDrop's channel follows it)
           git -C eric apply -p1 "$PWD/wujie-lnl/eric-country-log.patch"
+          # AirDrop: a receive Block Ack session dropped when the listener moves is ended with a DELBA (ForbiddenItlwm 00b829d)
+          git -C eric apply -p1 "$PWD/wujie-lnl/eric-awdl-delba.patch"
+          # the report says when the firmware took itlwm_cc only in Intel's timed test mode (Wi-Fi can drop after a while)
+          git -C eric apply -p1 "$PWD/wujie-lnl/eric-cc-testmode.patch"
           cp -R MacKernelSDK eric/MacKernelSDK   # its prepare script edits the SDK in place
           cd eric
           python3 scripts/prepare_tahoe_sdk.py
@@ -225,6 +229,8 @@ jobs:
           grep 'iwlwifi-bz-b0-fm-c0' ../eric-strings.txt | sort -u || { echo "::error::no bz-b0-fm firmware"; exit 1; }
           grep -q 'PCIe FLR %u starting (waited %u ms for Bluetooth' ../eric-strings.txt || { echo "::error::eric-bt-flr.patch not in the build"; exit 1; }
           grep -q 'itlwm: country %s' ../eric-strings.txt || { echo "::error::eric-country-log.patch not in the build"; exit 1; }
+          grep -q ' dropba=%u/%u/%u/%u' ../eric-strings.txt || { echo "::error::eric-awdl-delba.patch not in the build"; exit 1; }
+          grep -q 'in test mode since' ../eric-strings.txt || { echo "::error::eric-cc-testmode.patch not in the build"; exit 1; }
           plutil -extract IOKitPersonalities xml1 -o ../eric-pers.xml "$k/Contents/Info.plist"
           grep -qi 0xa8408086 ../eric-pers.xml
           grep -q 'ItlwmBssCountry' ../eric-strings.txt || { echo "::error::AirportItlwm without the joined network's country"; exit 1; }
@@ -392,7 +398,7 @@ jobs:
             cp wujie/LICENSES/* out/x/ 2>/dev/null || true
           fi
           cp eric/LICENSE out/x/AirportItlwm-LICENSE.txt; cp eric/iwlwifi-firmware-license out/x/iwlwifi-firmware-license.txt
-          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release, with wujie-lnl/eric-bss-country.patch, eric-bt-flr.patch and eric-country-log.patch)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
+          printf 'AirportItlwm.kext: %s @ %s (Tahoe 26.4+, Release, with wujie-lnl/eric-bss-country.patch, eric-bt-flr.patch, eric-country-log.patch, eric-awdl-delba.patch and eric-cc-testmode.patch)\nClawPad.kext, clawpad, ClawKeyboard.app: claw8-xe2-macos @ %s (GPL-2.0)\n' \
             "$ERIC_URL" "$ERIC_COMMIT" "$GITHUB_SHA" > out/x/SOURCES.txt
           (cd out/x && zip -qry ../ClawMac-extra-kexts.zip .)
           unzip -l out/ClawMac-extra-kexts.zip | tail -3
@@ -1247,7 +1253,33 @@ jobs:
           echo "== 17. off with Safari open: it asks him to quit Safari, then Apple's rules are back"
           runq off.log Safari sudo bash $S off; chk nowk; chk test ! -f $ST/on; chk sh -c "! grep -q 'could not unmount' off.log"
           bash $S status
-          echo "RESULT: locked before the Preview test; unsafe folders and a changed rule file refused; the Preview test failed and passed with the rule in force; Safari's switch mounted after Safari was quit and allowed only our folders; other apps opened; the mount survived a helper update; a crash, Safari never closed, a stopped check, no check on file and an unfinished start each turned it off and left nothing mounted; on again over a live mount passed; off waited for Safari"
+          echo "== 18. the Preview test job stopped while the Preview is open (Claw Update closed): the helper keeps watch and removes the mount once the Preview is quit"
+          sudo env $E CLAW_WK_TEST=1 bash $S test > k.log 2>&1 &
+          for i in $(seq 1 60); do wkm "$R" && pgrep -x "Safari Technology Preview" >/dev/null && break; sleep 2; done
+          chk wkm "$R"; sleep 5; sudo pkill -f "$S test"; sleep 3; cat k.log
+          chk wkm "$R"; chk sh -c "sudo launchctl print system/com.claw.safariwk | grep -q 'state = running'"
+          pkill -x "Safari Technology Preview"
+          for i in $(seq 1 30); do wkm "$R" || break; sleep 2; done; chk nowk; chk test "$(sumres "$R")" = "$r0"
+          for i in $(seq 1 15); do sudo launchctl print system/com.claw.safariwk | grep -q 'state = running' || break; sleep 2; done
+          chk sh -c "! sudo launchctl print system/com.claw.safariwk | grep -q 'state = running'"
+          sudo cp $T/stage1.pass $ST/stage1.txt
+          echo "RESULT: locked before the Preview test; unsafe folders and a changed rule file refused; the Preview test failed and passed with the rule in force; Safari's switch mounted after Safari was quit and allowed only our folders; other apps opened; the mount survived a helper update; a crash, Safari never closed, a stopped check, no check on file and an unfinished start each turned it off and left nothing mounted; on again over a live mount passed; off waited for Safari; a stopped Preview test left nothing mounted once the Preview was quit"
+      - name: AirDrop recording (Claw Update's Record an AirDrop try), 10 seconds, and what the report zip leaves out
+        if: always()
+        timeout-minutes: 10
+        run: |
+          set +e -uo pipefail; F=0; chk() { "$@" || { echo "::error::failed: $*"; F=1; }; }
+          T=$(mktemp -d); mkdir -p $T/cm/reports $T/out; echo test01 > $T/cm/claw-build.txt
+          printf 'peer 11:22:33:44:55:66 at fe80::1c2b:3d4e:5f60:7182%%awdl0 again 11:22:33:44:55:66, other 66:55:44:33:22:11\nsender Somebody\xe2\x80\x99s iPhone (Somebodys-iPhone.local) somebody@example.com +20 100 123 4567\nbuild sha %s\n' $(printf 'a%.0s' {1..64}) > $T/cm/reports/planted.txt
+          sudo env CLAW_CLAWMAC=$T/cm CLAW_AD_SECS=10 bash wujie-lnl/claw-wujie-gfx.sh airdrop-record $T/out 2>&1 | tail -6
+          z=$(ls $T/out/ClawMac-report-*.zip | head -1); chk test -n "$z"; unzip -q -o "$z" -d $T/u
+          r=$(ls $T/u/*/saved-airdrop-recording.txt | head -1); chk test -n "$r"; head -12 "$r"
+          for w in '== AirDrop recording' 'build test01' 'pf / netagent:' '== counters every 5 s' '-- +5s awdl0' '== awdl0 TCP and UDP headers' '== AirDrop daemons'; do chk grep -qF -- "$w" "$r"; done
+          p=$(ls $T/u/*/saved-planted.txt); cat "$p"
+          chk grep -q '<address 1> at <peer 2>%awdl0 again <address 1>, other <address 3>' "$p"
+          chk grep -q 'sender <device> (<host>.local) <account> <number>' "$p"
+          chk grep -q "build sha $(printf 'a%.0s' {1..64})" "$p"   # sums stay outside the recording
+          exit $F
       - name: Graphics report lines
         if: always()
         run: sed -n '/Safari graphics (safari-wk/,/system volume (read only)/p' wujie-lnl/graphics-report.command | head -5; sudo cat /usr/local/share/claw/safari/safari-wk.log 2>/dev/null | tail -40

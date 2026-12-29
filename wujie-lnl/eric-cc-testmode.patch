@@ -1,0 +1,21 @@
+diff --git a/itlwm/hal_iwx/ItlIwx.cpp b/itlwm/hal_iwx/ItlIwx.cpp
+index 1315ca7..7c87221 100644
+--- a/itlwm/hal_iwx/ItlIwx.cpp
++++ b/itlwm/hal_iwx/ItlIwx.cpp
+@@ -16345,6 +16345,16 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2,
+         err = EOPNOTSUPP;
+         goto out;
+     }
++    /*
++     * ClawMac (wujie-lnl/eric-cc-testmode.patch): the firmware took itlwm_cc only in Intel's timed test mode, which
++     * can end the connection after a while (Eric docs/Intel-Wi-Fi-7.md: about two hours on BE200). Shown in the report.
++     */
++    if (oem && sc->sc_pcitag) {
++        char note[48];
++        snprintf(note, sizeof(note), "%.2s in test mode since %llu s", alpha2,
++            (unsigned long long)(iwx_uptime_us() / 1000000ULL));
++        sc->sc_pcitag->setProperty("ClawCountryTestMode", note);
++    }
+ 
+     err = iwx_validate_mcc_profile(&response);
+     if (err) {

@@ -35,7 +35,7 @@ MODE=""
 if [ "$CMD" = mode ]; then MODE=${1:-}; shift || true; fi
 MODE_ARG=""; if [ "$CMD" = ladder ]; then MODE_ARG=${1:-start}; shift || true; fi
 GFXN_DIR=""; [ "$CMD" = gfx-next ] && [ "${1:-}" = install ] && GFXN_DIR=${2:-}
-POS=""; case $CMD in apply-update|efi-restore|airdrop|wificc|safari-wk|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim|gfx-next|reports-zip) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
+POS=""; case $CMD in apply-update|efi-restore|airdrop|wificc|safari-wk|fingerprint|sdcard|backup|restore-backup|bootlog|screen2|reclaim|gfx-next|reports-zip|airdrop-record) case ${1:-} in --*|"") ;; *) POS=$1; shift;; esac;; esac
 [ "$CMD" = gfx-next ] && [ "$POS" = install ] && [ -n "$GFXN_DIR" ] && shift
 while [ $# -gt 0 ]; do case $1 in --efi) EFIARG=${2:-}; shift 2;; --accel) ACCEL=yes; shift;; --keep-mode) KEEP=yes; shift;;
 	*) echo "unknown argument $1"; exit 2;; esac; done
@@ -1270,6 +1270,49 @@ gfxn_undo_manual() {   # Claw Update's "go back": today's files back, used from 
 	efi_unmount; gfxn_note "went back to the earlier graphics driver"
 	ok "the earlier graphics driver is back: restart to use it"
 }
+# One AirDrop try, recorded (as Eric-AirportItlwm's "Grab bug logs", trimmed): for CLAW_AD_SECS (180) seconds the
+# AirDrop daemons' and the Wi-Fi driver's log lines, awdl0's TCP and UDP headers (no contents, no 5353), and every
+# 5 seconds awdl0's counters and the driver's AWDL values that changed. Then the report zip as Save report makes it,
+# with the recording in it (addresses become peer numbers there; names, accounts and device names are left out).
+airdrop_record() {   # <folder>
+	local dest=$1 R W secs=${CLAW_AD_SECS:-180} t p1 p2 prev cur u
+	[ -d "$dest" ] || die "no folder $dest"
+	R="$CLAWMAC_ROOT/reports"; mkdir -p "$R" 2>/dev/null || R=/var/tmp/claw-reports; mkdir -p "$R"
+	W=$(mktemp -d /tmp/claw-airdrop.XXXXXX)
+	{
+		echo "== AirDrop recording $(date '+%Y-%m-%d %H:%M:%S') for $secs s, build $(cat "$CLAWMAC_ROOT/claw-build.txt" 2>/dev/null || echo ?)"
+		echo "macOS $(sw_vers -productVersion 2>/dev/null) ($(sw_vers -buildVersion 2>/dev/null))"
+		echo "switches: $(sysctl -n kern.bootargs 2>/dev/null | tr ' ' '\n' | grep -E '^-itlawdl|^itlwm_cc=' | tr '\n' ' ')"
+		# pf and the user-space network path (ForbiddenItlwm TROUBLESHOOTING: "pf" and 0 mean AirDrop's QUIC runs
+		# without pacing; OpenCore's PowerTimeoutKernelPanic can cause it)
+		echo "pf / netagent: $(sysctl -n net.filter_state 2>/dev/null | tr '\n' ' ')/ $(sysctl -n net.link.generic.system.enable_netagent 2>/dev/null)"
+		u=$(stat -f %Su /dev/console 2>/dev/null)
+		[ -n "$u" ] && [ "$u" != root ] && echo "AirDrop receiving: $(sudo -u "$u" defaults read com.apple.sharingd DiscoverableMode 2>/dev/null || echo "not set (Contacts Only)")"
+		ifconfig awdl0 2>/dev/null | grep -E 'flags|status' | head -2 || echo "no awdl0"
+	} > "$W/head.txt"
+	/usr/bin/log stream --style compact --info --predicate 'process IN {"sharingd","rapportd","wifip2pd","nearbyd"} OR (process == "kernel" AND (eventMessage CONTAINS[c] "awdl" OR eventMessage CONTAINS[c] "itlwm")) OR (process == "mDNSResponder" AND eventMessage CONTAINS[c] "awdl0")' > "$W/log.txt" 2>&1 & p1=$!
+	/usr/sbin/tcpdump -p -n -i awdl0 -tttt -l -q -s 96 'tcp or (udp and not port 5353)' > "$W/tcp.txt" 2>&1 & p2=$!
+	echo "  recording for $secs seconds: send from the iPhone now; if it asks for a code, click Get AirDrop Code in the notification on the Claw"
+	t=0; prev="$W/a0"; : > "$prev"
+	while [ $t -lt $secs ]; do
+		cur="$W/a$t"
+		{ echo "-- +${t}s awdl0: $(netstat -nI awdl0 -b 2>/dev/null | tail -1 | awk '{print "in", $5, "pkts", $7, "bytes, out", $8, "pkts", $10, "bytes"}')"
+		  netstat -an -p tcp 2>/dev/null | grep -c '\.8770 ' | sed 's/^/   AirDrop connections (8770): /'
+		  ioreg -rw0 -c AirportItlwm -d1 2>/dev/null | grep -E '^ *"AWDL' | sed 's/^ *//' | sort > "$cur"
+		  comm -13 "$prev" "$cur" | cut -c1-400 | sed 's/^/   /'
+		} >> "$W/samples.txt"
+		[ "$prev" = "$W/a0" ] || rm -f "$prev"; prev=$cur
+		sleep 5; t=$((t + 5))
+	done
+	kill $p1 $p2 2>/dev/null; wait $p1 $p2 2>/dev/null
+	{ cat "$W/head.txt"; echo; echo "== counters every 5 s, and the driver's AWDL values that changed"; cat "$W/samples.txt"
+	  echo; echo "== awdl0 TCP and UDP headers (5353 left out)"; tail -3000 "$W/tcp.txt"
+	  echo; echo "== AirDrop daemons and the driver's AWDL lines (quoted text left out)"
+	  tail -8000 "$W/log.txt" | sed -E "s/\"[^\"]*\"/\"<q>\"/g; s/'[^']*'/'<q>'/g" | cut -c1-400; } > "$R/airdrop-recording.txt"
+	rm -rf "$W"
+	ok "AirDrop try recorded ($(wc -l < "$R/airdrop-recording.txt" | tr -d ' ') lines); making the report"
+	reports_zip "$dest"
+}
 reports_zip() {   # <folder>: both reports made now, with the saved ones from CLAWMAC/reports, in one zip; private details left out
 	local dest=$1 W n u full host f sn uuid mlb rom z
 	[ -d "$dest" ] || die "no folder $dest"
@@ -1294,7 +1337,13 @@ reports_zip() {   # <folder>: both reports made now, with the saved ones from CL
 		CLAW_X="$sn|$uuid|$mlb|$rom|$full|$host|$u" perl -pi -e '
 			BEGIN { @x = grep { length($_) >= 3 } split /\|/, $ENV{CLAW_X}; @x = sort { length($b) <=> length($a) } @x; }
 			for my $v (@x) { s/\Q$v\E/<left out>/g; }
-			s/\b([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/<address>/g;
+			# one address keeps its number within a file, so each device can be followed (peer 1, peer 2)
+			s/\b((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})\b/"<address ".($m{lc $1} ||= ++$mn).">"/ge;
+			s/\b(fe80::[0-9A-Fa-f:]+)/"<peer ".($m{lc $1} ||= ++$mn).">"/ge;
+			s/\b[\w.-]+(?:\x27|\xe2\x80\x99)s\s+(?:iPhone|iPad|iMac|Mac(?:Book)?(?:\s+(?:Pro|Air))?|Apple Watch|AirPods\w*)\b/<device>/g;
+			s/\+\d[\d ()-]{7,}\d/<number>/g;
+			s/\b(?:[0-9a-f]{40}|[0-9a-f]{64})\b/<hash>/gi if $ARGV =~ /airdrop-recording/;
+			s/\b[\w-]+\.local\b/<host>.local/g;
 			s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<account>/g;
 			s/[a-z]+:\/\/[^\s"<>]+/<link>/g;
 			s/("?\b(?:USB Serial Number|kUSBSerialNumberString|IOPlatformSerialNumber|IOPlatformUUID|Serial Number(?: \(system\))?|Hardware UUID|Provisioning UDID|MLB|ROM)"?\s*[=:]\s*)"?[^",\n]+"?/$1<left out>/g;
@@ -1507,6 +1556,7 @@ bootlog) [ "${POS:-status}" = status ] || need_root; bootlog "${POS:-status}";;
 screen2) [ "${POS:-status}" = status ] || need_root; screen2 "${POS:-status}";;
 reclaim) reclaim "${POS:-status}";;
 reports-zip) need_root; reports_zip "${POS:?destination folder}";;
+airdrop-record) need_root; airdrop_record "${POS:?destination folder}";;
 backup) need_root; backup_setup "${POS:?destination folder}";;
 restore-backup) need_root; restore_backup "${POS:?backup folder}";;
 efi-restore) need_root; efi_restore "$POS";;

@@ -1,0 +1,183 @@
+diff --git a/itlwm/hal_iwx/ItlIwx.hpp b/itlwm/hal_iwx/ItlIwx.hpp
+index c75314a..a8fcc8a 100644
+--- a/itlwm/hal_iwx/ItlIwx.hpp
++++ b/itlwm/hal_iwx/ItlIwx.hpp
+@@ -602,6 +602,7 @@ public:
+     int iwx_awdl_ba_apply(struct iwx_softc *, uint8_t, uint8_t, uint16_t, uint16_t, int, uint8_t = 0);
+     void iwx_awdl_ba_reply(struct iwx_softc *);
+     static bool iwx_awdl_service_ba(struct ieee80211com *);
++    bool iwx_claw_tell_dropped(struct iwx_softc *);
+     void iwx_legacy_tx_ba_step(struct iwx_softc *, struct iwx_legacy_peer &);
+     void iwx_legacy_tx_ba_rx(struct iwx_softc *, struct iwx_legacy_peer &, const struct ieee80211_frame *, size_t, uint8_t);
+     void iwx_legacy_tx_ba_request(struct iwx_softc *, struct iwx_legacy_peer &);
+diff --git a/itlwm/hal_iwx/ItlIwxAWDL.cpp b/itlwm/hal_iwx/ItlIwxAWDL.cpp
+index d88f638..766b5fb 100644
+--- a/itlwm/hal_iwx/ItlIwxAWDL.cpp
++++ b/itlwm/hal_iwx/ItlIwxAWDL.cpp
+@@ -122,6 +122,60 @@
+ #include "ItlIwxAWDLInternal.hpp"
+ 
+ static const uint8_t iwx_awdl_zero_addr[IEEE80211_ADDR_LEN] = {};
++
++/*
++ * ClawMac (wujie-lnl/eric-awdl-delba.patch), after ForbiddenItlwm 00b829d "AWDL: tell a device when its receive
++ * session is dropped" (retropineaple, GPL-2.0): moving the standing listener (channel, width, discovery stage)
++ * removes the peer stations and their receive Block Ack sessions, and the peer isn't told. It can go on sending
++ * aggregates that nobody acknowledges, so a transfer to this Mac stops. Each such session is remembered here and,
++ * once the listener can send to that peer again, ended with a DELBA (reason 39), at most three times in 10 s; the
++ * peer then asks for a new one. A session the peer already renewed is left alone. Counters: "dropba=" in AWDLQueues.
++ */
++struct iwx_claw_dropped_ba {
++    uint8_t addr[IEEE80211_ADDR_LEN];
++    uint8_t tids, tries;
++    uint64_t since_us, next_us;
++};
++static struct iwx_claw_dropped_ba iwx_claw_dropped[4];
++static uint32_t iwx_claw_dropped_noted, iwx_claw_dropped_sent, iwx_claw_dropped_renewed, iwx_claw_dropped_expired;
++static constexpr uint8_t kClawDelbaTries = 3;
++static constexpr uint64_t kClawDelbaLifeUs = 10000000ULL, kClawDelbaRetryUs = 150000ULL;
++
++static void
++iwx_claw_note_dropped(const struct iwx_softc *sc, const uint8_t *addr, uint32_t staMask, uint64_t nowUs)
++{
++    if (!addr || (addr[0] & 1) || IEEE80211_ADDR_EQ(addr, iwx_awdl_zero_addr))
++        return;
++    uint8_t tids = 0;
++    for (const auto &ba : sc->sc_rxba_data)
++        if (ba.baid != IWX_RX_REORDER_DATA_INVALID_BAID && ba.sta_mask == staMask && ba.tid < 8)
++            tids |= uint8_t(1U << ba.tid);
++    if (!tids)
++        return;
++    struct iwx_claw_dropped_ba *e = nullptr;
++    for (auto &c : iwx_claw_dropped)
++        if (c.tids && IEEE80211_ADDR_EQ(c.addr, addr))
++            e = &c;
++    for (unsigned i = 0; !e && i < nitems(iwx_claw_dropped); i++)
++        if (!iwx_claw_dropped[i].tids)
++            e = &iwx_claw_dropped[i];
++    if (!e) {
++        e = &iwx_claw_dropped[0];
++        for (auto &c : iwx_claw_dropped)
++            if (c.since_us < e->since_us)
++                e = &c;
++        iwx_claw_dropped_expired++;
++        e->tids = 0;
++    }
++    const uint8_t fresh = uint8_t(tids & ~e->tids);
++    for (uint8_t t = fresh; t; t &= uint8_t(t - 1))
++        iwx_claw_dropped_noted++;
++    const uint8_t all = uint8_t(e->tids | tids);
++    memset(e, 0, sizeof(*e));
++    IEEE80211_ADDR_COPY(e->addr, addr);
++    e->tids = all;
++    e->since_us = e->next_us = nowUs;
++}
+ static constexpr uint8_t kAwdlBssid[IEEE80211_ADDR_LEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
+ 
+ static void iwx_awdl_listen_kick(struct iwx_softc *);
+@@ -853,6 +907,9 @@ iwx_awdl_dump(struct ieee80211com *ic, char *buf, size_t len)
+         (unsigned long long)retryMs(sc->sc_awdl_peer_rate_retry_us),
+         (unsigned long long)retryMs(sc->sc_awdl_secondary[0].retry_us),
+         (unsigned long long)retryMs(sc->sc_awdl_secondary[1].retry_us));
++    if (used < len)
++        used += snprintf(buf + used, len - used, " dropba=%u/%u/%u/%u", iwx_claw_dropped_noted,
++            iwx_claw_dropped_sent, iwx_claw_dropped_renewed, iwx_claw_dropped_expired);
+     for (unsigned i = 0; i < nitems(queues) && used < len; i++) {
+         const int qid = queues[i].qid;
+         if (qid <= 0 || qid >= (int)nitems(sc->txq)) {
+@@ -1577,7 +1634,78 @@ iwx_awdl_service_ba(struct ieee80211com *ic)
+         return pending;
+     }
+     that->iwx_awdl_ba_reply(sc);
+-    return sc->sc_awdl_ba_reply_pending;
++    return that->iwx_claw_tell_dropped(sc) || sc->sc_awdl_ba_reply_pending;
++}
++
++/* One DELBA per call for a receive session dropped under its peer (see iwx_claw_dropped above); true while some wait. */
++bool ItlIwx::
++iwx_claw_tell_dropped(struct iwx_softc *sc)
++{
++    struct ieee80211com *ic = &sc->sc_ic;
++    const uint64_t nowUs = iwx_uptime_us();
++    bool waiting = false;
++    const uint8_t chan = ic->ic_awdl_listen_chan;
++    const bool goChan = sc->sc_listener_go && iwx_awdl_listener_is_up(sc) && chan &&
++        chan == sc->sc_listener_chan;
++    const int qid = sc->sc_aux_roc_qid;
++    for (auto &e : iwx_claw_dropped) {
++        if (!e.tids)
++            continue;
++        if (nowUs < e.since_us || nowUs - e.since_us > kClawDelbaLifeUs) {
++            for (uint8_t t = e.tids; t; t &= uint8_t(t - 1))
++                iwx_claw_dropped_expired++;
++            e.tids = 0;
++            continue;
++        }
++        // renewed: the peer has a station again with a session on that TID, or its ADDBA is being handled
++        const uint8_t sta = iwx_awdl_peer_station(sc, e.addr);
++        for (uint8_t t = 0; t < 8; t++) {
++            if (!(e.tids & (1U << t)))
++                continue;
++            bool open = (sc->sc_awdl_ba_pending || sc->sc_awdl_ba_reply_pending) &&
++                sc->sc_awdl_ba_tid == t && IEEE80211_ADDR_EQ(sc->sc_awdl_ba_peer, e.addr);
++            for (const auto &ba : sc->sc_rxba_data)
++                open |= sta != 0xff && ba.baid != IWX_RX_REORDER_DATA_INVALID_BAID &&
++                    ba.sta_mask == (1U << sta) && ba.tid == t;
++            if (open) {
++                e.tids &= uint8_t(~(1U << t));
++                e.tries = 0;
++                iwx_claw_dropped_renewed++;
++            }
++        }
++        if (!e.tids)
++            continue;
++        waiting = true;
++        if (nowUs < e.next_us || !goChan || qid < 0 || sc->sc_awdl_peer_busy || sc->txq[qid].queued ||
++            !iwx_awdl_tx_ready(ic, chan) ||
++            (ic->ic_awdl_ba_tx_ready && !ic->ic_awdl_ba_tx_ready(ic, e.addr, chan)))
++            continue;
++        const uint8_t tid = uint8_t(__builtin_ctz(e.tids));
++        uint8_t frame[sizeof(struct ieee80211_frame) + 6] = {};
++        auto *wh = reinterpret_cast<struct ieee80211_frame *>(frame);
++        wh->i_fc[0] = IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_ACTION;
++        IEEE80211_ADDR_COPY(wh->i_addr1, e.addr);
++        IEEE80211_ADDR_COPY(wh->i_addr2, ic->ic_awdl_addr);
++        IEEE80211_ADDR_COPY(wh->i_addr3, itlAWDLBssid(ic));
++        LE_WRITE_2(wh->i_seq, (ic->ic_awdl_ba_resp_seq++ & 0xfff) << 4);
++        auto *body = reinterpret_cast<uint8_t *>(wh + 1);
++        body[0] = IEEE80211_CATEG_BA;
++        body[1] = IEEE80211_ACTION_DELBA;
++        LE_WRITE_2(body + 2, uint16_t(tid) << 12);              // we are the recipient: initiator bit clear
++        LE_WRITE_2(body + 4, IEEE80211_REASON_TIMEOUT);
++        const int err = iwx_awdl_tx_frame(sc, frame, sizeof(frame), qid, chan);
++        if (err == ENOBUFS || err == EAGAIN)
++            continue;
++        e.next_us = nowUs + kClawDelbaRetryUs;
++        if (!err)
++            iwx_claw_dropped_sent++;
++        if (++e.tries >= kClawDelbaTries) {
++            e.tids &= uint8_t(~(1U << tid));
++            e.tries = 0;
++        }
++        break;   // one frame per call
++    }
++    return waiting;
+ }
+ 
+ void ItlIwx::
+@@ -5773,6 +5901,15 @@ iwx_awdl_mld_standing_stop(struct iwx_softc *sc, bool restoreStation)
+             return 0;
+         return iwx_phy_ctxt_cmd(sc, &sc->sc_listener_phy, 1, 1, IWX_FW_CTXT_ACTION_REMOVE, 0);
+     };
++    {
++        const uint64_t nowUs = iwx_uptime_us();
++        if (sc->sc_awdl_peer_added)
++            iwx_claw_note_dropped(sc, sc->sc_awdl_peer_addr, 1U << IWX_AWDL_PEER_STA_ID, nowUs);
++        for (unsigned i = 0; i < nitems(sc->sc_awdl_secondary); i++)
++            if (sc->sc_awdl_secondary[i].used && sc->sc_awdl_secondary[i].added)
++                iwx_claw_note_dropped(sc, sc->sc_awdl_secondary[i].addr,
++                    1U << (IWX_AWDL_SECONDARY_STA_ID + i), nowUs);
++    }
+     int err = stop();
+     if (generation != sc->sc_generation)
+         return ENXIO;
