@@ -1307,8 +1307,11 @@ airdrop_record() {   # <folder>
 	W=$(mktemp -d /tmp/claw-airdrop.XXXXXX)
 	AD_W=$W AD_P1="" AD_P2="" AD_P3=""
 	# stopped midway (Claw Update closed, Ctrl-C): the log stream and tcpdump end with it and its folder goes
-	# dns-sd gets INT, which it ends on normally, so what it buffered reaches its file
-	ad_stop() { [ -n "$AD_P3" ] && kill -INT $AD_P3 2>/dev/null; [ -n "$AD_P1$AD_P2" ] && kill $AD_P1 $AD_P2 2>/dev/null; AD_P1="" AD_P2="" AD_P3=""; }
+	# dns-sd gets INT, which it ends on normally, so what it buffered reaches its file (bash starts a background job
+	# with INT ignored: perl puts it back); one that hasn't ended 3 s later is killed, so nothing waits on it
+	ad_end3() { [ -n "$AD_P3" ] || return 0; kill -INT $AD_P3 2>/dev/null; local i=0
+		while kill -0 $AD_P3 2>/dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done; kill -KILL $AD_P3 2>/dev/null; }
+	ad_stop() { ad_end3; [ -n "$AD_P1$AD_P2" ] && kill $AD_P1 $AD_P2 2>/dev/null; AD_P1="" AD_P2="" AD_P3=""; }
 	trap 'ad_stop; rm -rf "$AD_W"' EXIT
 	trap 'ad_stop; rm -rf "$AD_W"; exit 130' INT TERM HUP
 	{
@@ -1332,7 +1335,7 @@ airdrop_record() {   # <folder>
 	/usr/sbin/tcpdump -p -n -i awdl0 -tttt -l -q -s 96 'tcp or (udp and not port 5353)' > "$W/tcp.txt" 2>&1 & AD_P2="$AD_P2$!"
 	# the AirDrop services seen, each with its interface (the iPhone listing the Claw twice: one Claw on two interfaces,
 	# or an old instance beside a new one); instance names are random, not device names
-	/usr/bin/dns-sd -B _airdrop._tcp local. > "$W/dnssd.txt" 2>&1 & AD_P3=$!
+	/usr/bin/perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' /usr/bin/dns-sd -B _airdrop._tcp local. > "$W/dnssd.txt" 2>&1 & AD_P3=$!
 	echo "  recording for $secs seconds: send from the iPhone now; if it asks for a code, click Get AirDrop Code in the notification on the Claw"
 	t=0; prev="$W/none"; : > "$prev"   # the first sample prints every value; later ones only what changed
 	while [ $t -lt $secs ]; do
@@ -1345,7 +1348,7 @@ airdrop_record() {   # <folder>
 		rm -f "$prev"; prev=$cur
 		sleep 5; t=$((t + 5))
 	done
-	kill -INT $AD_P3 2>/dev/null; kill $AD_P1 $AD_P2 2>/dev/null; wait $AD_P1 $AD_P2 $AD_P3 2>/dev/null; AD_P1="" AD_P2="" AD_P3=""
+	ad_end3; kill $AD_P1 $AD_P2 2>/dev/null; wait $AD_P1 $AD_P2 $AD_P3 2>/dev/null; AD_P1="" AD_P2="" AD_P3=""
 	# a long file keeps its start and its end (the try is usually in the first minute, the stall at the end)
 	ends() {   # <file> <lines at each end>
 		local n; n=$(wc -l < "$1" | tr -d ' ')
