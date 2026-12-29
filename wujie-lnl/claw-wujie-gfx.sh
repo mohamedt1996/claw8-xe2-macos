@@ -1282,9 +1282,10 @@ airdrop_record() {   # <folder>
 	*) [ -n "${CLAW_AD_ANY:-}" ] || die "AirDrop is off in this start: turn on AirDrop (test) in Claw Update, restart, then record";; esac
 	R="$CLAWMAC_ROOT/reports"; mkdir -p "$R" 2>/dev/null || R=/var/tmp/claw-reports; mkdir -p "$R"
 	W=$(mktemp -d /tmp/claw-airdrop.XXXXXX)
-	AD_W=$W AD_P1="" AD_P2=""
+	AD_W=$W AD_P1="" AD_P2="" AD_P3=""
 	# stopped midway (Claw Update closed, Ctrl-C): the log stream and tcpdump end with it and its folder goes
-	ad_stop() { [ -n "$AD_P1$AD_P2" ] && kill $AD_P1 $AD_P2 2>/dev/null; AD_P1="" AD_P2=""; }
+	# dns-sd gets INT, which it ends on normally, so what it buffered reaches its file
+	ad_stop() { [ -n "$AD_P3" ] && kill -INT $AD_P3 2>/dev/null; [ -n "$AD_P1$AD_P2" ] && kill $AD_P1 $AD_P2 2>/dev/null; AD_P1="" AD_P2="" AD_P3=""; }
 	trap 'ad_stop; rm -rf "$AD_W"' EXIT
 	trap 'ad_stop; rm -rf "$AD_W"; exit 130' INT TERM HUP
 	{
@@ -1298,7 +1299,9 @@ airdrop_record() {   # <folder>
 		[ -n "$u" ] && [ "$u" != root ] && echo "AirDrop receiving: $(sudo -u "$u" defaults read com.apple.sharingd DiscoverableMode 2>/dev/null || echo "not set (Contacts Only)")"
 		ifconfig awdl0 2>/dev/null | grep -E 'flags|status' | head -2 || echo "no awdl0"
 		# interface numbers, for the "if" column of the AirDrop services below
-		for i in awdl0 en0 llw0; do echo "$i: index $(ifconfig "$i" 2>/dev/null | sed -n 's/.*scopeid 0x\([0-9a-f]*\).*/\1/p' | head -1)"; done | tr '\n' ' '; echo
+		# ifconfig gives the number in hexadecimal (scopeid 0x10), dns-sd in decimal (16)
+		for i in awdl0 en0 llw0; do x=$(ifconfig "$i" 2>/dev/null | sed -n 's/.*scopeid 0x\([0-9a-f]*\).*/\1/p' | head -1)
+			echo "$i: index ${x:+$(printf '%d' "0x$x")}"; done | tr '\n' ' '; echo
 	} > "$W/head.txt"
 	# the daemons and the driver each in a stream of their own, so the driver's lines can't crowd out the daemons'
 	/usr/bin/log stream --style compact --info --predicate 'process IN {"sharingd","rapportd","wifip2pd","nearbyd"} OR (process == "mDNSResponder" AND eventMessage CONTAINS[c] "awdl0")' > "$W/daemons.txt" 2>&1 & AD_P1=$!
@@ -1306,7 +1309,7 @@ airdrop_record() {   # <folder>
 	/usr/sbin/tcpdump -p -n -i awdl0 -tttt -l -q -s 96 'tcp or (udp and not port 5353)' > "$W/tcp.txt" 2>&1 & AD_P2="$AD_P2$!"
 	# the AirDrop services seen, each with its interface (the iPhone listing the Claw twice: one Claw on two interfaces,
 	# or an old instance beside a new one); instance names are random, not device names
-	/usr/bin/dns-sd -B _airdrop._tcp local. > "$W/dnssd.txt" 2>&1 & AD_P2="$AD_P2 $!"
+	/usr/bin/dns-sd -B _airdrop._tcp local. > "$W/dnssd.txt" 2>&1 & AD_P3=$!
 	echo "  recording for $secs seconds: send from the iPhone now; if it asks for a code, click Get AirDrop Code in the notification on the Claw"
 	t=0; prev="$W/none"; : > "$prev"   # the first sample prints every value; later ones only what changed
 	while [ $t -lt $secs ]; do
@@ -1319,7 +1322,7 @@ airdrop_record() {   # <folder>
 		rm -f "$prev"; prev=$cur
 		sleep 5; t=$((t + 5))
 	done
-	kill $AD_P1 $AD_P2 2>/dev/null; wait $AD_P1 $AD_P2 2>/dev/null; AD_P1="" AD_P2=""
+	kill -INT $AD_P3 2>/dev/null; kill $AD_P1 $AD_P2 2>/dev/null; wait $AD_P1 $AD_P2 $AD_P3 2>/dev/null; AD_P1="" AD_P2="" AD_P3=""
 	# a long file keeps its start and its end (the try is usually in the first minute, the stall at the end)
 	ends() {   # <file> <lines at each end>
 		local n; n=$(wc -l < "$1" | tr -d ' ')

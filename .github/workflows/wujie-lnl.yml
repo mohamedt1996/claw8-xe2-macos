@@ -1286,6 +1286,9 @@ jobs:
           r=$(ls $T/u/*/saved-airdrop-recording.txt | head -1); chk test -n "$r"; sed -n '1,/== AirDrop daemons/p' "$r"
           for w in '== AirDrop recording' 'build test01' 'pf / netagent:' '== counters every 5 s' '-- +5s awdl0' '== awdl0 TCP and UDP headers' '== AirDrop daemons' "== the driver's AWDL" '== AirDrop services seen' 'awdl0: index'; do chk grep -qF -- "$w" "$r"; done
           chk test "$(grep -c '"AWDLListener" = "chan=44 tries=1"' "$r")" = 1
+          # interface numbers in dns-sd's (decimal) form, as the system gives them; dns-sd's own lines kept after it was stopped
+          chk grep -q "en0: index $(python3 -c 'import socket; print(socket.if_nametoindex("en0"))') " "$r"
+          chk sh -c "sed -n '/== AirDrop services seen/,/== awdl0 TCP/p' '$r' | grep -q 'Browsing for _airdrop._tcp'"
           chk sh -c "sed -n '/-- +0s/,/-- +5s/p' '$r' | grep -q 'dropba=0/0/0/0'"
           chk grep -q 'dropba=1/1/0/0' "$r"
           # nothing left running or behind
