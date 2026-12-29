@@ -192,9 +192,32 @@ aux_kc() {
 TOOLS_STAMP=/usr/local/share/claw/tools.sha
 gfx_sum() { cat "$HERE/SOURCES.txt" "$HERE/claw-wujie-gfx.sh" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
 tools_sum() { cat "$HERE/clawpad" "$HERE/clawbright" "$HERE/clawpower" "$HERE/claw-wujie-gfx.sh" "$HERE/safari-wk.sh" "$HERE/ClawKeyboard.app/Contents/MacOS/ClawKeyboard" "$HERE/ClawUpdate.app/Contents/MacOS/ClawUpdate" "$HERE/../graphics-report.command" "$HERE/../usb-report.command" 2>/dev/null | shasum -a 256 | cut -d' ' -f1; }
+# The on-screen keyboard on the login window and on the lock screen after sleep (the Claw has no keyboard): macOS's own
+# Accessibility Keyboard, the switch in Lock Screen > Accessibility Options (loginwindow's accessibilitySettings:
+# virtualKeyboardOnOff, AssistiveControlType 2), as login-keyboard.command sets it from Recovery. Only that key is
+# added; the other loginwindow settings, his password setting and his own keyboard settings stay as they are. Nothing
+# is typed or stored by us. Turned off in Lock Screen > Accessibility Options, it stays off (login_keyboard_off).
+LW=${CLAW_LOGINWINDOW:-/Library/Preferences/com.apple.loginwindow.plist}
+login_keyboard() {
+	local on t
+	on=$($PB -c "Print :accessibilitySettings:virtualKeyboardOnOff" "$LW" 2>/dev/null)
+	t=$($PB -c "Print :accessibilitySettings:AssistiveControlType" "$LW" 2>/dev/null)
+	[ "$on" = true ] && [ "$t" = 2 ] && { ok "on-screen keyboard at login and on the lock screen: on"; return 0; }
+	# he turned it off himself after we set it once: left off
+	[ -f /usr/local/share/claw/login-keyboard-set ] && [ -n "$on" ] && { ok "on-screen keyboard at login and on the lock screen: off (Lock Screen > Accessibility Options)"; return 0; }
+	[ -f "$LW" ] || { mkdir -p "$(dirname "$LW")"; plutil -create xml1 "$LW" 2>/dev/null || printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict/></plist>\n' > "$LW"; }
+	$PB -c "Print :accessibilitySettings" "$LW" >/dev/null 2>&1 || $PB -c "Add :accessibilitySettings dict" "$LW" || { warn "on-screen keyboard at login: could not change $LW"; return 1; }
+	$PB -c "Delete :accessibilitySettings:virtualKeyboardOnOff" -c "Delete :accessibilitySettings:AssistiveControlType" "$LW" >/dev/null 2>&1
+	$PB -c "Add :accessibilitySettings:virtualKeyboardOnOff bool true" -c "Add :accessibilitySettings:AssistiveControlType integer 2" "$LW" \
+		|| { warn "on-screen keyboard at login: could not change $LW"; return 1; }
+	chown 0:0 "$LW" 2>/dev/null; chmod 644 "$LW" 2>/dev/null
+	mkdir -p /usr/local/share/claw; date '+%Y-%m-%d %H:%M:%S' > /usr/local/share/claw/login-keyboard-set
+	ok "on-screen keyboard at login and on the lock screen: turned on (Lock Screen > Accessibility Options; it takes effect at the next lock)"
+}
 install_tools() {   # clawpad + ClawKeyboard + the report job; without "force" only when the stick has newer ones than the last install
 	local sum; sum=$(tools_sum)
 	fix_modes; [ -d /Library/GPUBundles/NVMTLDriverLib.bundle ] && { gfx_readable || true; }
+	login_keyboard || true
 	if [ "${1:-}" != force ] && [ -f "$TOOLS_STAMP" ] && [ "$(cat "$TOOLS_STAMP")" = "$sum" ]; then
 		ok "controller tool and on-screen keyboard up to date"; return 0
 	fi
@@ -1582,6 +1605,7 @@ screen2) [ "${POS:-status}" = status ] || need_root; screen2 "${POS:-status}";;
 reclaim) reclaim "${POS:-status}";;
 reports-zip) need_root; reports_zip "${POS:?destination folder}";;
 airdrop-record) need_root; airdrop_record "${POS:?destination folder}";;
+login-keyboard) need_root; login_keyboard;;
 backup) need_root; backup_setup "${POS:?destination folder}";;
 restore-backup) need_root; restore_backup "${POS:?backup folder}";;
 efi-restore) need_root; efi_restore "$POS";;

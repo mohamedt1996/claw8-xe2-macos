@@ -1305,6 +1305,67 @@ jobs:
       - name: Graphics report lines
         if: always()
         run: sed -n '/Safari graphics (safari-wk/,/system volume (read only)/p' wujie-lnl/graphics-report.command | head -5; sudo cat /usr/local/share/claw/safari/safari-wk.log 2>/dev/null | tail -40
+  lockscreen:
+    # the on-screen keyboard on the lock screen: the same Mac locked without and with loginwindow's Accessibility
+    # Keyboard setting (two jobs, as a locked runner can't be unlocked: its password isn't known)
+    strategy:
+      fail-fast: false
+      matrix:
+        setting: [off, on]
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lock the session (keyboard setting ${{ matrix.setting }}); the keyboard shows only with it on
+        run: |
+          set +e -uo pipefail; F=0; chk() { "$@" || { echo "::error::failed: $*"; F=1; }; }
+          LW=/Library/Preferences/com.apple.loginwindow.plist
+          sudo /usr/libexec/PlistBuddy -c "Add :ClawCIKeep string keep" $LW >/dev/null 2>&1 || sudo plutil -create xml1 $LW
+          sudo /usr/libexec/PlistBuddy -c "Add :ClawCIKeep string keep" $LW >/dev/null 2>&1
+          if [ "${{ matrix.setting }}" = on ]; then
+            sudo bash wujie-lnl/claw-wujie-gfx.sh login-keyboard | tee lk.log; chk grep -q "turned on" lk.log
+            sudo bash wujie-lnl/claw-wujie-gfx.sh login-keyboard | tee lk2.log; chk grep -q "at login and on the lock screen: on" lk2.log
+            chk test "$(/usr/libexec/PlistBuddy -c 'Print :ClawCIKeep' $LW)" = keep   # the other keys stay
+            # turned off by hand afterwards: left off
+            sudo /usr/libexec/PlistBuddy -c "Set :accessibilitySettings:virtualKeyboardOnOff false" $LW
+            sudo bash wujie-lnl/claw-wujie-gfx.sh login-keyboard | tee lk3.log; chk grep -q ": off (Lock Screen" lk3.log
+            sudo /usr/libexec/PlistBuddy -c "Set :accessibilitySettings:virtualKeyboardOnOff true" $LW
+          fi
+          /usr/libexec/PlistBuddy -c "Print :accessibilitySettings" $LW 2>&1 | head -5
+          cat > lock.swift <<'SWIFT'
+          import Foundation
+          import CoreGraphics
+          // lock: login.framework's SACLockScreenImmediate (what the Lock Screen menu item does); state: CGSessionCopyCurrentDictionary
+          let a = CommandLine.arguments
+          func locked() -> Bool { ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool) ?? false }
+          if a.count > 1 && a[1] == "lock" {
+              guard let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW),
+                    let f = dlsym(h, "SACLockScreenImmediate") else { print("no SACLockScreenImmediate"); exit(2) }
+              typealias Fn = @convention(c) () -> Int32
+              print("lock: \(unsafeBitCast(f, to: Fn.self)())")
+          }
+          print(locked() ? "locked" : "not locked")
+          let w = (CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]) ?? []
+          for x in w where (x[kCGWindowOwnerName as String] as? String ?? "").contains("Assistive") { print("window: \(x[kCGWindowOwnerName as String] ?? "") layer \(x[kCGWindowLayer as String] ?? "")") }
+          SWIFT
+          sed -i '' 's/^          //' lock.swift; swiftc -O -o lockt lock.swift || { echo "::error::lock helper didn't build"; exit 1; }
+          ./lockt; pgrep -lx AssistiveControl || echo "no AssistiveControl before the lock"
+          ./lockt lock | tee st.txt; sleep 8; ./lockt | tee st2.txt
+          screencapture -x locked.png 2>/dev/null; ls -l locked.png 2>/dev/null
+          if grep -q '^locked' st2.txt; then
+            pgrep -lx AssistiveControl > ac.txt; cat ac.txt
+            if [ "${{ matrix.setting }}" = on ]; then chk test -s ac.txt; else chk test ! -s ac.txt; fi
+            echo "RESULT: locked; Accessibility Keyboard $( [ -s ac.txt ] && echo running || echo not running ) with the setting ${{ matrix.setting }}"
+          else
+            echo "RESULT: this runner couldn't be locked ($(cat st.txt | tr '\n' ' ')): the lock-screen part is not shown here"
+          fi
+          exit $F
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lockscreen-${{ matrix.setting }}
+          path: locked.png
+          if-no-files-found: ignore
   safari-wk-update:
     # his drive's path: c8719ac, then the published 622b8ce update, then this build's update; Safari graphics arrives off
     needs: [kexts, exe]
@@ -1347,7 +1408,7 @@ jobs:
           bash "$D/claw-gfx/claw-wujie-gfx.sh" safari-wk status
           echo "RESULT: $pub -> $(cat "$D/claw-build.txt"): safari-wk.sh on the drive, its helper installed, Safari graphics off, nothing mounted"
   publish:
-    needs: [check, kexts, exe, mac-update, reclaim, clawtrial-qemu, safari-wk, safari-wk-update]
+    needs: [check, kexts, exe, mac-update, reclaim, clawtrial-qemu, safari-wk, safari-wk-update, lockscreen]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/wujie-lnl')
     runs-on: ubuntu-24.04
     permissions:

@@ -174,6 +174,10 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	ioreg -lw0 2>/dev/null | grep -m1 '"ItlwmBssCountry"' | sed 's/^[ |]*/joined network'"'"'s country (driver): /' || echo "joined network's country (driver): none yet"
 	grep -o 'start [0-9a-f]*\|wifi country [^,]*' /usr/local/share/claw/starts.txt 2>/dev/null | paste -d' ' - - | tail -5
 	log show --last boot --style compact --predicate 'senderImagePath CONTAINS[c] "Airport" AND (eventMessage CONTAINS[c] "country" OR eventMessage CONTAINS[c] "regdom" OR eventMessage CONTAINS[c] "IBSS")' 2>/dev/null | tail -12 | cut -c1-220
+	echo; echo "== on-screen keyboard at login and on the lock screen (loginwindow accessibilitySettings), and the lock setting"
+	/usr/libexec/PlistBuddy -c "Print :accessibilitySettings" /Library/Preferences/com.apple.loginwindow.plist 2>&1 | tr -s ' \n' ' ' | cut -c1-200; echo
+	[ -f /usr/local/share/claw/login-keyboard-set ] && echo "turned on by Claw Update: $(cat /usr/local/share/claw/login-keyboard-set)"
+	log show --last 3h --style compact --predicate 'process == "AssistiveControl" OR (process == "loginwindow" AND eventMessage CONTAINS[c] "lock")' 2>/dev/null | tail -12 | cut -c1-200
 	echo; echo "== touch (VoodooI2C)"
 	kx 'VoodooI2C|VoodooInput'
 	ioreg -lw0 -r -c VoodooI2CHIDDevice 2>/dev/null | grep -E '^\+-o|"IOName"|"VendorID"|"ProductID"' | head -10
