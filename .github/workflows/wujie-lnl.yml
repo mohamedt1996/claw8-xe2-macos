@@ -1276,7 +1276,7 @@ jobs:
           r=$(ls $T/u/*/saved-airdrop-recording.txt | head -1); chk test -n "$r"; head -12 "$r"
           for w in '== AirDrop recording' 'build test01' 'pf / netagent:' '== counters every 5 s' '-- +5s awdl0' '== awdl0 TCP and UDP headers' '== AirDrop daemons'; do chk grep -qF -- "$w" "$r"; done
           p=$(ls $T/u/*/saved-planted.txt); cat "$p"
-          chk grep -q '<address 1> at <peer 2>%awdl0 again <address 1>, other <address 3>' "$p"
+          chk grep -q '<address 1> at <peer 3>%awdl0 again <address 1>, other <address 2>' "$p"
           chk grep -q 'sender <device> (<host>.local) <account> <number>' "$p"
           chk grep -q "build sha $(printf 'a%.0s' {1..64})" "$p"   # sums stay outside the recording
           exit $F

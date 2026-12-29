@@ -1296,7 +1296,7 @@ airdrop_record() {   # <folder>
 	t=0; prev="$W/a0"; : > "$prev"
 	while [ $t -lt $secs ]; do
 		cur="$W/a$t"
-		{ echo "-- +${t}s awdl0: $(netstat -nI awdl0 -b 2>/dev/null | tail -1 | awk '{print "in", $5, "pkts", $7, "bytes, out", $8, "pkts", $10, "bytes"}')"
+		{ echo "-- +${t}s awdl0: $(netstat -nI awdl0 -b 2>/dev/null | awk '/Link#/ {print "in", $5, "pkts", $7, "bytes, out", $8, "pkts", $10, "bytes"; exit}')"
 		  netstat -an -p tcp 2>/dev/null | grep -c '\.8770 ' | sed 's/^/   AirDrop connections (8770): /'
 		  ioreg -rw0 -c AirportItlwm -d1 2>/dev/null | grep -E '^ *"AWDL' | sed 's/^ *//' | sort > "$cur"
 		  comm -13 "$prev" "$cur" | cut -c1-400 | sed 's/^/   /'
