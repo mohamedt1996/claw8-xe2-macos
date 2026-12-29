@@ -2057,6 +2057,68 @@ final class TouchScroll {
 }
 let touchScroll = TouchScroll()
 
+// MARK: keyboard on the lock screen
+// macOS draws the lock screen over every app, ClawKeyboard's panel included, so after sleep there was no keyboard for
+// the password. Its own Accessibility Keyboard (AssistiveControl) is shown there. When the screen locks this turns that
+// keyboard on, as the switch in Accessibility > Keyboard does (UniversalAccessCore's UAVirtualKeyboardSetEnabled), and
+// when it unlocks it puts his own setting back; a start after a crash puts it back too. Nothing is typed, read or kept:
+// he types the password on Apple's keyboard. The same way as erhai-osk in yzddmr6/onepluspad-2pro-macos
+// (BSD-2-Clause-Patent). Menu: "Keyboard on the lock screen".
+final class LockKeyboard {
+    typealias GetFn = @convention(c) () -> Bool
+    typealias SetFn = @convention(c) (Bool, Bool, Bool, Bool) -> Void
+    private var isOn: GetFn?, setOn: SetFn?, running: GetFn?
+    private let d = UserDefaults.standard
+    private let priorKey = "lockKeyboardPrior"   // his Accessibility Keyboard setting before the lock, until the unlock
+    var enabled: Bool { get { d.object(forKey: "lockKeyboard") as? Bool ?? true } set { d.set(newValue, forKey: "lockKeyboard") } }
+    private var retry: DispatchWorkItem?
+
+    func load() -> Bool {
+        if setOn != nil { return true }
+        for p in ["/System/Library/PrivateFrameworks/UniversalAccess.framework/Frameworks/UniversalAccessCore.framework/UniversalAccessCore",
+                  "/System/Library/PrivateFrameworks/UniversalAccess.framework/UniversalAccess", "/usr/lib/libUniversalAccess.dylib"] {
+            guard let h = dlopen(p, RTLD_LAZY | RTLD_LOCAL), let a = dlsym(h, "UAVirtualKeyboardIsEnabled"),
+                  let b = dlsym(h, "UAVirtualKeyboardSetEnabled"), let c = dlsym(h, "_UniversalAccessAssistiveControlIsRunning") else { continue }
+            isOn = unsafeBitCast(a, to: GetFn.self); setOn = unsafeBitCast(b, to: SetFn.self); running = unsafeBitCast(c, to: GetFn.self)
+            return true
+        }
+        clawLog("lock-screen keyboard: UniversalAccessCore not found, nothing done"); return false
+    }
+    static func locked() -> Bool { ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool) ?? false }
+    func state() -> String {
+        guard load() else { return "unavailable" }
+        return "Accessibility Keyboard \(isOn!() ? "on" : "off"), \(running!() ? "running" : "not running"); locked \(LockKeyboard.locked()); saved setting \(d.object(forKey: priorKey).map { "\($0)" } ?? "none"); lock-screen keyboard \(enabled ? "on" : "off")"
+    }
+
+    func start() {
+        let c = DistributedNotificationCenter.default()
+        c.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.didLock() }
+        c.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.didUnlock() }
+        if LockKeyboard.locked() { didLock() } else if d.object(forKey: priorKey) != nil { didUnlock() }   // ended while locked
+    }
+    func didLock() {
+        guard enabled, load() else { return }
+        if d.object(forKey: priorKey) == nil { d.set(isOn!(), forKey: priorKey); d.synchronize() }
+        setOn!(true, false, true, true)
+        clawLog("lock-screen keyboard: locked, Accessibility Keyboard on (his setting was \((d.object(forKey: priorKey) as? Bool ?? false) ? "on" : "off"))")
+        retry?.cancel()
+        let w = DispatchWorkItem { [weak self] in    // it sometimes doesn't start: once more
+            guard let self = self, LockKeyboard.locked(), !self.running!() else { return }
+            self.setOn!(true, false, true, true); clawLog("lock-screen keyboard: not running after 3 s, started again")
+        }
+        retry = w; DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
+    }
+    func didUnlock() {
+        retry?.cancel()
+        guard let prior = d.object(forKey: priorKey) as? Bool, load() else { return }
+        if !prior { setOn!(false, false, true, true) }
+        d.removeObject(forKey: priorKey); d.synchronize()
+        clawLog("lock-screen keyboard: unlocked, his Accessibility Keyboard setting back (\(prior ? "on" : "off"))")
+    }
+}
+let lockKeyboard = LockKeyboard()
+
+
 // MARK: power button: screen off and on, as a Mac's short press
 // One press puts the screen to sleep (backlight fully off: the brightness helper sets the panel's PWM to 0 while the
 // display sleeps) and the next press, or a touch, wakes it. The Claw itself keeps running: real sleep is not
@@ -2123,6 +2185,8 @@ final class App: NSObject, NSApplicationDelegate {
     var powerItem: NSMenuItem!
     var msiItem: NSMenuItem!
     var gestItem: NSMenuItem!
+    var lockItem: NSMenuItem!
+    @objc func toggleLockKeyboard() { lockKeyboard.enabled.toggle(); lockItem.state = lockKeyboard.enabled ? .on : .off; clawLog("lock-screen keyboard: \(lockKeyboard.enabled ? "on" : "off")") }
     @objc func toggleGestures() { touchGestures.enabled.toggle(); gestItem.state = touchGestures.enabled ? .on : .off; clawLog("touch gestures: \(touchGestures.enabled ? "on" : "off")") }
     @objc func learnBackButtons() {
         let q = NSAlert(); q.messageText = "Set up M1 and M2?"
@@ -2389,6 +2453,9 @@ final class App: NSObject, NSApplicationDelegate {
         gestItem = m.addItem(withTitle: "Touch gestures (test): pinch to zoom, three fingers for Mission Control", action: #selector(toggleGestures), keyEquivalent: "")
         gestItem.target = self; gestItem.state = touchGestures.enabled ? .on : .off
         touchGestures.start()
+        lockItem = m.addItem(withTitle: "Keyboard on the lock screen (Apple's Accessibility Keyboard while locked)", action: #selector(toggleLockKeyboard), keyEquivalent: "")
+        lockItem.target = self; lockItem.state = lockKeyboard.enabled ? .on : .off
+        lockKeyboard.start()
         m.addItem(.separator())
         m.addItem(withTitle: "Typing permission (Accessibility)…", action: #selector(openAccessibility), keyEquivalent: "").target = self
         m.addItem(withTitle: "Quit ClawKeyboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
@@ -2636,6 +2703,10 @@ final class App: NSObject, NSApplicationDelegate {
     }
 }
 
+if CommandLine.arguments.contains("--lock-keyboard-state") { print(lockKeyboard.state()); exit(0) }   // CI and the report
+if CommandLine.arguments.contains("--lock-keyboard-only") {   // CI: only the lock-screen part, without the panel and the controller
+    lockKeyboard.start(); print("watching: \(lockKeyboard.state())"); fflush(stdout); RunLoop.main.run()
+}
 let app = NSApplication.shared
 let delegate = App()
 app.delegate = delegate

@@ -1306,66 +1306,90 @@ jobs:
         if: always()
         run: sed -n '/Safari graphics (safari-wk/,/system volume (read only)/p' wujie-lnl/graphics-report.command | head -5; sudo cat /usr/local/share/claw/safari/safari-wk.log 2>/dev/null | tail -40
   lockscreen:
-    # the on-screen keyboard on the lock screen: the same Mac locked without and with loginwindow's Accessibility
-    # Keyboard setting (two jobs, as a locked runner can't be unlocked: its password isn't known)
+    # the keyboard on the lock screen: the same Mac locked without (off) and with (on) ClawKeyboard's lock-screen part
+    # and loginwindow's Accessibility Keyboard setting. Two jobs, as a locked runner can't be unlocked (its password
+    # isn't known): the unlock is the system's notification, posted by hand.
     strategy:
       fail-fast: false
       matrix:
         setting: [off, on]
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Lock the session (keyboard setting ${{ matrix.setting }}); the keyboard shows only with it on
+      - name: Lock the session (${{ matrix.setting }}); the keyboard must show only with it on, and his setting come back
         run: |
           set +e -uo pipefail; F=0; chk() { "$@" || { echo "::error::failed: $*"; F=1; }; }
+          make -C clawkeyboard >/dev/null || { echo "::error::ClawKeyboard didn't build"; exit 1; }
+          K=clawkeyboard/build/ClawKeyboard.app/Contents/MacOS/ClawKeyboard; D=io.github.mohamedt1996.clawkeyboard
           LW=/Library/Preferences/com.apple.loginwindow.plist
-          sudo /usr/libexec/PlistBuddy -c "Add :ClawCIKeep string keep" $LW >/dev/null 2>&1 || sudo plutil -create xml1 $LW
-          sudo /usr/libexec/PlistBuddy -c "Add :ClawCIKeep string keep" $LW >/dev/null 2>&1
+          sudo /usr/libexec/PlistBuddy -c "Add :ClawCIKeep string keep" $LW >/dev/null 2>&1 || { sudo plutil -create xml1 $LW; sudo /usr/libexec/PlistBuddy -c "Add :ClawCIKeep string keep" $LW; }
+          cat > ua.swift <<'SWIFT'
+          import Foundation
+          import CoreGraphics
+          // ua on|off|state|lock|unlock: the Accessibility Keyboard switch, the lock (login.framework's SACLockScreenImmediate,
+          // as the Lock Screen menu item) and the system's unlock notification
+          typealias G = @convention(c) () -> Bool
+          typealias S = @convention(c) (Bool, Bool, Bool, Bool) -> Void
+          let h = dlopen("/System/Library/PrivateFrameworks/UniversalAccess.framework/Frameworks/UniversalAccessCore.framework/UniversalAccessCore", RTLD_LAZY)
+          let isOn = unsafeBitCast(dlsym(h, "UAVirtualKeyboardIsEnabled")!, to: G.self)
+          let set = unsafeBitCast(dlsym(h, "UAVirtualKeyboardSetEnabled")!, to: S.self)
+          let run = unsafeBitCast(dlsym(h, "_UniversalAccessAssistiveControlIsRunning")!, to: G.self)
+          func locked() -> Bool { ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool) ?? false }
+          switch CommandLine.arguments.dropFirst().first ?? "state" {
+          case "on": set(true, false, true, true)
+          case "off": set(false, false, true, true)
+          case "lock":
+              let l = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW)
+              typealias L = @convention(c) () -> Int32
+              print("lock: \(unsafeBitCast(dlsym(l, "SACLockScreenImmediate")!, to: L.self)())")
+          case "fakelock": DistributedNotificationCenter.default().postNotificationName(.init("com.apple.screenIsLocked"), object: nil, userInfo: nil, deliverImmediately: true)
+          case "unlock": DistributedNotificationCenter.default().postNotificationName(.init("com.apple.screenIsUnlocked"), object: nil, userInfo: nil, deliverImmediately: true)
+          default: break
+          }
+          Thread.sleep(forTimeInterval: 1)
+          print("keyboard=\(isOn() ? "on" : "off") running=\(run() ? "yes" : "no") locked=\(locked() ? "yes" : "no")")
+          for w in (CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]) ?? [] {
+              let o = w[kCGWindowOwnerName as String] as? String ?? ""
+              if o.contains("Assistive") || o == "loginwindow" { print("window: \(o) layer \(w[kCGWindowLayer as String] ?? "") \(w[kCGWindowBounds as String] ?? "")") }
+          }
+          SWIFT
+          sed -i '' 's/^          //' ua.swift; swiftc -O -o ua ua.swift || { echo "::error::helper didn't build"; exit 1; }
+          ./ua off | tee s0.txt; chk grep -q "keyboard=off" s0.txt
           if [ "${{ matrix.setting }}" = on ]; then
             sudo bash wujie-lnl/claw-wujie-gfx.sh login-keyboard | tee lk.log; chk grep -q "turned on" lk.log
             sudo bash wujie-lnl/claw-wujie-gfx.sh login-keyboard | tee lk2.log; chk grep -q "at login and on the lock screen: on" lk2.log
             chk test "$(/usr/libexec/PlistBuddy -c 'Print :ClawCIKeep' $LW)" = keep   # the other keys stay
-            # turned off by hand afterwards: left off
-            sudo /usr/libexec/PlistBuddy -c "Set :accessibilitySettings:virtualKeyboardOnOff false" $LW
+            sudo /usr/libexec/PlistBuddy -c "Set :accessibilitySettings:virtualKeyboardOnOff false" $LW   # turned off by hand: left off
             sudo bash wujie-lnl/claw-wujie-gfx.sh login-keyboard | tee lk3.log; chk grep -q ": off (Lock Screen" lk3.log
             sudo /usr/libexec/PlistBuddy -c "Set :accessibilitySettings:virtualKeyboardOnOff true" $LW
-          fi
-          /usr/libexec/PlistBuddy -c "Print :accessibilitySettings" $LW 2>&1 | head -5
-          cat > lock.swift <<'SWIFT'
-          import Foundation
-          import CoreGraphics
-          // lock: login.framework's SACLockScreenImmediate (what the Lock Screen menu item does); state: CGSessionCopyCurrentDictionary
-          let a = CommandLine.arguments
-          func locked() -> Bool { ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool) ?? false }
-          if a.count > 1 && a[1] == "lock" {
-              guard let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW),
-                    let f = dlsym(h, "SACLockScreenImmediate") else { print("no SACLockScreenImmediate"); exit(2) }
-              typealias Fn = @convention(c) () -> Int32
-              print("lock: \(unsafeBitCast(f, to: Fn.self)())")
-          }
-          print(locked() ? "locked" : "not locked")
-          let w = (CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]) ?? []
-          for x in w where (x[kCGWindowOwnerName as String] as? String ?? "").contains("Assistive") { print("window: \(x[kCGWindowOwnerName as String] ?? "") layer \(x[kCGWindowLayer as String] ?? "")") }
-          SWIFT
-          sed -i '' 's/^          //' lock.swift; swiftc -O -o lockt lock.swift || { echo "::error::lock helper didn't build"; exit 1; }
-          ./lockt; pgrep -lx AssistiveControl || echo "no AssistiveControl before the lock"
-          ./lockt lock | tee st.txt; sleep 8; ./lockt | tee st2.txt
-          screencapture -x locked.png 2>/dev/null; ls -l locked.png 2>/dev/null
-          if grep -q '^locked' st2.txt; then
-            pgrep -lx AssistiveControl > ac.txt; cat ac.txt
-            if [ "${{ matrix.setting }}" = on ]; then chk test -s ac.txt; else chk test ! -s ac.txt; fi
-            echo "RESULT: locked; Accessibility Keyboard $( [ -s ac.txt ] && echo running || echo not running ) with the setting ${{ matrix.setting }}"
+            $K --lock-keyboard-only > kb.log 2>&1 & KP=$!; sleep 3; cat kb.log
           else
-            echo "RESULT: this runner couldn't be locked ($(cat st.txt | tr '\n' ' ')): the lock-screen part is not shown here"
+            # a start after a crash while locked puts his setting back: saved "off", the keyboard left on
+            defaults write $D lockKeyboardPrior -bool false; ./ua on | tee c1.txt; chk grep -q "keyboard=on" c1.txt
+            $K --lock-keyboard-only > kb0.log 2>&1 & P0=$!; sleep 3; kill $P0; cat kb0.log
+            ./ua | tee c2.txt; chk grep -q "keyboard=off running=no" c2.txt
+            chk test "$(defaults read $D lockKeyboardPrior 2>&1 | grep -c 'does not exist')" = 1
+          fi
+          ./ua lock | tee st.txt; sleep 8; ./ua | tee st2.txt
+          if grep -q 'locked=yes' st2.txt; then
+            if [ "${{ matrix.setting }}" = on ]; then
+              chk grep -q "running=yes" st2.txt
+              ./ua unlock | tee st3.txt; sleep 3; ./ua | tee st4.txt   # the unlock: his setting (off) comes back
+              chk grep -q "keyboard=off running=no" st4.txt
+              chk test "$(defaults read $D lockKeyboardPrior 2>&1 | grep -c 'does not exist')" = 1
+              # his setting on: left on after the unlock
+              ./ua on >/dev/null; sleep 1; ./ua fakelock >/dev/null; sleep 4; ./ua unlock >/dev/null; sleep 3; ./ua | tee st5.txt
+              chk grep -q "keyboard=on" st5.txt; ./ua off >/dev/null
+              kill $KP; cat kb.log; grep 'lock-screen keyboard' ~/Library/Logs/ClawKeyboard.log
+            else
+              chk grep -q "running=no" st2.txt
+            fi
+            echo "RESULT: locked; Accessibility Keyboard $(grep -q running=yes st2.txt && echo running || echo not running) (${{ matrix.setting }})"
+          else
+            echo "RESULT: this runner couldn't be locked ($(tr '\n' ' ' < st.txt)): the lock-screen part is not shown here"
           fi
           exit $F
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: lockscreen-${{ matrix.setting }}
-          path: locked.png
-          if-no-files-found: ignore
   safari-wk-update:
     # his drive's path: c8719ac, then the published 622b8ce update, then this build's update; Safari graphics arrives off
     needs: [kexts, exe]

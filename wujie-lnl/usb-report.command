@@ -177,6 +177,7 @@ kx() { (kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null) | gre
 	echo; echo "== on-screen keyboard at login and on the lock screen (loginwindow accessibilitySettings), and the lock setting"
 	/usr/libexec/PlistBuddy -c "Print :accessibilitySettings" /Library/Preferences/com.apple.loginwindow.plist 2>&1 | tr -s ' \n' ' ' | cut -c1-200; echo
 	[ -f /usr/local/share/claw/login-keyboard-set ] && echo "turned on by Claw Update: $(cat /usr/local/share/claw/login-keyboard-set)"
+	for f in /Users/*/Library/Logs/ClawKeyboard.log; do [ -f "$f" ] && grep 'lock-screen keyboard' "$f" | tail -12; done
 	log show --last 3h --style compact --predicate 'process == "AssistiveControl" OR (process == "loginwindow" AND eventMessage CONTAINS[c] "lock")' 2>/dev/null | tail -12 | cut -c1-200
 	echo; echo "== touch (VoodooI2C)"
 	kx 'VoodooI2C|VoodooInput'
