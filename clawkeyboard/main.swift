@@ -1235,6 +1235,34 @@ func touchHandleSelfTest() -> Int {
     // press on landing, held still 0.4 s, then moved: the press and the drag go through
     run("press on landing, hold, move: drags", finger: [(0, 0.6)], [(.leftMouseDown, 0, 300, 300), (.leftMouseDragged, 0.4, 300, 330),
         (.leftMouseDragged, 0.45, 300, 360), (.leftMouseUp, 0.61, 300, 360)]) { _, passed, made in made.first == .leftMouseDown && !made.contains(scrollT) && passed >= 2 }
+    // locked: a tap (held and made again when unlocked) and a swipe come back unchanged and nothing is made; after the
+    // unlock the same tap is held and given back as today
+    do {
+        let ts = TouchScroll()
+        var clock = 0.0, made: [CGEventType] = []
+        ts.now = { clock }; ts.fingerOn = { $0 < 0.08 || ($0 >= 0.45 && $0 < 0.65) || ($0 >= 1 && $0 < 1.2) }; ts.justLifted = { ($0 >= 0.08 && $0 < 0.4) || ($0 >= 1.2 && $0 < 1.5) }
+        ts.post = { made.append($0.type) }; ts.warp = { _ in }; ts.ownPid = -1
+        func feed(_ steps: [(CGEventType, Double, CGFloat, CGFloat)]) -> (Int, Int) {
+            var held = 0, same = 0
+            for (ty, t, x, y) in steps {
+                clock = t
+                guard let e = CGEvent(mouseEventSource: nil, mouseType: ty, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left) else { continue }
+                if let r = ts.handle(ty, e) { if r.takeUnretainedValue() === e && e.location == CGPoint(x: x, y: y) { same += 1 } } else { held += 1 }
+            }
+            return (held, same)
+        }
+        ts.setLocked(true)
+        let (h1, s1) = feed([(.mouseMoved, 0, 50, 50), (.leftMouseDown, 0.12, 50, 50), (.leftMouseUp, 0.13, 50, 50)])
+        let (h2, s2) = feed([(.leftMouseDown, 0.5, 300, 300), (.leftMouseDragged, 0.54, 300, 330), (.leftMouseDragged, 0.58, 300, 380), (.leftMouseUp, 0.62, 300, 380)])
+        let lockedOk = h1 == 0 && s1 == 3 && h2 == 0 && s2 == 4 && made.isEmpty
+        print((lockedOk ? "ok    " : "FAIL  ") + "handle: locked, tap and swipe unchanged: held \(h1 + h2), unchanged \(s1 + s2) of 7, made " + made.map { TouchScroll.name($0) }.joined(separator: " "))
+        if !lockedOk { fails += 1 }
+        ts.setLocked(false)
+        let (h3, _) = feed([(.mouseMoved, 1.0, 50, 50), (.leftMouseDown, 1.25, 50, 50), (.leftMouseUp, 1.26, 50, 50)])
+        let backOk = h3 >= 1 && made == [.leftMouseDown, .leftMouseUp]
+        print((backOk ? "ok    " : "FAIL  ") + "handle: unlocked, tap held and given back: held \(h3), made " + made.map { TouchScroll.name($0) }.joined(separator: " "))
+        if !backOk { fails += 1 }
+    }
     return fails
 }
 
@@ -1427,7 +1455,7 @@ final class TouchGestures {
         manager = m
     }
     func input(_ v: IOHIDValue) {
-        guard enabled else { return }
+        guard enabled, !touchScroll.locked else { return }
         let el = IOHIDValueGetElement(v)
         guard let parent = IOHIDElementGetParent(el) else { return }
         let key = UInt32(IOHIDElementGetCookie(parent))
@@ -1901,11 +1929,33 @@ final class TouchScroll {
         get { UserDefaults.standard.object(forKey: "touchScroll") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "touchScroll"); logic.enabled = newValue }
     }
+    // While the screen is locked every event passes as it came: no press held back, no scroll, glide, gesture or
+    // made click, so taps reach Apple's keyboard on the lock screen exactly as the driver sends them (macOS may not
+    // take clicks an app makes there). Set from the lock notifications, whatever the lock-screen keyboard switch says.
+    private(set) var locked = false
+    private var lockWatch = false
+    func setLocked(_ l: Bool) {
+        guard l != locked else { return }
+        locked = l
+        heldDown = nil
+        glideTimer?.invalidate(); glideTimer = nil
+        logic = TouchLogic(); logic.enabled = enabled
+        clawLog("touch scroll: \(l ? "screen locked, touches passed as they are" : "screen unlocked, touch scroll back")")
+    }
+    func watchLock() {
+        guard !lockWatch else { return }
+        lockWatch = true
+        let c = DistributedNotificationCenter.default()
+        c.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.setLocked(true) }
+        c.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.setLocked(false) }
+        setLocked(LockKeyboard.locked())
+    }
     static let phaseField = CGEventField(rawValue: 99)!      // kCGScrollWheelEventScrollPhase
     static let momentumField = CGEventField(rawValue: 123)!  // kCGScrollWheelEventMomentumPhase
 
     func start() {
         guard tap == nil else { return }
+        watchLock()
         logic.enabled = enabled
         touchPanel.start()
         var mask: CGEventMask = 0
@@ -1950,6 +2000,7 @@ final class TouchScroll {
             if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }
             return Unmanaged.passUnretained(e)
         }
+        if locked { return Unmanaged.passUnretained(e) }
         let pid = e.getIntegerValueField(.eventSourceUnixProcessID)
         if pid == ownPid { return Unmanaged.passUnretained(e) }
         if (type == .mouseMoved || type == .leftMouseDragged) && touchGestures.multi(now()) { return nil }   // a gesture, not a scroll

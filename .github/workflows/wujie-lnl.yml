@@ -1362,7 +1362,7 @@ jobs:
           ./ua off | tee s0.txt; chk grep -q "keyboard=off" s0.txt
           if [ "${{ matrix.setting }}" = on ]; then
             sudo bash wujie-lnl/claw-wujie-gfx.sh login-keyboard | tee lk.log; chk grep -q "turned on" lk.log
-            sudo bash wujie-lnl/claw-wujie-gfx.sh login-keyboard | tee lk2.log; chk grep -q "at login and on the lock screen: on" lk2.log
+            sudo bash wujie-lnl/claw-wujie-gfx.sh login-keyboard | tee lk2.log; chk grep -q "on the login screen: on" lk2.log
             chk test "$(/usr/libexec/PlistBuddy -c 'Print :ClawCIKeep' $LW)" = keep   # the other keys stay
             sudo /usr/libexec/PlistBuddy -c "Set :accessibilitySettings:virtualKeyboardOnOff false" $LW   # turned off by hand: left off
             sudo bash wujie-lnl/claw-wujie-gfx.sh login-keyboard | tee lk3.log; chk grep -q ": off (Lock Screen" lk3.log
